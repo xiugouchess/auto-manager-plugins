@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "openai",
+  "name": "OpenAI",
+  "version": "1.0.0",
+  "description": "OpenAI 账号注册、授权登录、工作空间管理、AT 维护与订阅流程",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "capabilities": [
+    "http",
+    "protocol",
+    "proxy",
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "mail",
+    "sms",
+    "totp",
+    "webSession",
+    "platformApi",
+    "runtime",
+    "state"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

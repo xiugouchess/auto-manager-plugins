@@ -1,0 +1,243 @@
+# 工作流、节点编排与多线程并发
+
+AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType（任务类型）**、**Workflow（工作流）** 与 **Node（节点）** 四层构成，支持单线程步进、多线程并发、执行区间裁剪及跨插件节点复用。
+
+## 模块、任务类型与工作流
+
+在 `describe()` 返回的 `DescribeResponse` 中：
+
+- **`modules` (`ModuleDefinition[]`)**：顶层模块组织单元，包含 `id`、`name`、`type`、`typeDefinition`、`defaultWorkflow`、`workflows`。
+- **`taskTypes` (`TaskTypeDefinition[]`)**：任务类型定义，关键属性：
+  - `id`、`label` / `name`
+  - `accountPluginId`、`accountPluginPools?: string[]`、`persistenceNamespace`
+  - `runtimePolicy?: TaskRuntimePolicy`：
+    - `supportsConcurrency?: boolean`：开启后允许用户在启动或定时任务中配置 `concurrency > 1`
+    - `smsServiceCodes?: Record<string, string>`：各 SMS 服务商对应的业务编码映射
+    - `sharedScopes?: { accountLease?: string; proxyAllocation?: string }`：跨任务共享作用域（`task` / `task_type` / `workflow`）
+  - `observations?: TaskObservationDefinition[]`
+  - `accountPluginFields?: AccountFieldDefinition[]`
+- **`workflows` (`WorkflowDefinition[]`)**：有向图工作流定义：
+  - `id`、`moduleId`、`name` / `label`
+  - `executionKind`（`WorkflowExecutionKind`）：
+    - `"browser"`：浏览器工作流，使用 `controlNodes` + `browser` 驱动浏览器
+    - `"protocol"`：纯协议工作流，使用 `protocol` + `webSession`（可在中途借用临时浏览器）
+    - `"api"`：纯 API/HTTP/第三方接口工作流，不占用浏览器或协议会话槽位
+    - `"emulator"`：Android 模拟器工作流，使用 `emulator` 控制实例
+  - `webSessionPersistenceModes?: string[]` 与 `defaultWebSessionPersistenceMode?: string`：声明工作流支持的 WebSession 持久化策略（`"temporary"` / `"task"` / `"account"`）
+  - `nodes: TaskFlowNodeRef[]`：工作流步骤引用列表
+  - `lifecycle?: { initializeNodeId?: string; finalizeNodeId?: string }`：起止生命周期节点（未填时宿主机默认取首尾节点）
+  - `transitions: FlowTransition[] | Record<string, Record<string, FlowTransition>>`：节点退出信号转移表（推荐使用 `@am/compat` 的 `workflowTransitions([...])` 构造）
+  - `executionRanges?: FlowExecutionRange[]`：预设执行子区间
+  - `runtimeActions?: TaskRuntimeAction[]`、`runStatistics`、`runSummary`、`runInfo`、`runPolicy`、`runtimeRequirements`、`settingsSchema`
+
+---
+
+## 节点能力 vs 清单能力边界（重要）
+
+插件开发中存在**两套用途完全不同的能力枚举**，切勿混用：
+
+| 维度 | `TaskNodeRegistration.capabilities`（Runner 节点能力） | `manifest.json` 的 `capabilities`（Host 宿主能力命名空间） |
+|------|---------------------------------------------------------|-------------------------------------------------------------|
+| **用途** | 声明工作流节点在任务运行期依赖的运行时能力 | 声明 `plugin.js` 运行时允许调用的 `am.<namespace>.*` 宿主 API |
+| **校验时机** | 插件加载时校验；**传入未收录标识会直接校验失败报错** | 每次 `am.<namespace>.*` 调用时校验，未声明返回 `CAPABILITY_DENIED` |
+| **规范写法** | 蛇形命名（`@am/compat` 的 `CAPABILITY.*`） | 驼峰命名（除全小写词外） |
+| **完整枚举（数量）** | **仅限以下 11 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 26 个命名空间**：<br>• 20 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
+
+> **严禁混用提示**：
+> - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData` **仅能**写在 `manifest.json` 的 `capabilities` 中，**绝不能**写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
+> - `TaskNodeRegistration.capabilities` 必须使用蛇形 `account_pool`、`web_session`、`platform_api`，不要写成驼峰 `accountPool`、`webSession`、`platformApi`。
+
+---
+
+## 节点契约与执行信号
+
+### 节点定义 `TaskNodeRegistration`
+
+每个独立执行单元通过 `describe().nodes` 注册（推荐使用 `@am/compat` 的 `nodeDefinition` 与 `observation`）：
+
+```ts
+import {
+  CAPABILITY,
+  NODE_RESULT,
+  OBSERVATION_SOURCE,
+  nodeDefinition,
+  observation,
+} from '@am/compat';
+
+nodeDefinition({
+  taskType: 'google',
+  id: 'open_login_page',
+  name: '打开登录页',
+  group: '登录流程',
+  handler: 'google.open_login_page',
+  capabilities: [CAPABILITY.BROWSER],
+  observations: [
+    observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['google_sign_in', 'logged_in']),
+    observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+  ],
+  dataContract: {
+    resultCodes: [
+      { code: NODE_RESULT.SUCCESS, label: '成功' },
+      { code: NODE_RESULT.FAILURE, label: '失败' },
+    ],
+    dataFields: [
+      { key: 'email', label: '邮箱', type: 'string' },
+      { key: 'url', label: '页面地址', type: 'string' },
+    ],
+  },
+  exported: true,
+  publicId: 'google:open_login_page',
+  description: '打开登录入口页并识别当前页面状态',
+  inputFields: ['entryURL', 'email', 'mode'],
+  outcomes: [
+    {
+      signal: 'logged_in',
+      label: '已在登录态',
+      description: '跳过密码输入直接进入后续步骤',
+      outputFields: ['email', 'url'],
+    },
+  ],
+});
+```
+
+- **公开全局节点 ID**：宿主机自动将导出节点规范化为 **`<pluginId>:<nodeId>`**（如 `google:open-login-page`、`workbuddy:authorize`）。同插件内部编排节点可直接写局部 `id`/`handler`；跨插件引用则必须写 `nodeRef: "<pluginId>:<nodeId>"`。
+- **`observations`（观察契约）**：每条观察声明为 `{ source: string, states?: string[] }`（使用 `observation(OBSERVATION_SOURCE.*, [...])` 构造）。宿主机规范了以下 **8 个 `OBSERVATION_SOURCE` 常量**：
+  - `browser_page`（`OBSERVATION_SOURCE.BROWSER_PAGE`）
+  - `browser_state`（`OBSERVATION_SOURCE.BROWSER_STATE`）
+  - `emulator_ui`（`OBSERVATION_SOURCE.EMULATOR_UI`）
+  - `http_response`（`OBSERVATION_SOURCE.HTTP_RESPONSE`）
+  - `remote_api`（`OBSERVATION_SOURCE.REMOTE_API`）
+  - `database_state`（`OBSERVATION_SOURCE.DATABASE_STATE`）
+  - `internal_calculation`（`OBSERVATION_SOURCE.INTERNAL_CALCULATION`）
+  - `command_output`（`OBSERVATION_SOURCE.COMMAND_OUTPUT`）
+- **`dataContract`**：通过 `resultCodes`（`{ code, label, description? }[]`）和 `dataFields`（`{ key, label, type?, description? }[]`）约束节点允许返回的结果码与输出字段（声明了 `outcomes[].outputFields` 或 `outcomes[].resultCodes` 时，适配器会自动合并进 `dataContract`）。若节点返回未声明的 `resultCode` 或 `data` 键，宿主机将校验报错。
+
+### 节点执行请求与返回结构
+
+`executeNode(req: NodeRequest): NodeOutcome` 接收上下文对象：
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `task` | `unknown` | 当前任务对象（含字符串 `id`、`moduleId`、`config`、`nodes`、`runIndex` 等） |
+| `nodeId` | `string` | 当前节点 ID |
+| `handler` | `string` | 当前节点绑定的处理器标识 |
+| `input` | `Record<string, unknown>` | 按 `inputMapping` 解析后的显式输入参数字典 |
+| `stepOutputs` | `Record<string, unknown>` | 前序节点产出的输出字典（按步骤 `id` 索引） |
+| `batchAccount` | `unknown` | 批量账号信息（若当前为批量运行） |
+| `executionId` | `string` | 本次单轮执行的唯一 UUID |
+| `workerId` | `string` | 当前执行线程工作器标识 |
+
+返回 `NodeOutcome`（推荐使用 `@am/sdk` 辅助函数构造）：
+
+| 辅助函数 | 生成字段 | 典型用途 |
+|----------|----------|----------|
+| `outcomeComplete(data?, options?)` | `status: "complete"`，可选 `signal`、`resultCode`、`resultMessage`、`data` | 节点常规成功，未设 `signal` 时宿主机按 `"default"` 推进 |
+| `outcomeSignal(signal, data?, options?)` | `status: options?.status ?? "complete"`，`signal` | 自定义信号条件分支路由 |
+| `outcomeFailed(resultMessage, options?)` | `status: "failed"`，`signal: options?.signal ?? "failed"`，`resultCode: options?.resultCode ?? "failure"`，`resultMessage` | 业务或环境失败，进入失败转移 |
+| `outcomeSkipped(options?)` | `status: "skipped"`，可选 `signal`、`resultCode`、`resultMessage`、`data` | 当前步骤无需执行 |
+
+---
+
+## 信号与流程转移（`transitions`）
+
+工作流图通过 `transitions[nodeId][signal]` 驱动（在 TypeScript 中可使用 `workflowTransitions([...])` 传入边数组，适配器会自动按 `from` 和 `signal` 组装为嵌套映射）：
+
+- **`NodeSignalDefault` (`"default"`)**：节点正常完成且未显式返回 `signal` 时的默认转移键（对应 `NODE_SIGNAL.DEFAULT`）。
+- **`NodeSignalFailed` (`"failed"`)**：节点状态为 `"failed"` 且未显式指定其他信号时的默认失败转移键（对应 `NODE_SIGNAL.FAILED`）。
+- **自定义业务信号**：如 `already_logged_in`、`two_factor_required`、`phone_rejected`、`rate_limited` 等，必须在对应节点的 `transitions` 中声明转移目标，否则运行期触发路由错误。
+
+### `FlowSignalIntent` 与 `FlowTransition` 字段说明
+
+`FlowSignalIntent` 仅包含以下 **5 个合法枚举值**：
+
+- `"normal"`：常规顺序推进到下一节点
+- `"jump"`：条件跳转（可配合 `skipNodeIds` 跳过中间节点）
+- `"retry"`：回环重试（配合 `resetNodeIds` 重置指定节点状态）
+- `"exit"`：按正常路径提前结束流程（配合 `endFlow: true`）
+- `"failed"`：失败分支转移或失败结束流程（配合 `failFlow: true`）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `from` | `string` | 源节点步骤 ID（使用 `workflowTransitions` 数组写法时必填） |
+| `to` / `nextNode` | `string` | 目标节点 ID（使用 `workflowTransitions` 写法时可用 `to`，序列化映射键为 `nextNode`） |
+| `signal` | `string` | 触发信号名；`workflowTransitions` 中省略时默认填 `"default"` |
+| `intent` | `"normal" \| "jump" \| "retry" \| "exit" \| "failed"` | 转移意图（数组写法省略时由适配器按 `signal`/`to`/`endFlow`/`failFlow` 自动推断） |
+| `skipNodeIds` | `string[]` | 跳转过程中标记为 `skipped` 的中间节点 ID 列表（`intent === "normal"` 时禁止设置 `skipNodeIds`） |
+| `resetNodeIds` | `string[]` | 回环重试时重置为 `idle` 状态的节点 ID 列表 |
+| `endFlow` | `boolean` | 为 `true` 时直接终止流程 |
+| `failFlow` | `boolean` | 为 `true` 时以失败终止流程 |
+
+---
+
+## 执行区间（`executionRanges`）
+
+`executionRanges` 允许同一条工作流对外暴露多个可单独执行的区间（如 `full` 全流程、`manager_only`、`member_only` 等）。当工作流声明了 `executionRanges` 时，必须包含 `id: "full"` 的全量区间，且每个区间只能选择业务节点（不得显式包含 `lifecycle.initializeNodeId` 或 `lifecycle.finalizeNodeId` 节点，宿主机自动挂载首尾生命周期节点）。
+
+```ts
+executionRanges: [
+  {
+    id: 'full',
+    label: '完整流程',
+    segments: [{ fromNode: 'open_page', toNode: 'persist' }],
+  },
+  {
+    id: 'verify_only',
+    label: '仅校验',
+    nodeIds: ['verify_account'],
+  },
+]
+```
+
+---
+
+## 多线程并发模型与生命周期
+
+要使任务支持并发，需在 `TaskTypeDefinition.runtimePolicy`（或工作流 `runtimePolicy`）中设置 `supportsConcurrency: true`，用户在启动任务或配置定时任务时即可指定 `concurrency > 1`。
+
+1. **线程隔离字段**：每个工作线程拥有独立的 `workerId` 与每轮独立的 `executionId`。插件应将临时状态、控制节点作用域、代理租约绑定到当前执行上下文或 `task.id` + `workerId` / `executionId`，避免多线程共享固定硬编码键互相覆盖。
+2. **资源租约（Leases）**：
+   - **账号**：通过 `accountPool.claimAccount` 在线程内原子取号，同一账号在同一任务并发下不会被重复认领；结束或中断时通过 `accountPool.releaseTaskAccounts` 释放。
+   - **代理**：使用 `proxy.resolveBrowser`、`proxy.releaseLease`、`proxy.releaseTask` 管理代理租约，异常/限流时调用 `proxy.cooldownExit` 与 `proxy.reportResult`。
+   - **浏览器与模拟器**：通过 `controlNodes.initBrowser` / `emulator.acquire` 获取独占实例，收尾时通过 `controlNodes.releaseScope` 或 `emulator.releaseScope` 释放。
+3. **批次钩子与失败收尾**：
+   - `preflightBatchAccounts(req)`：在批量任务启动或预览前校验输入行格式与合法性，返回 `{ result, handled }`。
+   - `classifyBatchResume(req)`：当任务开启 `account.batchResumeEnabled` 时，在认领前判定当前迭代是否应跳过，返回 `{ skip }`。
+   - `classifyFailureSnapshot(req)`：节点返回 `failed` 后判定是否跳过失败页面 HTML 快照采集，返回 `{ skip }`。
+   - `resetTaskState(req)`：任务触发「重置」按钮时调用，用于清理插件侧载中间态。
+
+---
+
+## 跨插件节点复用
+
+任何插件在 `describe().nodes` 中声明 `exported: true` 并提供 `publicId: "<pluginId>:<nodeId>"` 的节点，均可被其他插件的工作流直接编排，无需构建中间代理插件（如 `workbuddy:authorize`、`google:open-login-page` 等）。
+
+### 工作流步骤节点引用 (`TaskFlowNodeRef`)
+
+```ts
+{
+  id: 'authorize_workbuddy',
+  nodeRef: 'workbuddy:authorize',
+  onMissing: 'skip',
+  missingSignal: '',
+  inputMapping: {
+    email: 'step.initialize.email',
+    gatewayUrl: 'config.module.workbuddyGatewayUrl',
+    loginMethod: 'literal:google',
+  },
+  outputPrefix: 'wb_',
+}
+```
+
+### 字段契约详解
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `id` | `string` | 本工作流内的局部步骤 ID（`transitions`、`lifecycle` 与 `executionRanges` 使用此 ID）。 |
+| `handler` | `string` | 引用本插件内部节点时指定目标处理器标识（省略时按 `id` 匹配本插件 `nodes`）。 |
+| `nodeRef` | `string` | 跨插件引用目标节点时必填，格式为 `"<pluginId>:<nodeId>"`。 |
+| `inputMapping` | `Record<string, string>` | 从当前上下文提取参数注入目标节点的 `req.input`。支持：<br>• `literal:<value>`：直接注入字面量字符串（如 `"literal:google"`）<br>• `config.<section>.<key>`：读取任务配置字段（如 `config.module.gatewayUrl`）<br>• `step.<localNodeId>.<key>`：读取同工作流前置局部步骤产出<br>• `input.<field>`（当工作流中不存在名为 `input` 的步骤时会自动重写为 `config.module.<field>`）及其他点分路径 |
+| `outputPrefix` | `string` | 目标节点返回的 `data` 存入后续 `stepOutputs` 时自动添加前缀（如 `wb_`），防止与本工作流重名字段冲突。 |
+| `onMissing` | `"fail" \| "skip"` | 当目标跨插件节点不存在或未安装时的处理策略：<br>• `"fail"`（默认）：宿主机拒绝创建/校验该工作流并报错<br>• `"skip"`：允许软依赖存在——目标节点缺失时跳过执行，并触发 `missingSignal` 指定信号继续流转。 |
+| `missingSignal` | `string` | 配合 `onMissing: "skip"` 使用，指定目标节点缺失时发出的信号名；**当 `missingSignal` 为空字符串 `""` 或省略时，宿主机默认触发 `NodeSignalDefault`（`"default"`），而不是 `"skipped"`**。 |
+
+> **最佳实践**：若工作流仅在目标插件已安装时附加步骤（如 Google 开通后可选同步 WorkBuddy 授权），配置 `onMissing: "skip"` 与 `missingSignal: ""` 后，应在 `transitions['authorize_workbuddy']` 中为 `default`（或你指定的非空 `missingSignal`）配置正常后继流转（例如 `{ from: 'authorize_workbuddy', to: 'auto-provision', signal: 'default' }`），确保目标插件未安装时主流程依然完整闭环。

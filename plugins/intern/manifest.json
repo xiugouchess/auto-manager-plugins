@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "intern",
+  "name": "Intern",
+  "version": "1.0.0",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "description": "Intern 账号注册、邮箱激活与 API Key 提取",
+  "capabilities": [
+    "accountPool",
+    "browser",
+    "mail",
+    "proxy",
+    "webSession",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

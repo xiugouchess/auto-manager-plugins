@@ -1,0 +1,225 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { withMockAm } from '@am/sdk/testing';
+import {
+  googlePlugin,
+  MODULE_GOOGLE,
+  MODULE_SETTING_WORKBUDDY_REGION,
+  NODE_FILL_PASSWORD,
+  NODE_WORKBUDDY_AUTHORIZE,
+  OAUTH_CLIENT_OPTIONS_SOURCE,
+  OAUTH_CLIENT_STATUS_NORMAL,
+  WORKBUDDY_AUTHORIZE_NODE_REF,
+  WORKFLOW_ANTIGRAVITY_APPEAL,
+  WORKFLOW_BROWSER_LOGIN,
+  WORKFLOW_FAMILY_PROTOCOL,
+  WORKFLOW_FAMILY_SETUP,
+  WORKFLOW_GEMINI,
+  WORKFLOW_MUMU_LOGIN,
+  WORKFLOW_PROTOCOL_LOGIN,
+  WORKFLOW_WORK_ACCOUNT,
+} from '../src/index.ts';
+
+describe('google plugin describe & config contracts', () => {
+  it('describes all 8 workflows, absorbed public login nodes, workbuddy nodeRef, and 5-page workbench', () => {
+    const desc = googlePlugin.describe();
+    assert.equal(desc.taskTypes?.length, 1);
+    assert.equal(desc.taskTypes?.[0]?.id, MODULE_GOOGLE);
+    assert.equal(desc.modules?.length, 1);
+    assert.equal(desc.modules?.[0]?.defaultWorkflow, WORKFLOW_PROTOCOL_LOGIN);
+
+    const workflows = desc.workflows ?? [];
+    const workflowIds = workflows.map((w) => w.id);
+    assert.deepEqual(workflowIds, [
+      WORKFLOW_PROTOCOL_LOGIN,
+      WORKFLOW_MUMU_LOGIN,
+      WORKFLOW_FAMILY_PROTOCOL,
+      WORKFLOW_ANTIGRAVITY_APPEAL,
+      WORKFLOW_BROWSER_LOGIN,
+      WORKFLOW_FAMILY_SETUP,
+      WORKFLOW_GEMINI,
+      WORKFLOW_WORK_ACCOUNT,
+    ]);
+
+    for (const wf of workflows) {
+      assert.equal(
+        wf.runtimeRequirements?.webSession,
+        undefined,
+        `workflow ${wf.id} must not emit core-managed webSession`,
+      );
+      for (const nodeRef of wf.nodes ?? []) {
+        assert.ok(
+          !String(nodeRef.nodeRef ?? '').startsWith('googleauth:'),
+          `workflow ${wf.id} still references googleauth: ${nodeRef.nodeRef}`,
+        );
+      }
+    }
+
+    for (const wfId of [WORKFLOW_PROTOCOL_LOGIN, WORKFLOW_BROWSER_LOGIN]) {
+      const wf = workflows.find((w) => w.id === wfId);
+      assert.ok(wf, `missing workflow ${wfId}`);
+      const wbNode = (wf.nodes ?? []).find((n) => n.id === NODE_WORKBUDDY_AUTHORIZE);
+      assert.ok(wbNode, `workflow ${wfId} missing workbuddy-authorize`);
+      assert.equal(wbNode.nodeRef, WORKBUDDY_AUTHORIZE_NODE_REF);
+      assert.equal(wbNode.onMissing, 'skip');
+      assert.equal(wbNode.missingSignal, '');
+      assert.equal(wbNode.inputMapping?.loginMethod, 'literal:google');
+      assert.ok(wbNode.inputMapping?.gatewayUrl);
+      assert.ok(wbNode.inputMapping?.region);
+    }
+
+    const exportedLoginNodes = (desc.nodes ?? []).filter((n) => n.exported === true);
+    assert.equal(exportedLoginNodes.length, 6);
+    assert.deepEqual(
+      exportedLoginNodes.map((n) => n.publicId).sort(),
+      [
+        'google:fill-identifier',
+        'google:fill-password',
+        'google:handle-two-factor',
+        'google:initialize',
+        'google:login-success',
+        'google:open-login-page',
+      ],
+    );
+
+    const fields = desc.accountFields ?? [];
+    assert.ok(fields.length > 0);
+    assert.ok(fields.some((f) => f.key === 'antigravity_rt'));
+    assert.ok(fields.some((f) => f.key === 'family_role'));
+
+    assert.equal(desc.workbench?.title, '谷歌工作台');
+    assert.deepEqual(
+      (desc.workbench?.pages ?? []).map((p) => p.id),
+      ['workbench', 'intake', 'families', 'teams', 'logs'],
+    );
+    assert.deepEqual(desc.workbench?.pages?.[0]?.hostSlot, {
+      kind: 'accountPool',
+      pool: 'google',
+      placement: 'below',
+    });
+  });
+
+  it('normalizes and validates task configurations properly', () => {
+    const def = (googlePlugin.defaultConfig?.({}) as { config: Record<string, unknown> }).config;
+    assert.ok(def);
+
+    const norm = (
+      googlePlugin.normalizeConfig?.({
+        config: {
+          runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+          module: {
+            changeCountryEnabled: true,
+            changeCountryCode: 'us',
+            changeCountryState: 'ca',
+            [MODULE_SETTING_WORKBUDDY_REGION]: 'sg',
+          },
+        },
+      }) as { config: { module: Record<string, unknown> } }
+    ).config;
+    assert.equal(norm.module.changeCountryCode, 'US');
+    assert.equal(norm.module.changeCountryState, 'CA');
+    assert.equal(norm.module[MODULE_SETTING_WORKBUDDY_REGION], 'SG');
+
+    assert.doesNotThrow(() =>
+      googlePlugin.validateConfig?.({
+        config: {
+          runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+          account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+          module: {
+            changeCountryEnabled: true,
+            changeCountryCode: 'US',
+            changeCountryState: 'CA',
+          },
+        },
+      }),
+    );
+
+    assert.throws(
+      () =>
+        googlePlugin.validateConfig?.({
+          config: {
+            runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+            account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+            module: {
+              changeCountryEnabled: true,
+              changeCountryCode: 'US',
+              changeCountryState: '',
+            },
+          },
+        }),
+      /美国州/,
+    );
+  });
+
+  it('handles settingConfigValues, runtimeRequirements, settingOptions, preflight, and classifiers', async () => {
+    const boolVal = googlePlugin.settingConfigValues?.({
+      config: { module: { checkRegionEnabled: true } },
+      key: 'module.checkRegionEnabled',
+    }) as { values: string[]; handled: boolean };
+    assert.deepEqual(boolVal, { values: ['true'], handled: true });
+
+    const reqs = googlePlugin.runtimeRequirements?.({
+      module: MODULE_GOOGLE,
+      config: { runtime: { workflow: WORKFLOW_GEMINI } },
+    }) as { requirements: Record<string, boolean>; handled: boolean };
+    assert.equal(reqs.handled, true);
+    assert.equal(reqs.requirements.emulator, true);
+
+    await withMockAm(
+      {
+        'accountPool.listOAuthClients': () => [
+          {
+            id: 'c1',
+            projectName: 'Demo',
+            clientId: '123.apps.googleusercontent.com',
+            authorizedCount: 3,
+            status: OAUTH_CLIENT_STATUS_NORMAL,
+          },
+          {
+            id: 'c2',
+            projectName: 'Disabled',
+            clientId: '456',
+            authorizedCount: 0,
+            status: 'disabled',
+          },
+        ],
+      },
+      () => {
+        const res = googlePlugin.settingOptions?.({
+          config: {},
+          item: { optionsSource: OAUTH_CLIENT_OPTIONS_SOURCE },
+        }) as { options: Array<{ value: string; label: string }>; handled: boolean };
+        assert.equal(res.handled, true);
+        assert.equal(res.options.length, 1);
+        assert.equal(res.options[0].value, 'c1');
+        assert.match(res.options[0].label, /已授权 3/);
+      },
+    );
+
+    const preflight = googlePlugin.preflightBatchAccounts?.({
+      config: { runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN } },
+      rawLines: ['user1@gmail.com----Pass1234', 'invalid-line'],
+    }) as { result: { valid: unknown[]; rejected: unknown[] }; handled: boolean };
+    assert.equal(preflight.handled, true);
+    assert.equal(preflight.result.valid.length, 1);
+    assert.equal(preflight.result.rejected.length, 1);
+
+    assert.deepEqual(
+      googlePlugin.classifyBatchResume?.({
+        iteration: {
+          nodes: [
+            { id: NODE_FILL_PASSWORD, status: 'failed', resultCode: 'failure', resultMessage: '账号已被停用' },
+          ],
+        },
+      }),
+      { skip: true },
+    );
+    assert.deepEqual(
+      googlePlugin.classifyFailureSnapshot?.({
+        outcome: { status: 'failed', resultMessage: '密码错误' },
+      }),
+      { skip: true },
+    );
+    assert.deepEqual(googlePlugin.resetTaskState?.({}), {});
+  });
+});

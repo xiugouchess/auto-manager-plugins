@@ -1,0 +1,204 @@
+# 浏览器与协议混合编排
+
+AutoManager 既支持由托管浏览器节点驱动的自动化工作流，也支持纯 HTTP 协议会话（`protocol`），并原生支持在纯协议流程中**临时借用浏览器完成人机挑战后将 Cookie/WebSession 无缝回写给协议客户端**。
+
+## 1. 浏览器工作流编排（`controlNodes` + `browser`）
+
+标准浏览器节点由宿主机按当前运行上下文绑定作用域，传入 `{ request }` 初始化后返回一个包含 `node` 与 `session` 的对象；后续所有 `browser.*` 与 `controlNodes.releaseBrowser` 调用均将该 `node` 对象传入：
+
+```ts
+import { waitUntil, type AccountRecord } from '@am/compat';
+
+const task = req.task as {
+  id?: string;
+  config?: { proxy?: Record<string, unknown> };
+} | undefined;
+const taskId = task?.id ?? '';
+
+// 从前置初始化节点写入的运行时状态读取账号，并通过 proxy.resolveBrowser 解析代理绑定
+const accountState = am.runtime.stateGet({ key: 'account' });
+const account = accountState.exists
+  ? (JSON.parse(accountState.value) as AccountRecord)
+  : undefined;
+const proxyBinding = am.proxy.resolveBrowser({
+  request: {
+    taskId,
+    workerId: req.workerId,
+    ...(task?.config?.proxy ?? {}),
+  },
+});
+
+// 1. 初始化或复用浏览器实例（persistenceMode 仅支持 'temporary' | 'task' | 'account'）
+const initRes = am.controlNodes.initBrowser({
+  request: {
+    persistenceMode: 'account',
+    accountRef: account ? { pool: account.pool, id: account.id } : undefined,
+    proxy: proxyBinding,
+  },
+});
+const node = initRes.node;
+
+// 2. 导航与页面状态检查（openURL 接收 { node, url }；若不等待导航完成请使用 openURLNoWait）
+am.browser.openURL({
+  node,
+  url: 'https://accounts.google.com/',
+});
+
+// 3. 轮询等待关键输入框出现（@am/compat waitUntil 参数顺序为 timeoutMs, intervalMs, fn）
+const found = waitUntil(15000, 500, () => {
+  const st = am.browser.getState({ node });
+  if (st.url.includes('/signin/v2/challenge')) {
+    return { state: 'challenge' as const };
+  }
+  const res = am.browser.queryElements({
+    node,
+    query: {
+      selector: 'input[type="email"]',
+      visibleOnly: true,
+      max: 1,
+    },
+  });
+  return res.elements.length > 0
+    ? { state: 'ready' as const, selector: 'input[type="email"]' }
+    : null;
+});
+
+if (found.state === 'ready') {
+  am.browser.fill({
+    node,
+    selector: found.selector,
+    value: account?.email ?? '',
+  });
+  am.browser.click({
+    node,
+    request: { selector: '#identifierNext button' },
+  });
+}
+```
+
+### 常用浏览器高级动作
+
+- **坐标交互与滚动**：`browser.locateElement({ node, query })` 返回元素可见状态与边界坐标，配合 `browser.clickPoint({ node, request })`、`browser.hoverPoint({ node, request })`、`browser.wheel({ node, request })` 可绕过常规 DOM 点击限制。
+- **跨 Frame 检查与点击**：使用 `browser.frames.inspect({ node, request })` 枚举嵌套 `iframe` 树及坐标偏移，使用 `browser.frames.click({ node, request })` 直接向目标 frame 内选择器投递点击。
+- **页面内上下文请求**：`browser.pageFetch({ node, request })` 与 `browser.fetchJSON({ node, request })` 直接在页面 JS 上下文发送 `fetch()`，自动携带页面的 TLS 指纹、Cookie 与同源头信息。
+- **内置验证码求解器**：
+  - `browser.solveTurnstile({ node, request })`：自动探测并完成 Cloudflare Turnstile 验证
+  - `browser.solveRecaptchaV2({ node, request, profile? })`：自动触发 reCAPTCHA v2 校验与图片九宫格交互
+  - `browser.solveHcaptcha({ node, request })` / `browser.inspectHcaptcha({ node, request })`：驱动 hCaptcha 识别与刷新闭环
+- **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。
+
+### 释放浏览器与 WebSession 落盘
+
+流程正常结束或节点显式清理时调用 `controlNodes.releaseBrowser({ node })`（返回 `{ released }`）或 `controlNodes.releaseScope({ scopeId })`；宿主机自动依据 `initBrowser` 时声明的 `persistenceMode` 与作用域策略保存 WebSession 并回收节点：
+
+```ts
+am.controlNodes.releaseBrowser({ node });
+```
+
+---
+
+## 2. 纯协议会话编排（`protocol` + `webSession`）
+
+`executionKind: "protocol"` 工作流不启动完整浏览器进程，而是通过 `controlNodes.initProtocol` 加载已有 `snapshot`，再通过 `protocol.open` 打开带指纹与独立 CookieJar 的协议句柄 `handle`：
+
+```ts
+import { base64ToBytes, bytesToUtf8, type AccountRecord } from '@am/compat';
+
+const task = req.task as {
+  id?: string;
+  config?: { proxy?: Record<string, unknown> };
+} | undefined;
+const taskId = task?.id ?? '';
+
+const accountState = am.runtime.stateGet({ key: 'account' });
+const account = accountState.exists
+  ? (JSON.parse(accountState.value) as AccountRecord)
+  : undefined;
+const proxyBinding = am.proxy.resolveBrowser({
+  request: {
+    taskId,
+    workerId: req.workerId,
+    ...(task?.config?.proxy ?? {}),
+  },
+});
+
+// 1. 初始化纯协议运行时上下文（persistenceMode 仅支持 'temporary' | 'task' | 'account'）
+const protoInit = am.controlNodes.initProtocol({
+  request: {
+    persistenceMode: 'account',
+    accountRef: account ? { pool: account.pool, id: account.id } : undefined,
+    proxy: proxyBinding,
+  },
+});
+
+// 2. 打开协议客户端句柄（返回 { handle }）
+const opened = am.protocol.open({
+  config: {
+    proxy: proxyBinding,
+    snapshot: protoInit.snapshot,
+  },
+});
+
+try {
+  // 3. 发送协议 HTTP 请求（返回 { status, headers, bodyBase64, finalUrl, cookies }）
+  const resp = am.protocol.request({
+    handle: opened.handle,
+    method: 'GET',
+    url: 'https://myaccount.google.com/personal-info',
+    headers: {
+      Accept: 'text/html,application/xhtml+xml',
+    },
+    timeoutMs: 20000,
+  });
+
+  // 4. 解码 bodyBase64 后调用 html.parse / html.extractForms 解析页面
+  const html = bytesToUtf8(base64ToBytes(resp.bodyBase64 ?? ''));
+  const doc = am.html.parse({ html });
+  const forms = am.html.extractForms({ html });
+} finally {
+  // 5. 关闭协议句柄并结束协议作用域（由宿主机按 persistenceMode 落盘 WebSession）
+  am.protocol.close({ handle: opened.handle });
+  am.controlNodes.finalizeProtocol({});
+}
+```
+
+> 使用 `@am/compat` 提供的 `openProtocolClient(config)` 可获得面向对象的协议客户端封装（内置 `get`、`post`、`requestText`、`snapshot`、`replaceWebSession` 与 `close`）。
+
+---
+
+## 3. 协议中临时借用浏览器与会话回写
+
+在纯协议登录或续期过程中遇到复杂 JS 挑战（如 Passkey 拦截、Captcha、动态指纹参数）时，无需退化为全程浏览器任务，可直接从宿主机**借用临时浏览器**接管当前账号 WebSession，完成验证后再同步回纯协议会话继续执行：
+
+```ts
+// 1. 直接基于当前任务协议上下文借用临时浏览器节点（返回 ControlNode）
+const borrowedNode = am.controlNodes.borrowBrowserForProtocol({});
+
+try {
+  // 2. 在借用浏览器中导航并完成交互/人机验证
+  am.browser.openURL({
+    node: borrowedNode,
+    url: 'https://accounts.google.com/ServiceLogin',
+  });
+  // ...执行表单提交、solveRecaptchaV2 等操作...
+
+  // 3. 导出浏览器最新 WebSession 快照并替换写回原协议句柄
+  const exportedSnapshot = am.browser.exportWebSession({
+    node: borrowedNode,
+  });
+
+  am.protocol.replaceWebSession({
+    handle: opened.handle,
+    snapshot: exportedSnapshot,
+  });
+} finally {
+  // 4. 归还临时借用的浏览器节点，继续使用 protocol 句柄跑后续接口
+  am.controlNodes.releaseBrowser({ node: borrowedNode });
+}
+```
+
+### 混合模式与 WebSession 租约管理要点
+
+- 借用浏览器由宿主机继承当前协议任务的 `proxy`、账号上下文与客户端指纹环境，避免因出口 IP 或 UA 指纹跳变触发风控二次验证。
+- 若流程直接从浏览器起步并在同一任务内切换到高速纯协议并发请求，可使用 `am.controlNodes.initBrowserProtocol({ request })` 一次性初始化并返回 `{ node, session, webSessionKey, persistenceMode, snapshot }`。
+- 需要手动锁住并操作指定 `webSession` 键时，使用 `am.webSession.acquire({ key })`（返回 `{ acquired, leaseId }`），结束后通过 `am.webSession.acquire({ action: 'release', leaseId })` 释放租约；若需精细剔除特定站点的旧状态，可配合 `am.browser.removeLocalStorage({ node, origin, key })` 与 `am.webSession.saveWithRemovedSites({ key, snapshot, removedSites })`。

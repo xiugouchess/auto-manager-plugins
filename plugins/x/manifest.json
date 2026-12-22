@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "x",
+  "name": "X",
+  "version": "1.0.0",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "description": "X 自动化注册工作流插件：支持账号池状态筛选、单代理/轮询/双代理切换、邮箱验证码读取与注册资料保存。",
+  "capabilities": [
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "mail",
+    "proxy",
+    "webSession",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

@@ -1,0 +1,53 @@
+# 通用自动化与运行诊断（general_automation）插件
+
+提供通用自动化采集与全链路浏览器/验证码运行诊断能力，包含两个独立模块：`general_automation`（Resin IP 信息采集）与 `browser_probe`（运行诊断）。
+
+## 1. 设计结构
+
+- **插件与模块**
+  - 插件 ID：`general_automation`
+  - 模块 1：`general_automation`（任务类型 `general_automation`，默认工作流 `resin_ipinfo_collection`，支持并发）
+    - 工作流 `resin_ipinfo_collection`（IP信息采集）：`resin_ipinfo-collection-initialize` → `resin_ipinfo-collection-run` → `resin_ipinfo-collection-complete`；支持 `full`（补缺模式）与 `all`（全量重采）两种执行范围。
+  - 模块 2：`browser_probe`（任务类型 `browser_probe`，默认工作流 `browser_probe`，支持并发）
+    1. `browser_probe`（打开网址测试）：`browser-probe-initialize` → `browser-probe-open-url` → `browser-probe-complete`
+    2. `control_node_probe`（仅控制节点）：`browser-probe-initialize` → `resource-probe` → `browser-probe-complete`
+    3. `gpu_control_node_probe`（reCAPTCHA GPU+控制节点）：`browser-probe-initialize` → `resource-probe` → `browser-probe-complete`
+    4. `recaptcha_inspection`（识别 reCAPTCHA）：`browser-probe-initialize` → `recaptcha-inspect` → `browser-probe-complete`
+    5. `recaptcha_solve`（reCAPTCHA 解题）：`browser-probe-initialize` → `recaptcha-solve` → `browser-probe-complete`
+    6. `recaptcha_queue`（reCAPTCHA GPU 队列）：`browser-probe-initialize` → `recaptcha-queue` → `browser-probe-complete`
+    7. `turnstile_diagnostic`（Cloudflare验证诊断）：`browser-probe-initialize` → `turnstile-diagnostic-open-seekai` → `turnstile-diagnostic-run` → `browser-probe-complete`
+    8. `captcha_diagnostic`（验证码诊断）：`browser-probe-initialize` → `captcha-diagnostic` → `browser-probe-complete`
+    9. `browser_capability_check`（浏览器能力验证）：`browser-probe-initialize` → `browser-capability-check` → `browser-probe-complete`
+    10. `protocol_session_check`（混合会话验证）：`protocol-session-initialize` → `protocol-session-check` → `browser-probe-complete`
+
+## 2. 运行与配置
+
+- **所需宿主能力（`manifest.json`）**：`http`、`protocol`、`browser`、`controlNodes`、`proxy`、`webSession`、`runtime`。
+- **关键配置项**：
+  - `resin_ipinfo_collection`：`module.resinIPInfoBaseUrl`、密钥 `module.resinIPInfoApiKey`、`module.resinIPInfoLeaseLimit`（`1..100`，默认 `10`），及通用 `proxy` 块；采集初始化时强制开启资源屏蔽（`blockResources: true`）。
+  - `browser_probe`：`module.browserProbeUrls`（多行 URL 列表）、`module.browserProbeWaitSeconds`（`0..3600`，默认 `60`）。
+  - `recaptcha_solve`：`module.recaptchaSolveCompletionMode`（`fixed_rounds` / `token`）、`module.recaptchaSolveRoundLimit`（`1..15`，默认 `3`）。
+  - `turnstile_diagnostic`：`module.turnstileClickMethod`（`dom`/`native`/`human`/`vnc`）、`module.turnstileTimeoutSeconds`（`20..300`，默认 `60`）。
+  - `captcha_diagnostic`：`module.captchaPageUrl`、`module.captchaType`（`hcaptcha`/`recaptcha_v2`）、`module.captchaMode`（`inspect`/`solve`）、`module.captchaSamples`（`1..100`）、`module.captchaSiteKey`。当 `captchaMode == "solve"` 时动态要求对应求解器能力（`hcaptchaSolver` 或 `recaptchaSolver`）。
+- **GPU 队列并发诊断（`recaptcha-queue`）**：通过单次宿主调用 `am.controlNodes.recognizeRecaptchaGridBatch` 并发投递 6 条网格识别命令，汇总 `workerCount`、`pendingAtSubmit`/`Start`、`runningAtSubmit`/`Start` 与 `queueWaitMs` 并校验重叠队列证据。
+
+## 3. 节点与对外调用契约
+
+| 节点 ID (`general_automation:<nodeId>`) | 处理器 (`handler`) | 主要输入 / 依赖状态 | 输出与产物 | 信号 (`signal`) |
+| --- | --- | --- | --- | --- |
+| `general_automation:resin_ipinfo-collection-initialize` | `general_automation.resin_ipinfo.initialize` | `proxy` 配置 | 初始化代理与 `blockResources: true` 浏览器控制节点 | `default` / `failed` |
+| `general_automation:resin_ipinfo-collection-run` | `general_automation.resin_ipinfo.run` | Resin URL/Token、`executionRange` | 向 Resin 领取 IP、采集 `ippure`/`ping0` 并回传结果，最终释放租约 | `default` / `failed` |
+| `general_automation:resin_ipinfo-collection-complete` | `general_automation.resin_ipinfo.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
+| `general_automation:browser-probe-initialize` | `general_automation.browser_probe.initialize` | `proxy`、`webSession` | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
+| `general_automation:browser-probe-open-url` | `general_automation.browser_probe.open_url` | `browserProbeUrls`、`browserProbeWaitSeconds` | 打开目标 URL、摘录页面文本并等待指定秒数 | `default` / `failed` |
+| `general_automation:resource-probe` | `general_automation.browser_probe.resource_probe` | 控制节点与代理状态 | 输出资源耗时；`gpu_control_node_probe` 额外调用 GPU 空白网格探针 | `default` / `failed` |
+| `general_automation:recaptcha-inspect` | `general_automation.browser_probe.inspect_recaptcha` | 浏览器控制节点 | 取 NexBrowser siteKey 并检查 loopback 题型 | `default` / `failed` |
+| `general_automation:recaptcha-solve` | `general_automation.browser_probe.solve_recaptcha` | `recaptchaSolveCompletionMode`/`RoundLimit` | 执行 reCAPTCHA v2 解题并输出结构化汇总 | `default` / `failed` |
+| `general_automation:turnstile-diagnostic-open-seekai` | `general_automation.browser_probe.open_turnstile_diagnostic` | 浏览器控制节点 | 打开 `https://seekai.cc/sign-up` 并校验地址 | `default` / `failed` |
+| `general_automation:turnstile-diagnostic-run` | `general_automation.browser_probe.run_turnstile_diagnostic` | `turnstileClickMethod`/`TimeoutSeconds` | 执行 Turnstile 诊断并记录环境与阶段事件（不回传明文 token） | `default` / `failed` |
+| `general_automation:recaptcha-queue` | `general_automation.browser_probe.test_recaptcha_queue` | 浏览器控制节点、`controlNodes` | 取网格题后通过 `recognizeRecaptchaGridBatch` 并发投递 6 条识别请求并汇总 | `default` / `failed` |
+| `general_automation:captcha-diagnostic` | `general_automation.browser_probe.captcha_diagnostic` | `captcha*` 系列配置 | 采样 hCaptcha/reCAPTCHA 并保存脱敏诊断产物（剥离 `token`） | `default` / `failed` |
+| `general_automation:browser-capability-check` | `general_automation.browser_probe.capability_check` | 宿主夹具服务与控制节点 | 顺序执行全量浏览器行为自检并写入 `browser-capability.json` | `default` / `failed` |
+| `general_automation:protocol-session-initialize` | `general_automation.browser_probe.protocol_session_initialize` | `proxy`、`webSession` | 通过 `initBrowserProtocol` 初始化混合会话运行时 | `default` / `failed` |
+| `general_automation:protocol-session-check` | `general_automation.browser_probe.protocol_session_check` | 协议会话与借用浏览器 | 验证 `protocol -> browser -> protocol` 状态往返并保存 `protocol-session.json` | `default` / `failed` |
+| `general_automation:browser-probe-complete` | `general_automation.browser_probe.complete` | 浏览器、协议、代理租约 | 保存持久会话（如需要）并释放资源；结果码 `success`/`failure` | `default` / `failed` |

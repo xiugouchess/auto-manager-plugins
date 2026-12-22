@@ -1,0 +1,626 @@
+import type {
+  ModuleDefinition,
+  RuntimeRequirements,
+  TaskTypeDefinition,
+} from '@am/sdk';
+import {
+  OBSERVATION_SOURCE,
+  SETTING_BLOCK,
+  SETTING_CONTROL,
+  VISIBILITY_OP,
+  normalizeCommonConfig,
+  observation,
+  settingsField,
+  settingsSection,
+  type TaskConfig,
+  type TaskSettingSection,
+} from '@am/compat';
+import {
+  BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+  MODULE_BROWSER_PROBE,
+  MODULE_GENERAL_AUTOMATION,
+  MODULE_SETTING_BROWSER_PROBE_URLS,
+  MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS,
+  MODULE_SETTING_CAPTCHA_MODE,
+  MODULE_SETTING_CAPTCHA_SAMPLES,
+  MODULE_SETTING_CAPTCHA_SITE_KEY,
+  MODULE_SETTING_CAPTCHA_TYPE,
+  MODULE_SETTING_CAPTCHA_URL,
+  MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE,
+  MODULE_SETTING_RECAPTCHA_SOLVE_ROUND_LIMIT,
+  MODULE_SETTING_RESIN_IPINFO_API_KEY,
+  MODULE_SETTING_RESIN_IPINFO_BASE_URL,
+  MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT,
+  MODULE_SETTING_TURNSTILE_CLICK_METHOD,
+  MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS,
+  RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS,
+  RECAPTCHA_SOLVE_COMPLETION_TOKEN,
+  RECAPTCHA_SOLVE_DEFAULT_ROUND_LIMIT,
+  RECAPTCHA_SOLVE_MAX_ROUND_LIMIT,
+  RESIN_IPINFO_DEFAULT_LEASE_LIMIT,
+  TASK_TYPE_BROWSER_PROBE,
+  TASK_TYPE_GENERAL_AUTOMATION,
+  TURNSTILE_DEFAULT_CLICK_METHOD,
+  TURNSTILE_DEFAULT_TIMEOUT_SECONDS,
+  WORKFLOW_BROWSER_PROBE,
+  WORKFLOW_CAPABILITY_CHECK,
+  WORKFLOW_CAPTCHA_DIAGNOSTIC,
+  WORKFLOW_CONTROL_NODE_PROBE,
+  WORKFLOW_GPU_CONTROL_NODE_PROBE,
+  WORKFLOW_PROTOCOL_SESSION_CHECK,
+  WORKFLOW_RECAPTCHA_INSPECTION,
+  WORKFLOW_RECAPTCHA_QUEUE,
+  WORKFLOW_RECAPTCHA_SOLVE,
+  WORKFLOW_RESIN_IPINFO_COLLECTION,
+  WORKFLOW_TURNSTILE_DIAGNOSTIC,
+} from './contract.ts';
+import {
+  browserProbeWorkflowRegistrations,
+  generalAutomationWorkflowRegistrations,
+} from './workflows.ts';
+
+export function diagnosticProxySettingsSchema(): TaskSettingSection[] {
+  return [
+    settingsSection({
+      id: 'proxy',
+      label: '代理设置',
+      block: SETTING_BLOCK.PROXY,
+    }),
+  ];
+}
+
+export function resinIPInfoCollectionSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'resin_ipinfo_collection',
+      label: 'IP信息采集',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_RESIN_IPINFO_BASE_URL}`,
+          label: 'Resin 地址',
+          flowLabel: 'Resin 地址',
+          controlType: SETTING_CONTROL.INPUT,
+          layout: 'wide',
+          width: 'wide',
+          placeholder: 'https://resin.example.com',
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_RESIN_IPINFO_API_KEY}`,
+          label: '管理员令牌',
+          flowLabel: 'Resin 管理员令牌',
+          controlType: SETTING_CONTROL.SECRET,
+          layout: 'wide',
+          width: 'wide',
+          placeholder: 'Resin 管理员令牌',
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT}`,
+          label: '领取数量',
+          flowLabel: '一次领取IP数量',
+          controlType: SETTING_CONTROL.NUMBER,
+          layout: 'small',
+          width: 'small',
+          validation: { min: 1, max: 100 },
+        }),
+      ],
+    }),
+  ];
+}
+
+export function browserProbeSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'browser_probe',
+      label: '运行诊断',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_BROWSER_PROBE_URLS}`,
+          label: '网址',
+          flowLabel: '测试网址',
+          controlType: SETTING_CONTROL.TEXTAREA,
+          layout: 'wide',
+          width: 'wide',
+          placeholder: '一行一个 URL，例如：https://example.com',
+          meta: { splitMode: 'lines', editor: 'bulkText' },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS}`,
+          label: '等待秒数',
+          flowLabel: '等待秒数',
+          controlType: SETTING_CONTROL.NUMBER,
+          layout: 'small',
+          width: 'small',
+          validation: { min: 0, max: 3600 },
+        }),
+      ],
+    }),
+  ];
+}
+
+export function recaptchaSolveSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'recaptcha_solve',
+      label: '解题设置',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE}`,
+          label: '结束条件',
+          flowLabel: '结束条件',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'small',
+          width: 'small',
+          options: [
+            { value: RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS, label: '固定轮数' },
+            { value: RECAPTCHA_SOLVE_COMPLETION_TOKEN, label: '获得 token' },
+          ],
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_RECAPTCHA_SOLVE_ROUND_LIMIT}`,
+          label: '题目轮数',
+          flowLabel: '题目轮数',
+          controlType: SETTING_CONTROL.NUMBER,
+          layout: 'small',
+          width: 'small',
+          validation: { min: 1, max: RECAPTCHA_SOLVE_MAX_ROUND_LIMIT },
+          visibility: {
+            all: [
+              {
+                key: `module.${MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE}`,
+                op: VISIBILITY_OP.IN,
+                values: [RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS],
+              },
+            ],
+          },
+        }),
+      ],
+    }),
+  ];
+}
+
+export function turnstileDiagnosticSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'turnstile_diagnostic',
+      label: 'Cloudflare验证诊断',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_TURNSTILE_CLICK_METHOD}`,
+          label: '点击方式',
+          flowLabel: '点击方式',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'medium',
+          width: 'medium',
+          options: [
+            { value: 'dom', label: 'DOM' },
+            { value: 'native', label: '原生输入' },
+            { value: 'human', label: '轨迹输入' },
+            { value: 'vnc', label: 'VNC输入' },
+          ],
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS}`,
+          label: '超时秒数',
+          flowLabel: '超时秒数',
+          controlType: SETTING_CONTROL.NUMBER,
+          layout: 'small',
+          width: 'small',
+          validation: { min: 20, max: 300 },
+        }),
+      ],
+    }),
+  ];
+}
+
+export function captchaDiagnosticSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'captcha_diagnostic',
+      label: '验证码诊断',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_CAPTCHA_URL}`,
+          label: '页面 URL',
+          flowLabel: '页面 URL',
+          controlType: SETTING_CONTROL.INPUT,
+          layout: 'wide',
+          width: 'wide',
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_CAPTCHA_TYPE}`,
+          label: '验证码类型',
+          flowLabel: '验证码类型',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'medium',
+          width: 'medium',
+          options: [
+            { value: 'hcaptcha', label: 'hCaptcha' },
+            { value: 'recaptcha_v2', label: 'reCAPTCHA v2' },
+          ],
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_CAPTCHA_MODE}`,
+          label: '操作',
+          flowLabel: '操作',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'medium',
+          width: 'medium',
+          options: [
+            { value: 'inspect', label: '仅取题' },
+            { value: 'solve', label: '完整验证' },
+          ],
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_CAPTCHA_SAMPLES}`,
+          label: '采样次数',
+          flowLabel: '每次重新打开页面',
+          controlType: SETTING_CONTROL.NUMBER,
+          layout: 'small',
+          width: 'small',
+          validation: { min: 1, max: 100 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_CAPTCHA_SITE_KEY}`,
+          label: 'reCAPTCHA sitekey',
+          flowLabel: 'sitekey',
+          controlType: SETTING_CONTROL.INPUT,
+          layout: 'wide',
+          width: 'wide',
+          visibility: {
+            all: [
+              {
+                key: `module.${MODULE_SETTING_CAPTCHA_TYPE}`,
+                op: VISIBILITY_OP.IN,
+                values: ['recaptcha_v2'],
+              },
+            ],
+          },
+        }),
+      ],
+    }),
+  ];
+}
+
+export function generalAutomationTaskTypeDefinition(): TaskTypeDefinition {
+  return {
+    id: TASK_TYPE_GENERAL_AUTOMATION,
+    label: '通用自动化',
+    persistenceNamespace: TASK_TYPE_GENERAL_AUTOMATION,
+    observations: [
+      observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding', 'resin_ipinfo_collection']),
+      observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+      observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+    ],
+  };
+}
+
+export function browserProbeTaskTypeDefinition(): TaskTypeDefinition {
+  return {
+    id: TASK_TYPE_BROWSER_PROBE,
+    label: '运行诊断',
+    persistenceNamespace: TASK_TYPE_BROWSER_PROBE,
+    runtimePolicy: {
+      supportsConcurrency: true,
+    },
+    observations: [
+      observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding']),
+      observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+      observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, [
+        'browser_probe',
+        'resource_probe',
+        'recaptcha_inspection',
+        'recaptcha_solve',
+        'recaptcha_queue',
+        'turnstile_diagnostic',
+        'captcha_diagnostic',
+        'finalize_runtime',
+      ]),
+    ],
+  };
+}
+
+export function generalAutomationModuleDefinitions(): ModuleDefinition[] {
+  const gaType = generalAutomationTaskTypeDefinition();
+  const bpType = browserProbeTaskTypeDefinition();
+  return [
+    {
+      id: MODULE_GENERAL_AUTOMATION,
+      name: '通用自动化',
+      type: gaType.id,
+      typeDefinition: gaType,
+      defaultWorkflow: WORKFLOW_RESIN_IPINFO_COLLECTION,
+      workflows: generalAutomationWorkflowRegistrations(),
+    },
+    {
+      id: MODULE_BROWSER_PROBE,
+      name: '运行诊断',
+      type: bpType.id,
+      typeDefinition: bpType,
+      defaultWorkflow: WORKFLOW_BROWSER_PROBE,
+      workflows: browserProbeWorkflowRegistrations(),
+    },
+  ];
+}
+
+export function generalAutomationDefaultConfig(moduleId: string): TaskConfig {
+  const modId = moduleId.trim();
+  const moduleCfg: Record<string, unknown> =
+    modId === MODULE_BROWSER_PROBE
+      ? {
+          [MODULE_SETTING_BROWSER_PROBE_URLS]: [],
+          [MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS]: BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+        }
+      : {
+          [MODULE_SETTING_RESIN_IPINFO_BASE_URL]: '',
+          [MODULE_SETTING_RESIN_IPINFO_API_KEY]: '',
+          [MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT]: RESIN_IPINFO_DEFAULT_LEASE_LIMIT,
+        };
+  return {
+    runtime: {
+      workflow:
+        modId === MODULE_BROWSER_PROBE ? WORKFLOW_BROWSER_PROBE : WORKFLOW_RESIN_IPINFO_COLLECTION,
+      executionRange: 'full',
+    },
+    proxy: {
+      source: 'none',
+      rotationInterval: 1,
+    },
+    module: moduleCfg,
+  };
+}
+
+function normalizeTextList(input: unknown): string[] {
+  let values: string[] = [];
+  if (Array.isArray(input)) {
+    values = input.filter((v): v is string => typeof v === 'string');
+  } else if (typeof input === 'string') {
+    values = input.split('\n');
+  }
+  return values.map((v) => v.trim()).filter(Boolean);
+}
+
+function normalizeRawText(input: unknown): string {
+  if (typeof input === 'string') return input.trim();
+  if (Array.isArray(input)) {
+    return input
+      .filter((v): v is string => typeof v === 'string')
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
+function boundedInt(input: unknown, min: number, max: number, fallback: number): number {
+  let n = Number.NaN;
+  if (typeof input === 'number' && Number.isInteger(input)) {
+    n = input;
+  } else if (typeof input === 'string' && input.trim() !== '') {
+    const parsed = Number.parseInt(input.trim(), 10);
+    if (String(parsed) === input.trim()) {
+      n = parsed;
+    }
+  }
+  if (!Number.isFinite(n) || n < min || n > max) {
+    return fallback;
+  }
+  return n;
+}
+
+export function generalAutomationNormalizeConfig(
+  moduleId: string,
+  rawConfig: unknown,
+): TaskConfig {
+  const defaultWf =
+    moduleId.trim() === MODULE_BROWSER_PROBE
+      ? WORKFLOW_BROWSER_PROBE
+      : WORKFLOW_RESIN_IPINFO_COLLECTION;
+  const base = normalizeCommonConfig(rawConfig, {
+    runtime: { workflow: defaultWf, executionRange: 'full' },
+    proxy: { source: 'none', rotationInterval: 1 },
+    module: {},
+  });
+  const mod = base.module ?? {};
+
+  if (moduleId.trim() === MODULE_BROWSER_PROBE) {
+    const workflow = (base.runtime.workflow || WORKFLOW_BROWSER_PROBE).trim();
+    switch (workflow) {
+      case WORKFLOW_BROWSER_PROBE:
+        return {
+          ...base,
+          module: {
+            [MODULE_SETTING_BROWSER_PROBE_URLS]: normalizeTextList(
+              mod[MODULE_SETTING_BROWSER_PROBE_URLS],
+            ),
+            [MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS]: boundedInt(
+              mod[MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS],
+              0,
+              Number.MAX_SAFE_INTEGER,
+              BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+            ),
+          },
+        };
+      case WORKFLOW_RECAPTCHA_INSPECTION:
+        return { ...base, module: {} };
+      case WORKFLOW_RECAPTCHA_SOLVE: {
+        const rawMode = String(mod[MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE] ?? '')
+          .trim()
+          .toLowerCase();
+        const mode =
+          rawMode === RECAPTCHA_SOLVE_COMPLETION_TOKEN
+            ? RECAPTCHA_SOLVE_COMPLETION_TOKEN
+            : RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS;
+        const outMod: Record<string, unknown> = {
+          [MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE]: mode,
+        };
+        if (mode === RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS) {
+          outMod[MODULE_SETTING_RECAPTCHA_SOLVE_ROUND_LIMIT] = boundedInt(
+            mod[MODULE_SETTING_RECAPTCHA_SOLVE_ROUND_LIMIT],
+            1,
+            RECAPTCHA_SOLVE_MAX_ROUND_LIMIT,
+            RECAPTCHA_SOLVE_DEFAULT_ROUND_LIMIT,
+          );
+        }
+        return { ...base, module: outMod };
+      }
+      case WORKFLOW_TURNSTILE_DIAGNOSTIC: {
+        const rawMethod = String(mod[MODULE_SETTING_TURNSTILE_CLICK_METHOD] ?? '')
+          .trim()
+          .toLowerCase();
+        const method = ['dom', 'native', 'human', 'vnc'].includes(rawMethod)
+          ? rawMethod
+          : TURNSTILE_DEFAULT_CLICK_METHOD;
+        return {
+          ...base,
+          module: {
+            [MODULE_SETTING_TURNSTILE_CLICK_METHOD]: method,
+            [MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS]: boundedInt(
+              mod[MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS],
+              20,
+              300,
+              TURNSTILE_DEFAULT_TIMEOUT_SECONDS,
+            ),
+          },
+        };
+      }
+      case WORKFLOW_CAPTCHA_DIAGNOSTIC: {
+        const rawType = String(mod[MODULE_SETTING_CAPTCHA_TYPE] ?? '').trim();
+        const rawMode = String(mod[MODULE_SETTING_CAPTCHA_MODE] ?? '').trim();
+        return {
+          ...base,
+          module: {
+            [MODULE_SETTING_CAPTCHA_URL]: String(mod[MODULE_SETTING_CAPTCHA_URL] ?? '').trim(),
+            [MODULE_SETTING_CAPTCHA_TYPE]: rawType || 'hcaptcha',
+            [MODULE_SETTING_CAPTCHA_MODE]: rawMode || 'inspect',
+            [MODULE_SETTING_CAPTCHA_SAMPLES]: boundedInt(
+              mod[MODULE_SETTING_CAPTCHA_SAMPLES],
+              1,
+              100,
+              1,
+            ),
+            [MODULE_SETTING_CAPTCHA_SITE_KEY]: String(
+              mod[MODULE_SETTING_CAPTCHA_SITE_KEY] ?? '',
+            ).trim(),
+          },
+        };
+      }
+      default:
+        return { ...base, module: {} };
+    }
+  }
+
+  return {
+    ...base,
+    module: {
+      [MODULE_SETTING_RESIN_IPINFO_BASE_URL]: String(
+        mod[MODULE_SETTING_RESIN_IPINFO_BASE_URL] ?? '',
+      ).trim(),
+      [MODULE_SETTING_RESIN_IPINFO_API_KEY]: normalizeRawText(
+        mod[MODULE_SETTING_RESIN_IPINFO_API_KEY],
+      ),
+      [MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT]: boundedInt(
+        mod[MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT],
+        1,
+        100,
+        RESIN_IPINFO_DEFAULT_LEASE_LIMIT,
+      ),
+    },
+  };
+}
+
+export function generalAutomationSettingConfigValues(
+  config: TaskConfig,
+  key: string,
+): { values: string[]; handled: boolean } {
+  const trimmed = key.trim();
+  if (!trimmed.startsWith('module.')) {
+    return { values: [], handled: false };
+  }
+  const modKey = trimmed.slice('module.'.length);
+  const val = config.module?.[modKey];
+  if (val === undefined || val === null) {
+    return { values: [], handled: true };
+  }
+  if (Array.isArray(val)) {
+    return { values: val.map((v) => String(v).trim()).filter(Boolean), handled: true };
+  }
+  if (typeof val === 'boolean') {
+    return { values: [val ? 'true' : 'false'], handled: true };
+  }
+  const text = String(val).trim();
+  return { values: text ? [text] : [], handled: true };
+}
+
+export function generalAutomationRuntimeRequirements(
+  moduleId: string,
+  config: TaskConfig,
+): { requirements: RuntimeRequirements; handled: boolean } {
+  if (
+    moduleId.trim() !== MODULE_BROWSER_PROBE ||
+    config.runtime?.workflow !== WORKFLOW_CAPTCHA_DIAGNOSTIC
+  ) {
+    if (
+      moduleId.trim() === MODULE_BROWSER_PROBE &&
+      (config.runtime?.workflow === WORKFLOW_GPU_CONTROL_NODE_PROBE ||
+        config.runtime?.workflow === WORKFLOW_RECAPTCHA_QUEUE)
+    ) {
+      return {
+        requirements: {
+          browser: true,
+          proxy: true,
+          recaptchaSolver: true,
+          recaptchaGPUOnly: true,
+        },
+        handled: true,
+      };
+    }
+    if (
+      moduleId.trim() === MODULE_BROWSER_PROBE &&
+      config.runtime?.workflow === WORKFLOW_RECAPTCHA_SOLVE
+    ) {
+      return {
+        requirements: {
+          browser: true,
+          proxy: true,
+          recaptchaSolver: true,
+        },
+        handled: true,
+      };
+    }
+    return { requirements: {}, handled: false };
+  }
+  const solve = config.module?.[MODULE_SETTING_CAPTCHA_MODE] === 'solve';
+  const kind = config.module?.[MODULE_SETTING_CAPTCHA_TYPE];
+  return {
+    requirements: {
+      browser: true,
+      proxy: true,
+      hcaptchaSolver: solve && kind === 'hcaptcha',
+      recaptchaSolver: solve && kind === 'recaptcha_v2',
+    },
+    handled: true,
+  };
+}
+
+export const ALL_GENERAL_AUTOMATION_WORKFLOWS = [
+  WORKFLOW_RESIN_IPINFO_COLLECTION,
+  WORKFLOW_BROWSER_PROBE,
+  WORKFLOW_CONTROL_NODE_PROBE,
+  WORKFLOW_GPU_CONTROL_NODE_PROBE,
+  WORKFLOW_RECAPTCHA_INSPECTION,
+  WORKFLOW_RECAPTCHA_SOLVE,
+  WORKFLOW_TURNSTILE_DIAGNOSTIC,
+  WORKFLOW_RECAPTCHA_QUEUE,
+  WORKFLOW_CAPTCHA_DIAGNOSTIC,
+  WORKFLOW_CAPABILITY_CHECK,
+  WORKFLOW_PROTOCOL_SESSION_CHECK,
+];

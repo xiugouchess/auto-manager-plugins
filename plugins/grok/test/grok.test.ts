@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import type { WorkflowDefinition } from '@am/sdk';
+import { withMockAm, type MockHandlers } from '@am/sdk/testing';
+import grokPlugin from '../src/index.ts';
+import {
+  ACCOUNT_FIELD_PASSWORD,
+  ACCOUNT_FIELD_PROXY_IDENTITY,
+  ACCOUNT_FIELD_PROXY_SOURCE,
+  ACCOUNT_FIELD_REGISTRATION_COUNTRY,
+  ACCOUNT_FIELD_REGISTRATION_IP,
+  ACCOUNT_FIELD_REGISTRATION_IP_SOURCE,
+  ACCOUNT_FIELD_REGISTRATION_STATUS,
+  ACCOUNT_FIELD_REGISTRATION_TIME,
+  ACCOUNT_FIELD_SSO,
+  ACCOUNT_REGISTRATION_FAILED,
+  ACCOUNT_REGISTRATION_NO_MAIL,
+  ACCOUNT_REGISTRATION_PENDING,
+  ACCOUNT_REGISTRATION_REGISTERED,
+  HANDLER_AUTHORIZE_PLATFORM,
+  HANDLER_BROWSER_COMPLETE_REGISTRATION,
+  HANDLER_PROTOCOL_COMPLETE,
+  HANDLER_PROTOCOL_INITIALIZE,
+  HANDLER_PROTOCOL_PERSIST_REGISTRATION,
+  HANDLER_TURNSTILE_DIAGNOSTIC_COMPLETE,
+  HANDLER_TURNSTILE_DIAGNOSTIC_INITIALIZE,
+  HANDLER_TURNSTILE_DIAGNOSTIC_RUN,
+  NODE_BROWSER_COMPLETE,
+  NODE_BROWSER_INITIALIZE,
+  NODE_PROTOCOL_COMPLETE,
+  NODE_PROTOCOL_INITIALIZE,
+  NODE_TURNSTILE_DIAGNOSTIC_COMPLETE,
+  NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE,
+  NODE_TURNSTILE_DIAGNOSTIC_RUN,
+  WORKFLOW_GROK_REGISTRATION,
+  WORKFLOW_GROK_REGISTRATION_BROWSER,
+  WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC,
+} from '../src/contract.ts';
+import { extractGrokCode, grokMailMatches, grokMailSender } from '../src/email.ts';
+import { grokExtractTurnstileSiteKey, grokLoadTurnstileSiteKey } from '../src/signup_context.ts';
+import { grokAccountPoolRequestForTask } from '../src/nodes/account_request.ts';
+import { grokSignupNavigationFailure, grokSignupPageReady, grokSnapshotSSO } from '../src/nodes/browser_flow.ts';
+
+function baseRuntimeHandlers(extra: MockHandlers = {}): MockHandlers {
+  const stateMap = new Map<string, string>();
+  return {
+    'runtime.stateGet': (params) => {
+      const key = String((params as { key?: string })?.key ?? '');
+      return stateMap.has(key) ? { value: stateMap.get(key)!, exists: true } : { value: '', exists: false };
+    },
+    'runtime.stateSet': (params) => {
+      const p = (params ?? {}) as { key?: string; value?: string };
+      stateMap.set(String(p.key ?? ''), String(p.value ?? ''));
+      return {};
+    },
+    'runtime.logEvent': () => ({}),
+    'runtime.reportIssue': () => ({}),
+    'runtime.setRunAccount': () => ({}),
+    'runtime.setRunProxy': () => ({}),
+    'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+    'runtime.sleep': () => ({ sleptMs: 0 }),
+    'crypto.randomBytes': (params) => {
+      const p = (params ?? {}) as { size?: number; encoding?: 'hex' | 'base64' };
+      const buf = crypto.randomBytes(p.size ?? 16);
+      const encoding = p.encoding ?? 'hex';
+      return { data: buf.toString(encoding), encoding, size: buf.length };
+    },
+    ...extra,
+  };
+}
+
+test('grok describe exposes 3 workflows, 15 nodes, and 7 accountFields without workflow webSession requirement', () => {
+  const desc = grokPlugin.describe();
+  assert.equal(desc.taskTypes?.length, 1);
+  assert.equal(desc.modules?.length, 1);
+  assert.equal(desc.workflows?.length, 3);
+  assert.equal(desc.nodes?.length, 15);
+  assert.equal(desc.accountFields?.length, 7);
+
+  for (const modWf of desc.modules![0].workflows!) {
+    assert.equal((modWf as WorkflowDefinition).runtimeRequirements?.webSession, undefined);
+  }
+  const protoWf = desc.workflows!.find((w) => w.id === WORKFLOW_GROK_REGISTRATION)!;
+  const browserWf = desc.workflows!.find((w) => w.id === WORKFLOW_GROK_REGISTRATION_BROWSER)!;
+  const diagWf = desc.workflows!.find((w) => w.id === WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC)!;
+  assert.equal((protoWf.lifecycle as Record<string, unknown>).initializeNodeId, NODE_PROTOCOL_INITIALIZE);
+  assert.equal((protoWf.lifecycle as Record<string, unknown>).finalizeNodeId, NODE_PROTOCOL_COMPLETE);
+  assert.equal((browserWf.lifecycle as Record<string, unknown>).initializeNodeId, NODE_BROWSER_INITIALIZE);
+  assert.equal((browserWf.lifecycle as Record<string, unknown>).finalizeNodeId, NODE_BROWSER_COMPLETE);
+  assert.equal((diagWf.lifecycle as Record<string, unknown>).initializeNodeId, NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE);
+  assert.equal((diagWf.lifecycle as Record<string, unknown>).finalizeNodeId, NODE_TURNSTILE_DIAGNOSTIC_COMPLETE);
+});
+
+test('grok config normalize, validate, and settingConfigValues match strict contract', () => {
+  const norm = grokPlugin.normalizeConfig!({
+    module: 'grok',
+    config: {
+      runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
+      authPlatform: { platform: ' CODEX2API ', url: ' https://auth.example.com ', adminKey: ' key1 ' },
+      module: {
+        verificationTimeoutSeconds: '120',
+        statusFilterMode: ' EXCLUDE ',
+        registrationStatusFilters: [' NO_MAIL ', 'FAILED'],
+      },
+    },
+  }) as Record<string, unknown>;
+  assert.equal((norm.authPlatform as Record<string, unknown>).platform, 'codex2api');
+  assert.equal((norm.module as Record<string, unknown>).verificationTimeoutSeconds, 120);
+  assert.equal((norm.module as Record<string, unknown>).statusFilterMode, 'exclude');
+  assert.deepEqual((norm.module as Record<string, unknown>).registrationStatusFilters, [
+    ACCOUNT_REGISTRATION_NO_MAIL,
+    ACCOUNT_REGISTRATION_FAILED,
+  ]);
+  grokPlugin.validateConfig!({ module: 'grok', config: norm });
+
+  const diagNorm = grokPlugin.normalizeConfig!({
+    module: 'grok',
+    config: {
+      runtime: { workflow: WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC },
+      module: { turnstileClickMethod: 'INVALID', turnstileTimeoutSeconds: 5 },
+    },
+  }) as Record<string, unknown>;
+  assert.equal((diagNorm.module as Record<string, unknown>).turnstileClickMethod, 'native');
+  assert.equal((diagNorm.module as Record<string, unknown>).turnstileTimeoutSeconds, 60);
+  grokPlugin.validateConfig!({ module: 'grok', config: diagNorm });
+
+  assert.throws(() =>
+    grokPlugin.validateConfig!({
+      module: 'grok',
+      config: { authPlatform: { platform: 'invalid' }, module: {} },
+    }),
+  );
+  assert.throws(() =>
+    grokPlugin.validateConfig!({
+      module: 'grok',
+      config: {
+        runtime: { workflow: WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC },
+        module: { turnstileClickMethod: 'native', turnstileTimeoutSeconds: 999 },
+      },
+    }),
+  );
+
+  assert.deepEqual(
+    grokPlugin.settingConfigValues!({ module: 'grok', config: norm, key: 'module.statusFilterMode' }),
+    { values: ['exclude'], handled: true },
+  );
+});
+
+test('email matching supports direct xAI sender and iCloud relay aliases', () => {
+  assert.equal(grokMailSender('noreply@x.ai'), true);
+  assert.equal(grokMailSender('noreply_at_x_ai_abc123@icloud.com'), true);
+  assert.equal(grokMailSender('noreply_at_x_ai_@icloud.com'), false);
+  assert.equal(grokMailSender('other@example.com'), false);
+
+  const msg = {
+    from: 'xAI <noreply_at_x_ai_xyz@icloud.com>',
+    subject: 'Grok confirmation code: A1B-2C3',
+    timestamp: 1_700_000_010_000,
+  };
+  assert.equal(grokMailMatches(msg, 1_700_000_000_000), true);
+  assert.equal(extractGrokCode(msg), 'A1B2C3');
+  assert.equal(grokMailMatches(msg, 1_700_000_020_000), false);
+});
+
+test('signup context extracts Turnstile sitekey from inline HTML and Next.js chunks', async () => {
+  assert.equal(
+    grokExtractTurnstileSiteKey('<div data-sitekey="0x4AAAAAABBBBBCCCC"></div>'),
+    '0x4AAAAAABBBBBCCCC',
+  );
+  await withMockAm(
+    baseRuntimeHandlers({
+      'protocol.request': () => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from('const key = "0x4AAAAAACHUNK1234";', 'utf8').toString('base64'),
+      }),
+    }),
+    () => {
+      const key = grokLoadTurnstileSiteKey('h1', {
+        statusCode: 200,
+        url: 'https://accounts.x.ai/sign-up?redirect=grok-com',
+        body: '<script src="/_next/static/chunks/app-123.js"></script>',
+      });
+      assert.equal(key, '0x4AAAAAACHUNK1234');
+    },
+  );
+});
+
+test('account request filters, browser state checks, and sso extraction work accurately', () => {
+  const req = grokAccountPoolRequestForTask({
+    id: 't1',
+    moduleId: 'grok',
+    executionId: 'exec_1',
+    config: {
+      account: { source: 'outlook', accountSelectionMode: 'auto' },
+      module: {
+        statusFilterMode: 'include',
+        registrationStatusFilters: [ACCOUNT_REGISTRATION_PENDING],
+      },
+    },
+  });
+  assert.equal(req.leaseScope, 'exec_1');
+  assert.equal(req.filterMode, 'include');
+
+  assert.equal(
+    grokSignupPageReady({
+      url: 'https://accounts.x.ai/sign-up?redirect=grok-com',
+      pendingUrl: '',
+      readyState: 'interactive',
+      lastNavigationError: '',
+      lastNavigationErrorUrl: '',
+    }),
+    true,
+  );
+  assert.ok(
+    grokSignupNavigationFailure({
+      url: '',
+      pendingUrl: '',
+      readyState: '',
+      lastNavigationError: 'ERR_CONNECTION_RESET',
+      lastNavigationErrorUrl: 'https://accounts.x.ai/sign-up',
+    }).includes('ERR_CONNECTION_RESET'),
+  );
+
+  assert.equal(
+    grokSnapshotSSO(
+      {
+        cookies: {
+          'https://grok.com/': [
+            { name: 'sso', value: 'sso_secret_1', domain: '.grok.com', expires: 0 },
+          ],
+        },
+      },
+      1_700_000_000,
+    ),
+    'sso_secret_1',
+  );
+});
+
+test('protocol_registration workflow runs initialize -> browser complete -> authorize -> persist -> complete', async () => {
+  const pluginWrites: Array<Record<string, string>> = [];
+  let savedSession = false;
+  let finalizeCalled = false;
+  let browserReleased = false;
+  let proxyReleased = false;
+  let exportCalls = 0;
+
+  const handlers = baseRuntimeHandlers({
+    'accountPool.resolvePool': () => ({
+      pool: 'outlook',
+      account: { id: 'acc_g1', pool: 'outlook', email: 'g1@outlook.com', status: 'normal', pluginData: {} },
+    }),
+    'accountPool.setPluginData': (params) => {
+      pluginWrites.push((params as { values: Record<string, string> }).values);
+      return {};
+    },
+    'accountPool.releaseTaskAccounts': () => ({}),
+    'proxy.resolveBrowser': () => ({
+      enabled: true,
+      source: 'resin',
+      identity: 'res-us-9',
+      ipAddress: '1.2.3.4',
+      countryCode: 'US',
+    }),
+    'proxy.releaseLease': () => {
+      proxyReleased = true;
+      return {};
+    },
+    'proxy.releaseTask': () => ({}),
+    'controlNodes.initBrowserProtocol': () => ({
+      node: { id: 'node_p1' },
+      session: { id: 'sess_p1' },
+      webSessionKey: 'account/outlook/acc_g1/profile',
+      persistenceMode: 'account',
+      snapshot: { cookies: {} },
+    }),
+    'controlNodes.borrowBrowserForProtocol': () => ({ id: 'node_p1' }),
+    'controlNodes.releaseBrowser': () => {
+      browserReleased = true;
+      return { released: true };
+    },
+    'controlNodes.finalizeProtocol': () => {
+      finalizeCalled = true;
+      return {};
+    },
+    'webSession.save': () => {
+      savedSession = true;
+      return {};
+    },
+    'webSession.saveWithRemovedSites': () => ({}),
+    'browser.openURLNoWait': () => ({}),
+    'browser.getState': () => ({
+      url: 'https://accounts.x.ai/sign-up?redirect=grok-com',
+      readyState: 'complete',
+    }),
+    'browser.queryElements': (params) => {
+      const q = (params as { query: { selector?: string } }).query;
+      if (q.selector?.includes('maxlength="1"')) {
+        return { elements: [{ selector: 'input[name="code"]' }] };
+      }
+      return { elements: [] };
+    },
+    'browser.click': () => ({}),
+    'browser.fillFirst': () => ({}),
+    'browser.fillCode': () => ({}),
+    'browser.fill': () => ({}),
+    'browser.solveTurnstile': () => ({ ok: true, solved: true, token: 'tok_ts' }),
+    'browser.exportWebSession': () => {
+      exportCalls++;
+      if (exportCalls <= 1) return { cookies: {} };
+      return {
+        cookies: {
+          'https://grok.com/': [{ name: 'sso', value: 'sso_new_cookie', domain: '.grok.com' }],
+        },
+      };
+    },
+    'mail.listMessages': () => [
+      {
+        id: 'm1',
+        from: 'noreply@x.ai',
+        subject: 'Grok confirmation code: X9Y-8Z7',
+        timestamp: 1_700_000_001_000,
+      },
+    ],
+    'platformApi.authorizeGrokSSO': () => ({ accountId: 42 }),
+  });
+
+  const task = {
+    id: 'task_g1',
+    moduleId: 'grok',
+    executionId: 'task_g1',
+    workerId: 'task_g1',
+    config: {
+      runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
+      account: { source: 'outlook', emailCodeTimeoutSeconds: 30 },
+      proxy: { source: 'resin' },
+      authPlatform: { platform: 'codex2api', url: 'https://auth.example.com', adminKey: 'admin_1' },
+      module: {
+        verificationTimeoutSeconds: 30,
+        statusFilterMode: 'include',
+        registrationStatusFilters: [ACCOUNT_REGISTRATION_PENDING],
+      },
+    },
+  };
+
+  await withMockAm(handlers, () => {
+    assert.equal(
+      grokPlugin.executeNode!({ task, nodeId: NODE_PROTOCOL_INITIALIZE, handler: HANDLER_PROTOCOL_INITIALIZE }).status,
+      'complete',
+    );
+    assert.equal(
+      grokPlugin.executeNode!({ task, nodeId: 'protocol-complete-registration', handler: HANDLER_BROWSER_COMPLETE_REGISTRATION }).status,
+      'complete',
+    );
+    assert.equal(browserReleased, true);
+
+    assert.equal(
+      grokPlugin.executeNode!({ task, nodeId: 'authorize-platform', handler: HANDLER_AUTHORIZE_PLATFORM }).status,
+      'complete',
+    );
+    assert.equal(
+      grokPlugin.executeNode!({ task, nodeId: 'protocol-persist-registration', handler: HANDLER_PROTOCOL_PERSIST_REGISTRATION }).status,
+      'complete',
+    );
+    const completeOut = grokPlugin.executeNode!({
+      task,
+      nodeId: NODE_PROTOCOL_COMPLETE,
+      handler: HANDLER_PROTOCOL_COMPLETE,
+    });
+    assert.equal(completeOut.resultCode, 'success');
+    assert.equal(finalizeCalled, true);
+    assert.equal(savedSession, true);
+    assert.equal(proxyReleased, true);
+
+    assert.equal(pluginWrites.length, 1);
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_STATUS], ACCOUNT_REGISTRATION_REGISTERED);
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_SSO], 'sso_new_cookie');
+    assert.ok(pluginWrites[0][ACCOUNT_FIELD_PASSWORD]?.startsWith('Gk1!'));
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_IP], '1.2.3.4');
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_COUNTRY], 'US');
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_IP_SOURCE], 'resin');
+    assert.ok(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_TIME]);
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_PROXY_SOURCE], 'resin');
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_PROXY_IDENTITY], 'res-us-9');
+  });
+});
+
+test('turnstile diagnostic workflow parses live sitekey and reports telemetry', async () => {
+  const handlers = baseRuntimeHandlers({
+    'controlNodes.initBrowserProtocol': () => ({
+      node: { id: 'diag_node', runtimeMode: 'local', agentId: 'ag_1' },
+    }),
+    'protocol.open': () => ({ handle: 'h_diag' }),
+    'protocol.request': () => ({
+      status: 200,
+      finalUrl: 'https://accounts.x.ai/sign-up?redirect=grok-com',
+      headers: {},
+      bodyBase64: Buffer.from('<div data-sitekey="0x4AAAAAABBBBBCCCC"></div>', 'utf8').toString('base64'),
+    }),
+    'protocol.close': () => ({ closed: true }),
+    'browser.openURL': () => ({}),
+    'browser.executeAction': () => ({
+      result: { agentSource: 'local', agentTransport: 'stdio', browserName: 'Camoufox' },
+    }),
+    'browser.solveTurnstile': () => ({
+      ok: true,
+      solved: true,
+      phase: 'token_ready',
+      classification: 'ok',
+      acceptance: 'accepted',
+      token: '0'.repeat(60),
+      tokenLength: 60,
+    }),
+    'controlNodes.finalizeProtocol': () => ({}),
+    'controlNodes.releaseBrowser': () => ({ released: true }),
+  });
+
+  const task = {
+    id: 'task_diag',
+    moduleId: 'grok',
+    config: {
+      runtime: { workflow: WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC },
+      proxy: { source: 'none' },
+      module: { turnstileClickMethod: 'native', turnstileTimeoutSeconds: 60 },
+    },
+  };
+
+  await withMockAm(handlers, () => {
+    assert.equal(
+      grokPlugin.executeNode!({
+        task,
+        nodeId: NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE,
+        handler: HANDLER_TURNSTILE_DIAGNOSTIC_INITIALIZE,
+      }).status,
+      'complete',
+    );
+    const runOut = grokPlugin.executeNode!({
+      task,
+      nodeId: NODE_TURNSTILE_DIAGNOSTIC_RUN,
+      handler: HANDLER_TURNSTILE_DIAGNOSTIC_RUN,
+    });
+    assert.equal(runOut.resultCode, 'success');
+    assert.ok(runOut.resultMessage?.includes('token长度60'));
+    const doneOut = grokPlugin.executeNode!({
+      task,
+      nodeId: NODE_TURNSTILE_DIAGNOSTIC_COMPLETE,
+      handler: HANDLER_TURNSTILE_DIAGNOSTIC_COMPLETE,
+    });
+    assert.equal(doneOut.resultCode, 'success');
+  });
+});

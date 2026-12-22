@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "google",
+  "name": "Google",
+  "version": "1.0.0",
+  "description": "Google 账号登录、协议维护、反重力申诉、家庭组与 Gemini 开通工作流及五页工作台",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "assets": [
+    "assets/billing.js",
+    "assets/googleinstaller.apk",
+    "assets/module_billing910.apk"
+  ],
+  "capabilities": [
+    "state",
+    "documents",
+    "tasks",
+    "proxy",
+    "emulator",
+    "http",
+    "protocol",
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "mail",
+    "sms",
+    "totp",
+    "captchaVlm",
+    "webSession",
+    "persistentData",
+    "runtime"
+  ],
+  "workbench": {
+    "title": "谷歌工作台",
+    "icon": "google",
+    "pages": [
+      {
+        "id": "workbench",
+        "label": "账号工作台",
+        "entry": "ui/index.html#workbench",
+        "hostSlot": {
+          "kind": "accountPool",
+          "pool": "google",
+          "placement": "below"
+        }
+      },
+      {
+        "id": "intake",
+        "label": "上号管理",
+        "entry": "ui/index.html#intake"
+      },
+      {
+        "id": "families",
+        "label": "家庭管理",
+        "entry": "ui/index.html#families"
+      },
+      {
+        "id": "teams",
+        "label": "Teams 管理",
+        "entry": "ui/index.html#teams"
+      },
+      {
+        "id": "logs",
+        "label": "操作日志",
+        "entry": "ui/index.html#logs"
+      }
+    ]
+  },
+  "hooks": {
+    "tickIntervalSeconds": 5,
+    "onTaskFinished": true
+  }
+}

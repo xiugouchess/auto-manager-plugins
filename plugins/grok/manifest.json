@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "grok",
+  "name": "Grok / xAI",
+  "version": "1.0.0",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "description": "Grok 账号注册、SSO 授权与 Turnstile 诊断",
+  "capabilities": [
+    "accountPool",
+    "mail",
+    "browser",
+    "controlNodes",
+    "protocol",
+    "proxy",
+    "webSession",
+    "platformApi",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

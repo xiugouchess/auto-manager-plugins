@@ -1,0 +1,13 @@
+export const UMGC_APPLY_HOST_DEFAULT = 'apply.umgc.edu';
+export const TASK_TYPE_UMGC = 'umgc';
+export const WORKFLOW_UMGC_SELECT_COURSE = 'umgc_select_course';
+export const WORKFLOW_UMGC_SET_FORWARDING = 'umgc_set_forwarding';
+export const ACCOUNT_FILTER_MODE_INCLUDE = 'include';
+export const ACCOUNT_FILTER_MODE_EXCLUDE = 'exclude';
+export const ACCOUNT_SOURCE_MANUAL = 'manual';
+export const MODULE_SETTING_STATUS_FILTER_MODE = 'statusFilterMode';
+export const MODULE_SETTING_APPLY_STATUS_FILTERS = 'umgcApplyStatusFilters';
+export const RUNTIME_STATE_UMGC_APPLY = 'umgc.apply.runtime';
+export const RUNTIME_STATE_UMGC_SELECT_COURSE = 'umgc.select_course.runtime';
+export const RUNTIME_STATE_UMGC_SET_FORWARDING = 'umgc.set_forwarding.runtime';
+export const RUNTIME_STATE_UMGC_PORTAL_LOGIN = 'umgc.portal_login.runtime';

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "microsoft",
+  "name": "Microsoft",
+  "version": "1.0.0",
+  "description": "Microsoft / Outlook 令牌自动刷新、建立别名、重新授权与令牌有效性检测工作流插件。",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "capabilities": [
+    "accountPool",
+    "mail",
+    "browser",
+    "controlNodes",
+    "proxy",
+    "webSession",
+    "runtime",
+    "http"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

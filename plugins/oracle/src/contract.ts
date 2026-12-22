@@ -1,0 +1,75 @@
+export const TASK_TYPE_ORACLE = 'oracle';
+export const MODULE_ORACLE = 'oracle';
+export const WORKFLOW_REGISTRATION = 'registration';
+
+export const MODULE_SETTING_BILLING_COUNTRY = 'billingCountry';
+export const MODULE_SETTING_FIRST_NAME = 'firstName';
+export const MODULE_SETTING_LAST_NAME = 'lastName';
+export const MODULE_SETTING_DEPARTMENT_NAME = 'departmentName';
+export const MODULE_SETTING_JOB_TITLE = 'jobTitle';
+export const MODULE_SETTING_PASSWORD = 'password';
+export const MODULE_SETTING_HOME_REGION = 'homeRegion';
+export const MODULE_SETTING_ADDRESS1 = 'address1';
+export const MODULE_SETTING_CITY = 'city';
+export const MODULE_SETTING_PROVINCE = 'province';
+export const MODULE_SETTING_POSTAL_CODE = 'postalCode';
+export const MODULE_SETTING_PHONE_NUMBER = 'phoneNumber';
+export const MODULE_SETTING_CARD_TYPE = 'cardType';
+export const MODULE_SETTING_CARD_NUMBER = 'cardNumber';
+export const MODULE_SETTING_EXPIRY_MONTH = 'expiryMonth';
+export const MODULE_SETTING_EXPIRY_YEAR = 'expiryYear';
+export const MODULE_SETTING_CARD_CVN = 'cardCVN';
+
+export const NODE_INITIALIZE = 'initialize';
+export const NODE_OPEN_SIGNUP = 'open-signup';
+export const NODE_FILL_IDENTITY = 'fill-identity';
+export const NODE_SOLVE_CAPTCHA = 'solve-captcha';
+export const NODE_SEND_VERIFICATION = 'send-verification';
+export const NODE_READ_VERIFICATION = 'read-verification';
+export const NODE_OPEN_VERIFICATION = 'open-verification';
+export const NODE_FILL_ACCOUNT = 'fill-account';
+export const NODE_SELECT_HOME_REGION = 'select-home-region';
+export const NODE_FILL_ADDRESS = 'fill-address';
+export const NODE_OPEN_PAYMENT = 'open-payment';
+export const NODE_FILL_PAYMENT = 'fill-payment';
+export const NODE_CLOSE_PAYMENT = 'close-payment';
+export const NODE_SUBMIT_REGISTRATION = 'submit-registration';
+export const NODE_CHECK_RESULT = 'check-result';
+export const NODE_WAIT_FOR_INSPECTION = 'wait-for-inspection';
+export const NODE_COMPLETE = 'complete';
+
+export const HANDLER_INITIALIZE = 'oracle.registration.initialize';
+export const HANDLER_OPEN_SIGNUP = 'oracle.registration.open_signup';
+export const HANDLER_FILL_IDENTITY = 'oracle.registration.fill_identity';
+export const HANDLER_SOLVE_CAPTCHA = 'oracle.registration.solve_captcha';
+export const HANDLER_SEND_VERIFICATION = 'oracle.registration.send_verification';
+export const HANDLER_READ_VERIFICATION = 'oracle.registration.read_verification';
+export const HANDLER_OPEN_VERIFICATION = 'oracle.registration.open_verification';
+export const HANDLER_FILL_ACCOUNT = 'oracle.registration.fill_account';
+export const HANDLER_SELECT_HOME_REGION = 'oracle.registration.select_home_region';
+export const HANDLER_FILL_ADDRESS = 'oracle.registration.fill_address';
+export const HANDLER_OPEN_PAYMENT = 'oracle.registration.open_payment';
+export const HANDLER_FILL_PAYMENT = 'oracle.registration.fill_payment';
+export const HANDLER_CLOSE_PAYMENT = 'oracle.registration.close_payment';
+export const HANDLER_SUBMIT_REGISTRATION = 'oracle.registration.submit_registration';
+export const HANDLER_CHECK_RESULT = 'oracle.registration.check_result';
+export const HANDLER_WAIT_FOR_INSPECTION = 'oracle.registration.wait_for_inspection';
+export const HANDLER_COMPLETE = 'oracle.registration.complete';
+
+export const SIGNAL_POSSIBLE_SUCCESS = 'possible_success';
+export const SIGNAL_EMAIL_VERIFICATION_FAILED = 'email_verification_failed';
+export const SIGNAL_REGISTRATION_REJECTED = 'registration_rejected';
+
+export const RUNTIME_STATE_FAILURE = 'oracle.failure';
+export const RUNTIME_STATE_VERIFICATION_REQUESTED_AT = 'oracle.verification_requested_at';
+export const RUNTIME_STATE_VERIFICATION_URL = 'oracle.verification_url';
+export const RUNTIME_STATE_PAYMENT_SUBMITTED = 'oracle.payment_submitted';
+export const RUNTIME_STATE_PAYMENT_VERIFIED = 'oracle.payment_verified';
+export const RUNTIME_STATE_TRIAL_SUBMITTED = 'oracle.trial_submitted';
+export const RUNTIME_STATE_ACCOUNT = 'oracle.runtime.account';
+export const RUNTIME_STATE_PROXY = 'oracle.runtime.proxy';
+export const RUNTIME_STATE_BROWSER_NODE = 'oracle.runtime.browserNode';
+
+export const DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS = 120;
+export const ACCOUNT_SOURCE_MANUAL = 'manual';
+export const ACCOUNT_SELECTION_AUTO = 'auto';

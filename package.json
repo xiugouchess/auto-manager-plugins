@@ -1,0 +1,22 @@
+{
+  "name": "auto-manager-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test",
+    "test:packages": "node --import tsx --test \"packages/**/test/**/*.test.ts\"",
+    "build": "node ./scripts/build-plugins.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "jsqr": "^1.4.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

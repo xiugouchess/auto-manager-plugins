@@ -1,0 +1,410 @@
+import type { TaskNodeRegistration } from '@am/sdk';
+import {
+  CAPABILITY,
+  NODE_RESULT,
+  OBSERVATION_SOURCE,
+  nodeDefinition,
+  observation,
+  type TaskNodeDataContract,
+  type TaskObservationDefinition,
+} from '@am/compat';
+import {
+  HANDLER_ADD_TO_CART,
+  HANDLER_AWAIT_SUBMISSION,
+  HANDLER_COMPLETE,
+  HANDLER_COMPLETE_PROFILE,
+  HANDLER_CONFIRM_REVIEW,
+  HANDLER_FETCH_IDENTITY,
+  HANDLER_INITIALIZE,
+  HANDLER_OPEN_FORWARDING_SETTINGS,
+  HANDLER_PERSIST_APPLY,
+  HANDLER_PERSIST_ENROLLED,
+  HANDLER_PERSIST_FORWARDED,
+  HANDLER_PROCESS_WELCOME_MAIL,
+  HANDLER_REGISTER_CLASSES,
+  HANDLER_RESOLVE_ENTRY,
+  HANDLER_RESOLVE_OUTLOOK_ENTRY,
+  HANDLER_RESOLVE_PORTAL_ENTRY,
+  HANDLER_SEARCH_CLASSES,
+  HANDLER_SELECT_COURSE_COMPLETE,
+  HANDLER_SELECT_COURSE_INITIALIZE,
+  HANDLER_SET_FORWARDING_COMPLETE,
+  HANDLER_SET_FORWARDING_INITIALIZE,
+  HANDLER_SETUP_AUTHENTICATOR,
+  HANDLER_SIGN_IN,
+  HANDLER_SUBMIT_APPLICATION,
+  HANDLER_SUBMIT_EMPLOYER,
+  HANDLER_SUBMIT_FORWARDING,
+  HANDLER_SUBMIT_INTEREST,
+  HANDLER_SUBMIT_LOCATION,
+  HANDLER_SUBMIT_PERMANENT_ADDRESS,
+  HANDLER_SUBMIT_PERSONAL_PROFILE,
+  HANDLER_SUBMIT_STUDY_PLAN,
+  HANDLER_SUBMIT_TUITION,
+  HANDLER_UPDATE_STATUS_COMPLETE,
+  HANDLER_UPDATE_STATUS_INITIALIZE,
+  HANDLER_VERIFY_EMAIL_CODE,
+  NODE_ADD_TO_CART,
+  NODE_AWAIT_SUBMISSION,
+  NODE_COMPLETE,
+  NODE_COMPLETE_PROFILE,
+  NODE_CONFIRM_REVIEW,
+  NODE_FETCH_IDENTITY,
+  NODE_INITIALIZE,
+  NODE_OPEN_FORWARDING_SETTINGS,
+  NODE_PERSIST_APPLY,
+  NODE_PERSIST_ENROLLED,
+  NODE_PERSIST_FORWARDED,
+  NODE_PROCESS_WELCOME_MAIL,
+  NODE_REGISTER_CLASSES,
+  NODE_RESOLVE_ENTRY,
+  NODE_RESOLVE_OUTLOOK_ENTRY,
+  NODE_RESOLVE_PORTAL_ENTRY,
+  NODE_SEARCH_CLASSES,
+  NODE_SETUP_AUTHENTICATOR,
+  NODE_SIGN_IN,
+  NODE_SUBMIT_APPLICATION,
+  NODE_SUBMIT_EMPLOYER,
+  NODE_SUBMIT_FORWARDING,
+  NODE_SUBMIT_INTEREST,
+  NODE_SUBMIT_LOCATION,
+  NODE_SUBMIT_PERMANENT_ADDRESS,
+  NODE_SUBMIT_PERSONAL_PROFILE,
+  NODE_SUBMIT_STUDY_PLAN,
+  NODE_SUBMIT_TUITION,
+  NODE_VERIFY_EMAIL_CODE,
+  TASK_TYPE_UMGC,
+} from './contract.ts';
+
+function failureDataContract(): TaskNodeDataContract {
+  return {
+    resultCodes: [{ code: NODE_RESULT.FAILURE, label: '失败' }],
+  };
+}
+
+function completionDataContract(): TaskNodeDataContract {
+  return {
+    resultCodes: [
+      { code: NODE_RESULT.SUCCESS, label: '成功' },
+      { code: NODE_RESULT.FAILURE, label: '失败' },
+    ],
+  };
+}
+
+function def(
+  id: string,
+  name: string,
+  handler: string,
+  capabilities: string[] | undefined,
+  observations: TaskObservationDefinition[],
+  dataContract: TaskNodeDataContract,
+): TaskNodeRegistration {
+  return nodeDefinition({
+    taskType: TASK_TYPE_UMGC,
+    id,
+    name,
+    group: 'UMGC',
+    handler,
+    capabilities,
+    observations,
+    dataContract,
+  });
+}
+
+function formPageNodeDefinition(id: string, name: string, handler: string): TaskNodeRegistration {
+  return def(
+    id,
+    name,
+    handler,
+    [CAPABILITY.BROWSER],
+    [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_admissions_form'])],
+    failureDataContract(),
+  );
+}
+
+export function nodeDefinitions(): TaskNodeRegistration[] {
+  return [
+    def(
+      NODE_INITIALIZE,
+      '初始化任务资源',
+      HANDLER_INITIALIZE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+        observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_FETCH_IDENTITY,
+      '获取申请身份信息',
+      HANDLER_FETCH_IDENTITY,
+      undefined,
+      [
+        observation(OBSERVATION_SOURCE.REMOTE_API, ['identity_api']),
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['umgc_apply_runtime']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_RESOLVE_ENTRY,
+      '识别申请入口',
+      HANDLER_RESOLVE_ENTRY,
+      [CAPABILITY.BROWSER],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_admissions_form', 'umgc_login']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_SUBMIT_INTEREST,
+      '提交申请意向表单',
+      HANDLER_SUBMIT_INTEREST,
+      [CAPABILITY.BROWSER],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_apply']),
+        observation(OBSERVATION_SOURCE.BROWSER_STATE, ['umgc_login']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_VERIFY_EMAIL_CODE,
+      '验证邮箱一次性验证码',
+      HANDLER_VERIFY_EMAIL_CODE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.MAIL],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_login']),
+        observation(OBSERVATION_SOURCE.REMOTE_API, ['mailbox']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data']),
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['verification_code']),
+      ],
+      failureDataContract(),
+    ),
+    formPageNodeDefinition(NODE_SUBMIT_LOCATION, '填写居住地信息', HANDLER_SUBMIT_LOCATION),
+    formPageNodeDefinition(NODE_SUBMIT_PERSONAL_PROFILE, '填写个人基本信息', HANDLER_SUBMIT_PERSONAL_PROFILE),
+    formPageNodeDefinition(NODE_SUBMIT_PERMANENT_ADDRESS, '填写永久地址', HANDLER_SUBMIT_PERMANENT_ADDRESS),
+    formPageNodeDefinition(NODE_SUBMIT_EMPLOYER, '填写雇主信息', HANDLER_SUBMIT_EMPLOYER),
+    formPageNodeDefinition(NODE_SUBMIT_STUDY_PLAN, '填写学业计划', HANDLER_SUBMIT_STUDY_PLAN),
+    formPageNodeDefinition(NODE_SUBMIT_TUITION, '填写学费与居住地', HANDLER_SUBMIT_TUITION),
+    formPageNodeDefinition(NODE_CONFIRM_REVIEW, '确认申请复核', HANDLER_CONFIRM_REVIEW),
+    formPageNodeDefinition(NODE_SUBMIT_APPLICATION, '提交申请', HANDLER_SUBMIT_APPLICATION),
+    def(
+      NODE_AWAIT_SUBMISSION,
+      '等待申请提交结果',
+      HANDLER_AWAIT_SUBMISSION,
+      [CAPABILITY.BROWSER],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_admissions_form']),
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['umgc_apply_runtime']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_PERSIST_APPLY,
+      '保存申请状态',
+      HANDLER_PERSIST_APPLY,
+      [CAPABILITY.ACCOUNT_POOL],
+      [observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_COMPLETE,
+      '申请完成',
+      HANDLER_COMPLETE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      completionDataContract(),
+    ),
+
+    // 更新申请状态
+    def(
+      NODE_INITIALIZE,
+      '初始化任务资源',
+      HANDLER_UPDATE_STATUS_INITIALIZE,
+      [CAPABILITY.ACCOUNT_POOL],
+      [observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_PROCESS_WELCOME_MAIL,
+      '扫描开户邮件',
+      HANDLER_PROCESS_WELCOME_MAIL,
+      [CAPABILITY.MAIL, CAPABILITY.ACCOUNT_POOL],
+      [
+        observation(OBSERVATION_SOURCE.REMOTE_API, ['mailbox']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data']),
+      ],
+      failureDataContract(),
+    ),
+
+    // 选择课程
+    def(
+      NODE_INITIALIZE,
+      '初始化任务资源',
+      HANDLER_SELECT_COURSE_INITIALIZE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_RESOLVE_PORTAL_ENTRY,
+      '识别门户入口',
+      HANDLER_RESOLVE_PORTAL_ENTRY,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_student_portal', 'microsoft_sign_in'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_SIGN_IN,
+      '登录学生账号',
+      HANDLER_SIGN_IN,
+      [CAPABILITY.BROWSER],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['microsoft_sign_in']),
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['totp']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_SETUP_AUTHENTICATOR,
+      '绑定验证器',
+      HANDLER_SETUP_AUTHENTICATOR,
+      [CAPABILITY.BROWSER, CAPABILITY.ACCOUNT_POOL],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['microsoft_sign_in']),
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['totp']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_COMPLETE_PROFILE,
+      '完善门户资料',
+      HANDLER_COMPLETE_PROFILE,
+      [CAPABILITY.BROWSER],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_student_portal']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_SEARCH_CLASSES,
+      '搜索课程',
+      HANDLER_SEARCH_CLASSES,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_student_portal'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_ADD_TO_CART,
+      '加入购物车',
+      HANDLER_ADD_TO_CART,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_student_portal'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_REGISTER_CLASSES,
+      '注册课程',
+      HANDLER_REGISTER_CLASSES,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['umgc_student_portal'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_PERSIST_ENROLLED,
+      '保存选课结果',
+      HANDLER_PERSIST_ENROLLED,
+      [CAPABILITY.ACCOUNT_POOL],
+      [observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_COMPLETE,
+      '选课完成',
+      HANDLER_SELECT_COURSE_COMPLETE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      completionDataContract(),
+    ),
+    def(
+      NODE_COMPLETE,
+      '更新完成',
+      HANDLER_UPDATE_STATUS_COMPLETE,
+      [CAPABILITY.ACCOUNT_POOL],
+      [
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      completionDataContract(),
+    ),
+
+    // 设置转发邮箱
+    def(
+      NODE_INITIALIZE,
+      '初始化任务资源',
+      HANDLER_SET_FORWARDING_INITIALIZE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      failureDataContract(),
+    ),
+    def(
+      NODE_RESOLVE_OUTLOOK_ENTRY,
+      '识别 Outlook 入口',
+      HANDLER_RESOLVE_OUTLOOK_ENTRY,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['outlook_web', 'microsoft_sign_in'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_OPEN_FORWARDING_SETTINGS,
+      '打开转发设置',
+      HANDLER_OPEN_FORWARDING_SETTINGS,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['outlook_web'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_SUBMIT_FORWARDING,
+      '填写并保存转发',
+      HANDLER_SUBMIT_FORWARDING,
+      [CAPABILITY.BROWSER],
+      [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['outlook_web'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_PERSIST_FORWARDED,
+      '保存转发状态',
+      HANDLER_PERSIST_FORWARDED,
+      [CAPABILITY.ACCOUNT_POOL],
+      [observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_plugin_data'])],
+      failureDataContract(),
+    ),
+    def(
+      NODE_COMPLETE,
+      '转发设置完成',
+      HANDLER_SET_FORWARDING_COMPLETE,
+      [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
+      [
+        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+        observation(OBSERVATION_SOURCE.DATABASE_STATE, ['account_status']),
+      ],
+      completionDataContract(),
+    ),
+  ];
+}

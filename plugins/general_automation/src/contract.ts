@@ -1,0 +1,86 @@
+export const TASK_TYPE_GENERAL_AUTOMATION = 'general_automation';
+export const TASK_TYPE_BROWSER_PROBE = 'browser_probe';
+
+export const MODULE_GENERAL_AUTOMATION = 'general_automation';
+export const MODULE_BROWSER_PROBE = 'browser_probe';
+
+export const WORKFLOW_RESIN_IPINFO_COLLECTION = 'resin_ipinfo_collection';
+export const WORKFLOW_BROWSER_PROBE = 'browser_probe';
+export const WORKFLOW_CONTROL_NODE_PROBE = 'control_node_probe';
+export const WORKFLOW_GPU_CONTROL_NODE_PROBE = 'gpu_control_node_probe';
+export const WORKFLOW_RECAPTCHA_INSPECTION = 'recaptcha_inspection';
+export const WORKFLOW_RECAPTCHA_SOLVE = 'recaptcha_solve';
+export const WORKFLOW_TURNSTILE_DIAGNOSTIC = 'turnstile_diagnostic';
+export const WORKFLOW_RECAPTCHA_QUEUE = 'recaptcha_queue';
+export const WORKFLOW_CAPTCHA_DIAGNOSTIC = 'captcha_diagnostic';
+export const WORKFLOW_CAPABILITY_CHECK = 'browser_capability_check';
+export const WORKFLOW_PROTOCOL_SESSION_CHECK = 'protocol_session_check';
+
+export const NODE_CAPABILITY_CHECK = 'browser-capability-check';
+export const NODE_PROTOCOL_SESSION_INIT = 'protocol-session-initialize';
+export const NODE_PROTOCOL_SESSION_CHECK = 'protocol-session-check';
+export const NODE_CAPTCHA_DIAGNOSTIC = 'captcha-diagnostic';
+export const NODE_RESIN_IPINFO_INIT = 'resin_ipinfo-collection-initialize';
+export const NODE_RESIN_IPINFO_RUN = 'resin_ipinfo-collection-run';
+export const NODE_RESIN_IPINFO_COMPLETE = 'resin_ipinfo-collection-complete';
+export const NODE_BROWSER_PROBE_INIT = 'browser-probe-initialize';
+export const NODE_BROWSER_PROBE_OPEN = 'browser-probe-open-url';
+export const NODE_RESOURCE_PROBE = 'resource-probe';
+export const NODE_RECAPTCHA_INSPECT = 'recaptcha-inspect';
+export const NODE_RECAPTCHA_SOLVE = 'recaptcha-solve';
+export const NODE_TURNSTILE_OPEN = 'turnstile-diagnostic-open-seekai';
+export const NODE_TURNSTILE_RUN = 'turnstile-diagnostic-run';
+export const NODE_RECAPTCHA_QUEUE = 'recaptcha-queue';
+export const NODE_BROWSER_PROBE_COMPLETE = 'browser-probe-complete';
+
+export const HANDLER_CAPABILITY_CHECK = 'general_automation.browser_probe.capability_check';
+export const HANDLER_PROTOCOL_SESSION_INIT =
+  'general_automation.browser_probe.protocol_session_initialize';
+export const HANDLER_PROTOCOL_SESSION_CHECK =
+  'general_automation.browser_probe.protocol_session_check';
+export const HANDLER_CAPTCHA_DIAGNOSTIC = 'general_automation.browser_probe.captcha_diagnostic';
+export const HANDLER_RESIN_IPINFO_INIT = 'general_automation.resin_ipinfo.initialize';
+export const HANDLER_RESIN_IPINFO_RUN = 'general_automation.resin_ipinfo.run';
+export const HANDLER_RESIN_IPINFO_COMPLETE = 'general_automation.resin_ipinfo.complete';
+export const HANDLER_BROWSER_PROBE_INIT = 'general_automation.browser_probe.initialize';
+export const HANDLER_BROWSER_PROBE_OPEN = 'general_automation.browser_probe.open_url';
+export const HANDLER_RESOURCE_PROBE = 'general_automation.browser_probe.resource_probe';
+export const HANDLER_RECAPTCHA_INSPECT = 'general_automation.browser_probe.inspect_recaptcha';
+export const HANDLER_RECAPTCHA_SOLVE = 'general_automation.browser_probe.solve_recaptcha';
+export const HANDLER_TURNSTILE_OPEN = 'general_automation.browser_probe.open_turnstile_diagnostic';
+export const HANDLER_TURNSTILE_RUN = 'general_automation.browser_probe.run_turnstile_diagnostic';
+export const HANDLER_RECAPTCHA_QUEUE = 'general_automation.browser_probe.test_recaptcha_queue';
+export const HANDLER_BROWSER_PROBE_COMPLETE = 'general_automation.browser_probe.complete';
+
+export const MODULE_SETTING_CAPTCHA_URL = 'captchaPageUrl';
+export const MODULE_SETTING_CAPTCHA_TYPE = 'captchaType';
+export const MODULE_SETTING_CAPTCHA_MODE = 'captchaMode';
+export const MODULE_SETTING_CAPTCHA_SAMPLES = 'captchaSamples';
+export const MODULE_SETTING_CAPTCHA_SITE_KEY = 'captchaSiteKey';
+
+export const MODULE_SETTING_RESIN_IPINFO_BASE_URL = 'resinIPInfoBaseUrl';
+export const MODULE_SETTING_RESIN_IPINFO_API_KEY = 'resinIPInfoApiKey';
+export const MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT = 'resinIPInfoLeaseLimit';
+export const RESIN_IPINFO_DEFAULT_LEASE_LIMIT = 10;
+export const RESIN_IPINFO_RANGE_ALL = 'all';
+
+export const MODULE_SETTING_BROWSER_PROBE_URLS = 'browserProbeUrls';
+export const MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS = 'browserProbeWaitSeconds';
+export const BROWSER_PROBE_DEFAULT_WAIT_SECONDS = 60;
+
+export const MODULE_SETTING_TURNSTILE_CLICK_METHOD = 'turnstileClickMethod';
+export const MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS = 'turnstileTimeoutSeconds';
+export const TURNSTILE_DEFAULT_CLICK_METHOD = 'native';
+export const TURNSTILE_DEFAULT_TIMEOUT_SECONDS = 60;
+
+export const MODULE_SETTING_RECAPTCHA_SOLVE_COMPLETION_MODE = 'recaptchaSolveCompletionMode';
+export const MODULE_SETTING_RECAPTCHA_SOLVE_ROUND_LIMIT = 'recaptchaSolveRoundLimit';
+export const RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS = 'fixed_rounds';
+export const RECAPTCHA_SOLVE_COMPLETION_TOKEN = 'token';
+export const RECAPTCHA_SOLVE_DEFAULT_ROUND_LIMIT = 3;
+export const RECAPTCHA_SOLVE_MAX_ROUND_LIMIT = 15;
+
+export const NEXBROWSER_DEFAULT_API_BASE_URL = 'https://api.nexbrowser.com';
+export const NEXBROWSER_DEFAULT_APP_VERSION = '2.0.7';
+export const NEXBROWSER_CAPTCHA_CHALLENGE_URL = 'http://127.0.0.1:45535/';
+export const NEXBROWSER_CAPTCHA_TIMEOUT_SECONDS = 600;

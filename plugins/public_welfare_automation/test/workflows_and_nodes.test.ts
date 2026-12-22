@@ -1,0 +1,570 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { describe, it } from 'node:test';
+import { withMockAm } from '@am/sdk/testing';
+import {
+  HANDLER_ANY_KEEPALIVE,
+  HANDLER_ANY_KEEPALIVE_DONE,
+  HANDLER_BORING_CLOUD_CHECK,
+  HANDLER_BORING_CLOUD_COMPLETE,
+  HANDLER_KEYRUO_COMPLETE,
+  HANDLER_KEYRUO_CREATE_API_KEYS,
+  HANDLER_KEYRUO_INITIALIZE,
+  HANDLER_KEYRUO_PERSIST,
+  HANDLER_KEYRUO_PUSH_SUB2API,
+  HANDLER_KEYRUO_REGISTER,
+  KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
+  KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
+  KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS,
+  KEYRUO_ACCOUNT_PLUGIN_ID,
+  KEYRUO_REGISTRATION_FAILED,
+  KEYRUO_REGISTRATION_REGISTERED,
+  MODULE_PUBLIC_WELFARE_AUTOMATION,
+  MODULE_SETTING_ANY_KEEPALIVE_AGENT,
+  MODULE_SETTING_ANY_KEEPALIVE_API_KEY,
+  MODULE_SETTING_ANY_KEEPALIVE_MESSAGES,
+  MODULE_SETTING_ANY_KEEPALIVE_MODEL,
+  MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL,
+  MODULE_SETTING_ANY_KEEPALIVE_SESSION_MODE,
+  MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
+  MODULE_SETTING_BORING_CLOUD_PANEL_URL,
+  MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
+  MODULE_SETTING_CHECKIN_PLAN_MODE,
+  MODULE_SETTING_KEYRUO_PASSWORD,
+  MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
+  MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
+  NODE_ANY_KEEPALIVE_DONE,
+  NODE_BORING_CLOUD_COMPLETE,
+  NODE_KEYRUO_COMPLETE,
+  WORKFLOW_ANY_KEEPALIVE,
+  WORKFLOW_BORING_CLOUD_CHECK,
+  WORKFLOW_KEYRUO_REGISTRATION,
+  publicWelfarePlugin,
+} from '../src/index.ts';
+import { resolveAnyKeepAliveProfile } from '../src/nodes/any_keepalive_adapters.ts';
+import { consumeAnyKeepAliveResponseText } from '../src/nodes/any_keepalive.ts';
+import {
+  ANY_KEEPALIVE_SESSION_TOKEN_LIMIT,
+  AnyKeepAliveConversation,
+} from '../src/nodes/any_keepalive_session.ts';
+import {
+  normalizeBoringCloudPanelURL,
+  normalizeBoringCloudTargetURL,
+} from '../src/nodes/boring_cloud.ts';
+import {
+  generateKeyruoPassword,
+  generateKeyruoShortID,
+  keyruoMatchTargetGroups,
+} from '../src/nodes/keyruo.ts';
+import {
+  chatflowsBadgeState,
+  cialloFirstBalanceAmount,
+  parseChatflowsCheckInSnapshot,
+  runAnyTimeLeadingZeroBits,
+  solveRunAnyTimePow,
+} from '../src/nodes/checkin_sites.ts';
+import { quotaCurrency } from '../src/nodes/browser_helpers.ts';
+import { saveHcaptchaArtifact } from '../src/nodes/linuxdo_auth.ts';
+import { handleSiteError } from '../src/runtime.ts';
+
+function toBase64(text: string): string {
+  return Buffer.from(text, 'utf8').toString('base64');
+}
+
+describe('public_welfare_automation workflows and pure logic', () => {
+  it('validates SSE/JSON responses and rotates persistent any_keepalive conversation at 100K tokens', async () => {
+    const sse = [
+      'event: response.created',
+      'data: {"type":"response.created","response":{"id":"resp_1"}}',
+      '',
+      'event: response.output_item.done',
+      'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}}',
+      '',
+      'event: response.completed',
+      'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"total_tokens":100500}}}',
+      '',
+    ].join('\n');
+
+    const profile = resolveAnyKeepAliveProfile({
+      platformUrl: 'https://relay.example.com',
+      model: 'gpt-5.4',
+      agent: 'codex_cli_rs/0.116.0',
+      claude1M: false,
+    });
+
+    const parsed = consumeAnyKeepAliveResponseText(sse, profile.adapter, false);
+    assert.equal(parsed.replayable, true);
+    assert.equal(parsed.totalTokens, 100_500);
+    assert.equal(parsed.assistantItems.length, 1);
+
+    assert.throws(() =>
+      consumeAnyKeepAliveResponseText(
+        'event: response.created\ndata: {"type":"response.created"}\n\n',
+        profile.adapter,
+        false,
+      ),
+    );
+
+    const pd: Record<string, unknown> = {};
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'crypto.hash': (p) => {
+          const params = p as { data?: string };
+          return {
+            algorithm: 'sha256',
+            digest: crypto.createHash('sha256').update(params.data ?? '').digest('hex'),
+            encoding: 'hex',
+          };
+        },
+        'crypto.randomBytes': (p) => {
+          const size = (p as { size?: number }).size ?? 16;
+          return { data: crypto.randomBytes(size).toString('hex'), encoding: 'hex', size };
+        },
+        'persistentData.get': () => pd,
+        'persistentData.update': (p) => {
+          const set = (p as { set?: Record<string, unknown> }).set ?? {};
+          Object.assign(pd, set);
+          return pd;
+        },
+      },
+      () => {
+        const conv = AnyKeepAliveConversation.prepare(profile, 'sk-1', 'persistent');
+        assert.equal(conv.persistent, true);
+        assert.equal(conv.state.generation, 1);
+        const oldSession = conv.state.sessionId;
+        const commit = conv.commit(profile, 'ping', parsed);
+        assert.equal(commit.tokenCount, 100_500);
+        assert.ok(ANY_KEEPALIVE_SESSION_TOKEN_LIMIT === 100_000);
+        assert.equal(commit.rotated, true);
+        assert.equal(conv.state.generation, 2);
+        assert.notEqual(conv.state.sessionId, oldSession);
+      },
+    );
+  });
+
+  it('executes any_keepalive workflow end-to-end under mock am', async () => {
+    const state = new Map<string, string>();
+    const pd: Record<string, unknown> = {};
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'runtime.stateGet': (p) => {
+          const key = (p as { key: string }).key;
+          return { value: state.get(key) ?? '', exists: state.has(key) };
+        },
+        'runtime.stateSet': (p) => {
+          const { key, value } = p as { key: string; value: string };
+          state.set(key, value);
+          return {};
+        },
+        'runtime.logEvent': () => ({}),
+        'crypto.hash': (p) => ({
+          algorithm: 'sha256',
+          digest: crypto.createHash('sha256').update((p as { data?: string }).data ?? '').digest('hex'),
+          encoding: 'hex',
+        }),
+        'crypto.randomBytes': (p) => {
+          const size = (p as { size?: number }).size ?? 16;
+          return { data: crypto.randomBytes(size).toString('hex'), encoding: 'hex', size };
+        },
+        'persistentData.get': () => pd,
+        'persistentData.update': (p) => {
+          Object.assign(pd, (p as { set?: Record<string, unknown> }).set ?? {});
+          return pd;
+        },
+        'http.request': () => ({
+          status: 200,
+          headers: { 'content-type': ['text/event-stream'] },
+          finalUrl: 'https://relay.example.com/v1/responses',
+          bodyBase64: toBase64(
+            [
+              'event: response.output_item.done',
+              'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}}',
+              '',
+              'event: response.completed',
+              'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}],"usage":{"total_tokens":42}}}',
+              '',
+            ].join('\n'),
+          ),
+        }),
+      },
+      () => {
+        const task = {
+          id: 't-keepalive',
+          executionId: 'e-1',
+          workerId: 'w-1',
+          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
+          config: {
+            runtime: { workflow: WORKFLOW_ANY_KEEPALIVE },
+            proxy: { source: 'none' },
+            module: {
+              [MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL]: 'https://relay.example.com',
+              [MODULE_SETTING_ANY_KEEPALIVE_API_KEY]: 'sk-live-1',
+              [MODULE_SETTING_ANY_KEEPALIVE_MODEL]: 'gpt-5.4',
+              [MODULE_SETTING_ANY_KEEPALIVE_AGENT]: 'codex_cli_rs/0.116.0',
+              [MODULE_SETTING_ANY_KEEPALIVE_SESSION_MODE]: 'persistent',
+              [MODULE_SETTING_ANY_KEEPALIVE_MESSAGES]: 'hello',
+            },
+          },
+          runtime: { nodes: [] },
+        };
+        const out1 = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_ANY_KEEPALIVE,
+          nodeId: 'any-keepalive',
+          task,
+        });
+        assert.equal(out1?.status, 'complete');
+
+        const out2 = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_ANY_KEEPALIVE_DONE,
+          nodeId: NODE_ANY_KEEPALIVE_DONE,
+          task,
+        });
+        assert.equal(out2?.resultCode, 'success');
+      },
+    );
+  });
+
+  it('normalizes boring_cloud URLs and executes check + complete flow', async () => {
+    assert.equal(normalizeBoringCloudTargetURL('sub.example.com/path'), 'https://sub.example.com/path');
+    assert.equal(normalizeBoringCloudPanelURL('https://panel.example.com/'), 'https://panel.example.com');
+
+    const state = new Map<string, string>();
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = (p as { key: string }).key;
+          return { value: state.get(key) ?? '', exists: state.has(key) };
+        },
+        'runtime.stateSet': (p) => {
+          const { key, value } = p as { key: string; value: string };
+          state.set(key, value);
+          return {};
+        },
+        'runtime.logEvent': () => ({}),
+        'http.request': () => ({
+          status: 200,
+          headers: {},
+          finalUrl: 'https://site.example.com',
+          bodyBase64: toBase64('ok'),
+        }),
+      },
+      () => {
+        const task = {
+          id: 't-boring',
+          executionId: 'e-2',
+          workerId: 'w-2',
+          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
+          config: {
+            runtime: { workflow: WORKFLOW_BORING_CLOUD_CHECK },
+            proxy: { source: 'none' },
+            module: {
+              [MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN]: 'site.example.com',
+              [MODULE_SETTING_BORING_CLOUD_PANEL_URL]: 'https://panel.example.com',
+              [MODULE_SETTING_BORING_CLOUD_ACCESS_HASH]: 'hash-xyz',
+            },
+          },
+          runtime: { nodes: [] },
+        };
+        const out1 = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_BORING_CLOUD_CHECK,
+          nodeId: 'boring-cloud-check',
+          task,
+        });
+        assert.equal(out1?.status, 'complete');
+
+        const out2 = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_BORING_CLOUD_COMPLETE,
+          nodeId: NODE_BORING_CLOUD_COMPLETE,
+          task,
+        });
+        assert.equal(out2?.resultCode, 'success');
+      },
+    );
+  });
+
+  it('runs Keyruo helpers and full registration + Sub2API push pipeline', async () => {
+    const state = new Map<string, string>();
+    const pluginDataUpdates: Array<{ key: string; value: unknown }> = [];
+    const sub2apiRequests: Array<{ url: string; body: unknown }> = [];
+
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = (p as { key: string }).key;
+          return { value: state.get(key) ?? '', exists: state.has(key) };
+        },
+        'runtime.stateSet': (p) => {
+          const { key, value } = p as { key: string; value: string };
+          state.set(key, value);
+          return {};
+        },
+        'runtime.setRunAccount': () => ({}),
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'crypto.randomBytes': (p) => {
+          const size = (p as { size?: number }).size ?? 4;
+          return { data: crypto.randomBytes(size).toString('hex'), encoding: 'hex', size };
+        },
+        'accountPool.resolvePool': () => ({
+          account: {
+            id: 'g-1',
+            pool: 'google',
+            email: 'alice@example.com',
+            pluginData: {},
+          },
+        }),
+        'accountPool.setPluginData': (p) => {
+          const req = p as { values?: Record<string, string> };
+          for (const [k, v] of Object.entries(req.values ?? {})) {
+            pluginDataUpdates.push({ key: k, value: v });
+          }
+          return {};
+        },
+        'accountPool.releaseTaskAccounts': () => ({}),
+        'webSession.prepare': () => ({ snapshot: {} }),
+        'webSession.save': () => ({}),
+        'protocol.open': () => ({ handle: 'proto-1' }),
+        'protocol.close': () => ({}),
+        'protocol.snapshot': () => ({ snapshot: { cookies: [] } }),
+        'protocol.replaceWebSession': () => ({}),
+        'protocol.request': (p) => {
+          const req = p as { url?: string };
+          if (req.url?.endsWith('/api/v1/auth/register')) {
+            return {
+              status: 200,
+              bodyBase64: toBase64(JSON.stringify({ code: 0, data: { access_token: 'tok-abc' } })),
+            };
+          }
+          if (req.url?.endsWith('/api/v1/groups/available')) {
+            return {
+              status: 200,
+              bodyBase64: toBase64(
+                JSON.stringify({
+                  code: 0,
+                  data: [
+                    { id: 101, name: 'OpenAI Default', platform: 'openai', status: 'active' },
+                    { id: 202, name: 'Claude Default', platform: 'anthropic', status: 'active' },
+                  ],
+                }),
+              ),
+            };
+          }
+          if (req.url?.endsWith('/api/v1/keys')) {
+            const body = JSON.parse(String((p as { body?: string }).body ?? '{}')) as { name?: string };
+            return {
+              status: 200,
+              bodyBase64: toBase64(
+                JSON.stringify({
+                  code: 0,
+                  data: {
+                    key: body.name === 'openai' ? 'sk-keyruo-openai' : 'sk-keyruo-claude',
+                  },
+                }),
+              ),
+            };
+          }
+          return { status: 404, bodyBase64: toBase64('{}') };
+        },
+        'http.request': (p) => {
+          const req = p as { url?: string; body?: string };
+          sub2apiRequests.push({ url: req.url ?? '', body: JSON.parse(req.body ?? '{}') });
+          if (req.url?.includes('/admin/accounts/batch')) {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(
+                JSON.stringify({
+                  code: 0,
+                  data: {
+                    success: 2,
+                    failed: 0,
+                    results: [
+                      { id: 7001, name: 'keyruo-test', success: true },
+                      { id: 7002, name: 'keyruo-test', success: true },
+                    ],
+                  },
+                }),
+              ),
+            };
+          }
+          return {
+            status: 200,
+            headers: {},
+            finalUrl: req.url ?? '',
+            bodyBase64: toBase64(JSON.stringify({ code: 0, data: { failed: 0 } })),
+          };
+        },
+      },
+      () => {
+        const pwd = generateKeyruoPassword();
+        assert.equal(pwd.length, 16);
+        assert.match(generateKeyruoShortID(), /^[a-z][a-z0-9]{7,9}$/);
+        const matched = keyruoMatchTargetGroups([
+          { id: 1, name: 'OAI', platform: 'openai', status: 'active' },
+          { id: 2, name: 'ANT', platform: 'anthropic', status: 'active' },
+        ]);
+        assert.equal(matched.openai.id, 1);
+        assert.equal(matched.claude.id, 2);
+
+        const task = {
+          id: 't-keyruo',
+          executionId: 'e-k',
+          workerId: 'w-k',
+          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
+          config: {
+            runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
+            account: { source: 'google', accountSelectionMode: 'auto' },
+            proxy: { source: 'none' },
+            authPlatform: { url: 'https://sub2api.example.com', adminKey: 'admin-key' },
+            module: {
+              [MODULE_SETTING_KEYRUO_PASSWORD]: 'Passw0rd123!',
+              [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true',
+              [MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]: '12',
+            },
+          },
+          runtime: { nodes: [] },
+        };
+
+        for (const handler of [
+          HANDLER_KEYRUO_INITIALIZE,
+          HANDLER_KEYRUO_REGISTER,
+          HANDLER_KEYRUO_CREATE_API_KEYS,
+          HANDLER_KEYRUO_PERSIST,
+          HANDLER_KEYRUO_PUSH_SUB2API,
+        ]) {
+          const res = publicWelfarePlugin.executeNode?.({ handler, nodeId: 'n', task });
+          assert.equal(res?.status, 'complete', `${handler} failed: ${res?.resultMessage}`);
+        }
+        const done = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_KEYRUO_COMPLETE,
+          nodeId: NODE_KEYRUO_COMPLETE,
+          task,
+        });
+        assert.equal(done?.resultCode, 'success');
+        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_OPENAI_KEY && u.value === 'sk-keyruo-openai'));
+        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY && u.value === 'sk-keyruo-claude'));
+        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_REGISTERED));
+        assert.equal(sub2apiRequests.length, 2);
+
+        // Also validate account marked failed if prior node failed
+        const taskFailed = {
+          ...task,
+          runtime: { nodes: [{ id: 'keyruo-register', order: 1, status: 'failed', resultCode: 'failure', resultMessage: 'boom' }] },
+        };
+        const initFailed = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_KEYRUO_INITIALIZE,
+          nodeId: 'keyruo-initialize',
+          task: taskFailed,
+        });
+        assert.equal(initFailed?.status, 'complete');
+        const doneFailed = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_KEYRUO_COMPLETE,
+          nodeId: NODE_KEYRUO_COMPLETE,
+          task: taskFailed,
+        });
+        assert.equal(doneFailed?.resultCode, 'failure');
+        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_FAILED));
+        assert.ok(KEYRUO_ACCOUNT_PLUGIN_ID === 'keyruo');
+      },
+    );
+  });
+
+  it('solves RunAnyTime PoW, parses Ciallo/ChatFlows balances, and emits site_exception in plan mode', async () => {
+    assert.equal(quotaCurrency(500_000, '500000'), '$1.00');
+    assert.equal(cialloFirstBalanceAmount('当前余额 ¥12.50 元'), '¥12.50');
+    assert.equal(runAnyTimeLeadingZeroBits(Uint8Array.from([0x00, 0x0f]), 12), true);
+    assert.equal(runAnyTimeLeadingZeroBits(Uint8Array.from([0x00, 0x10]), 12), false);
+
+    assert.deepEqual(chatflowsBadgeState('可签到'), { checkedIn: false, canCheckIn: true, known: true });
+    assert.deepEqual(chatflowsBadgeState('本轮已签到'), { checkedIn: true, canCheckIn: false, known: true });
+
+    const snap = parseChatflowsCheckInSnapshot({
+      url: 'https://ai.chatflowsai.com/checkin/',
+      elements: [
+        { id: 'statusBadge', text: '可签到' },
+        { id: 'btn', text: '立即签到', enabled: true },
+        { id: 'balance', text: '$2.50' },
+        { id: 'msg', text: '' },
+      ],
+    });
+    assert.equal(snap.ready, true);
+    assert.equal(snap.state.balance, '$2.50');
+
+    await withMockAm(
+      {
+        'crypto.hash': (p) => ({
+          algorithm: 'sha256',
+          digest: crypto.createHash('sha256').update((p as { data?: string }).data ?? '').digest('hex'),
+          encoding: 'hex',
+        }),
+      },
+      () => {
+        const nonce = solveRunAnyTimePow('prefix-1', 4);
+        assert.equal(nonce.length, 8);
+        const digestHex = crypto.createHash('sha256').update(`prefix-1${nonce}`).digest('hex');
+        assert.ok(digestHex.startsWith('0'));
+
+        const outcome = handleSiteError(
+          {
+            handler: 'h',
+            task: {
+              config: {
+                runtime: { workflow: 'public_welfare_checkin' },
+                module: { [MODULE_SETTING_CHECKIN_PLAN_MODE]: true },
+              },
+            },
+          },
+          new Error('站点暂时维护'),
+        );
+        assert.equal(outcome.signal, 'site_exception');
+        assert.equal(outcome.resultCode, 'exception');
+      },
+    );
+  });
+
+  it('encodes LinuxDo hCaptcha JSON artifacts as valid base64 without reading path', async () => {
+    const calls: Array<{ name: string; extension: string; payloadBase64: string }> = [];
+    const jpgBase64 = Buffer.from('fake-jpeg-bytes').toString('base64');
+
+    await withMockAm(
+      {
+        'runtime.saveDebugArtifact': (params) => {
+          const p = params as { name: string; extension: string; payloadBase64: string };
+          calls.push(p);
+          return {
+            fileName: `${p.name}${p.extension}`,
+            scopeId: 'task_1_w1',
+            url: `/api/debug-artifacts/file?scopeId=task_1_w1&file=${p.name}${p.extension}`,
+          };
+        },
+      },
+      () => {
+        const ref = saveHcaptchaArtifact('linuxdo-hcaptcha-unsupported-round', {
+          round: 2,
+          challenge: { kind: 'canvas', imageBase64: jpgBase64 },
+          recognition: { action: 'unsupported' },
+          error: '未知题型：中文测试',
+        });
+        assert.equal(ref, 'linuxdo-hcaptcha-unsupported-round-2.json');
+        assert.equal(calls.length, 2);
+
+        const jsonCall = calls[0];
+        assert.equal(jsonCall.name, 'linuxdo-hcaptcha-unsupported-round-2');
+        assert.equal(jsonCall.extension, '.json');
+        assert.equal(Buffer.from(jsonCall.payloadBase64, 'base64').toString('base64'), jsonCall.payloadBase64);
+        const decoded = JSON.parse(Buffer.from(jsonCall.payloadBase64, 'base64').toString('utf8'));
+        assert.deepEqual(decoded, {
+          captcha: { kind: 'canvas', imageBase64: jpgBase64 },
+          round: 2,
+          recognition: { action: 'unsupported' },
+          error: '未知题型：中文测试',
+        });
+
+        assert.equal(calls[1].extension, '.jpg');
+        assert.equal(calls[1].payloadBase64, jpgBase64);
+      },
+    );
+  });
+});

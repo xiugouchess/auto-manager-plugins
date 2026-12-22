@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noUncheckedIndexedAccess": false,
+    "baseUrl": ".",
+    "paths": {
+      "@am/sdk": ["packages/am-sdk/src/index.ts"],
+      "@am/sdk/testing": ["packages/am-sdk/src/testing.ts"],
+      "@am/compat": ["packages/am-compat/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/**/*.ts",
+    "plugins/*/src/**/*.ts",
+    "plugins/*/test/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "plugins/google/ui/**"
+  ]
+}

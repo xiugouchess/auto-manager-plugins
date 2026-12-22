@@ -1,0 +1,595 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import type { WorkflowDefinition } from '@am/sdk';
+import { withMockAm, type MockHandlers } from '@am/sdk/testing';
+import internPlugin from '../src/index.ts';
+import {
+  ACCOUNT_FIELD_API_KEY,
+  ACCOUNT_FIELD_JWT,
+  ACCOUNT_FIELD_KEY_ID,
+  ACCOUNT_FIELD_PASSWORD,
+  ACCOUNT_FIELD_REGISTRATION_STATUS,
+  ACCOUNT_FIELD_SSO_UID,
+  ACCOUNT_FIELD_USERNAME,
+  HANDLER_ACTIVATE,
+  HANDLER_CLAIM_GRANT,
+  HANDLER_COMPLETE,
+  HANDLER_CREATE_KEY,
+  HANDLER_INITIALIZE,
+  HANDLER_PERSIST_ACCOUNT,
+  HANDLER_READ_ACTIVATION,
+  HANDLER_REGISTER,
+  INTERN_REGISTRATION_FAILED,
+  INTERN_REGISTRATION_PENDING,
+  INTERN_REGISTRATION_PENDING_LOGIN,
+  INTERN_REGISTRATION_REGISTERED,
+  NODE_COMPLETE,
+  NODE_INITIALIZE,
+  NODE_RESULT_QUOTA_BLOCKED,
+  SIGNAL_ALREADY_REGISTERED,
+  SIGNAL_QUOTA_BLOCKED,
+} from '../src/contract.ts';
+import * as openxlab from '../src/openxlab.ts';
+import { activationLink, activationMailMatches, usernameFromAccountEmail } from '../src/nodes/setup.ts';
+import { loginJWTCandidates } from '../src/nodes/login.ts';
+
+function baseRuntimeHandlers(extra: MockHandlers = {}): MockHandlers {
+  const stateMap = new Map<string, string>();
+  return {
+    'runtime.stateGet': (params) => {
+      const key = String((params as { key?: string })?.key ?? '');
+      return stateMap.has(key) ? { value: stateMap.get(key)!, exists: true } : { value: '', exists: false };
+    },
+    'runtime.stateSet': (params) => {
+      const p = (params ?? {}) as { key?: string; value?: string };
+      stateMap.set(String(p.key ?? ''), String(p.value ?? ''));
+      return {};
+    },
+    'runtime.logEvent': () => ({}),
+    'runtime.reportIssue': () => ({}),
+    'runtime.setRunAccount': () => ({}),
+    'runtime.setRunProxy': () => ({}),
+    'runtime.setLastProxy': () => ({}),
+    'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+    'runtime.sleep': () => ({ sleptMs: 0 }),
+    'crypto.randomBytes': (params) => {
+      const p = (params ?? {}) as { size?: number; encoding?: 'hex' | 'base64' };
+      const buf = crypto.randomBytes(p.size ?? 16);
+      const encoding = p.encoding ?? 'hex';
+      return { data: buf.toString(encoding), encoding, size: buf.length };
+    },
+    'crypto.rsaEncrypt': (params) => {
+      const p = (params ?? {}) as { publicKeyPem: string; data: string };
+      const encrypted = crypto.publicEncrypt(
+        { key: p.publicKeyPem, padding: crypto.constants.RSA_PKCS1_PADDING },
+        Buffer.from(p.data, 'utf8'),
+      );
+      return { ciphertext: encrypted.toString('base64'), encoding: 'base64' };
+    },
+    ...extra,
+  };
+}
+
+test('intern describe exposes contract, accountFields, and workflow transitions', () => {
+  const desc = internPlugin.describe();
+  assert.equal(desc.taskTypes?.length, 1);
+  assert.equal(desc.modules?.length, 1);
+  assert.equal(desc.workflows?.length, 1);
+  assert.equal(desc.nodes?.length, 13);
+  assert.equal(desc.accountFields?.length, 8);
+
+  const wf = desc.workflows![0];
+  assert.equal(wf.executionKind, 'browser');
+  const lifecycle = wf.lifecycle as Record<string, unknown>;
+  assert.equal(lifecycle.initializeNodeId, NODE_INITIALIZE);
+  assert.equal(lifecycle.finalizeNodeId, NODE_COMPLETE);
+
+  const modWf = desc.modules![0].workflows![0] as WorkflowDefinition;
+  const rr = modWf.runtimeRequirements!;
+  assert.equal(rr.accountPool, true);
+  assert.equal(rr.browser, true);
+  assert.equal(rr.mail, true);
+  assert.equal(rr.proxy, true);
+  assert.equal(rr.webSession, undefined);
+
+  const transitions = wf.transitions as Array<{ from: string; signal?: string; to?: string; skipNodeIds?: string[] }>;
+  const jumpEdge = transitions.find(
+    (t) => t.from === NODE_INITIALIZE && t.signal === SIGNAL_ALREADY_REGISTERED,
+  );
+  assert.equal(jumpEdge?.to, 'open-login');
+  assert.deepEqual(jumpEdge?.skipNodeIds, [
+    'open-register',
+    'register',
+    'read-activation',
+    'activate',
+  ]);
+});
+
+test('intern config defaults, normalize, validate, and settingConfigValues', () => {
+  const def = internPlugin.defaultConfig!({ module: 'intern' }) as Record<string, unknown>;
+  assert.equal((def.account as Record<string, unknown>).source, 'outlook');
+  assert.equal((def.account as Record<string, unknown>).emailCodeTimeoutSeconds, 90);
+  assert.deepEqual(
+    (def.module as Record<string, unknown>).internRegistrationStatusFilters,
+    [INTERN_REGISTRATION_PENDING, INTERN_REGISTRATION_PENDING_LOGIN],
+  );
+
+  const norm = internPlugin.normalizeConfig!({
+    module: 'intern',
+    config: {
+      module: {
+        statusFilterMode: ' EXCLUDE ',
+        internRegistrationStatusFilters: [' Pending_Login ', 'REGISTERED'],
+      },
+    },
+  }) as Record<string, unknown>;
+  assert.equal((norm.module as Record<string, unknown>).statusFilterMode, 'exclude');
+  assert.deepEqual((norm.module as Record<string, unknown>).internRegistrationStatusFilters, [
+    INTERN_REGISTRATION_PENDING_LOGIN,
+    INTERN_REGISTRATION_REGISTERED,
+  ]);
+  internPlugin.validateConfig!({ module: 'intern', config: norm });
+
+  assert.throws(() =>
+    internPlugin.validateConfig!({
+      module: 'intern',
+      config: { module: { statusFilterMode: 'invalid' } },
+    }),
+  );
+  assert.throws(() =>
+    internPlugin.validateConfig!({
+      module: 'intern',
+      config: { module: { internRegistrationStatusFilters: ['bogus'] } },
+    }),
+  );
+
+  const vis = internPlugin.settingConfigValues!({
+    module: 'intern',
+    config: norm,
+    key: 'module.statusFilterMode',
+  });
+  assert.deepEqual(vis, { values: ['exclude'], handled: true });
+  assert.deepEqual(
+    internPlugin.settingConfigValues!({ module: 'intern', config: norm, key: 'account.source' }),
+    { values: [], handled: false },
+  );
+});
+
+test('openxlab protocol parsers, activation URL validation, and RSA encryption', async () => {
+  assert.equal(openxlab.ssoOrigin('https://sso.openxlab.org.cn/register'), true);
+  assert.equal(openxlab.ssoOrigin('https://evil.example.com/register'), false);
+  assert.equal(openxlab.discoveryOrigin('https://discovery.intern-ai.org.cn/token-plan/home'), true);
+  assert.equal(openxlab.discoveryOrigin('http://discovery.intern-ai.org.cn/'), false);
+
+  const { token, sign } = openxlab.activationTokenSign(
+    'https://sso.openxlab.org.cn/active?token=tok_123&sign=sig_456',
+  );
+  assert.equal(token, 'tok_123');
+  assert.equal(sign, 'sig_456');
+  assert.throws(() => openxlab.activationTokenSign('https://evil.com/active?token=a&sign=b'));
+  assert.throws(() => openxlab.activationTokenSign('https://sso.openxlab.org.cn/active?token=a'));
+
+  await withMockAm(baseRuntimeHandlers(), () => {
+    const body = JSON.parse(
+      openxlab.registerBody('alice', 'alice@example.com', 'Ab#123456789', 1700000000),
+    ) as Record<string, string>;
+    assert.equal(body.username, 'alice');
+    assert.equal(body.clientId, openxlab.CLIENT_ID);
+    assert.ok(body.password.length > 20);
+  });
+
+  const quotaEnv = openxlab.decodeEnvelope(
+    JSON.stringify({ success: false, msgCode: 'B0000', msg: '请求频繁' }),
+  );
+  assert.equal(openxlab.envelopeQuotaBlocked(quotaEnv), true);
+
+  assert.deepEqual(
+    openxlab.decodeSSOUserInfo(
+      200,
+      JSON.stringify({ success: true, data: { email: ' u@example.com ', username: 'u' } }),
+    ),
+    { info: { email: 'u@example.com', username: 'u' }, authenticated: true },
+  );
+  assert.deepEqual(
+    openxlab.decodeSSOUserInfo(200, JSON.stringify({ success: false, msgCode: 'A0202' })),
+    { info: { email: '', username: '' }, authenticated: false },
+  );
+  assert.deepEqual(
+    openxlab.decodeDiscoveryUserInfo(200, JSON.stringify({ code: '-10002', msg: 'unauth' })),
+    { info: { email: '', username: '' }, authenticated: false },
+  );
+});
+
+test('activation mail filtering and HTML link extraction', async () => {
+  await withMockAm(
+    baseRuntimeHandlers({
+      'html.parse': (params) => {
+        const html = String((params as { html: string }).html);
+        if (html.includes('sso.openxlab.org.cn')) {
+          return {
+            title: '',
+            text: '',
+            links: [
+              {
+                text: '激活',
+                href: 'https://sso.openxlab.org.cn/gw/uaa-be/api/v1/user/active?token=t1&sign=s1',
+              },
+            ],
+            meta: [],
+            forms: [],
+          };
+        }
+        return { title: '', text: '', links: [], meta: [], forms: [] };
+      },
+    }),
+    () => {
+      assert.equal(
+        activationMailMatches(
+          {
+            id: 'm1',
+            accountId: 'acc1',
+            from: 'OpenXLab <noreply@openxlab.org.cn>',
+            to: 'Target User <Alice@Example.com>',
+            timestamp: 1700000000000,
+          },
+          { id: 'acc1', email: 'alice@example.com' },
+          1700000000500,
+        ),
+        true,
+      );
+      assert.equal(
+        activationMailMatches(
+          {
+            id: 'm2',
+            accountId: 'acc1',
+            from: 'noreply@other.com',
+            to: 'alice@example.com',
+            timestamp: 1700000001000,
+          },
+          { id: 'acc1', email: 'alice@example.com' },
+          1700000000000,
+        ),
+        false,
+      );
+      assert.equal(
+        activationLink({
+          bodyHtml:
+            '<a href="https://sso.openxlab.org.cn/gw/uaa-be/api/v1/user/active?token=t1&amp;sign=s1">Go</a>',
+          body: '',
+        }),
+        'https://sso.openxlab.org.cn/gw/uaa-be/api/v1/user/active?token=t1&sign=s1',
+      );
+    },
+  );
+
+  assert.equal(usernameFromAccountEmail('verylongusername123@outlook.com'), 'verylongus');
+});
+
+test('initialize, register quota_blocked, activation, persist, and complete lifecycle', async () => {
+  let capturedProxyValidationTargets: string[] = [];
+  const savedPluginData: Array<Record<string, string>> = [];
+  let browserReleased = false;
+  let accountReleased = false;
+
+  const handlers = baseRuntimeHandlers({
+    'accountPool.resolvePool': () => ({
+      pool: 'outlook',
+      account: {
+        id: 'acc_1',
+        pool: 'outlook',
+        email: 'alice123@outlook.com',
+        status: 'normal',
+        pluginData: {},
+      },
+    }),
+    'proxy.resolveBrowser': (params) => {
+      const req = (params as { request: { validationTargets?: string[] } }).request;
+      capturedProxyValidationTargets = req.validationTargets ?? [];
+      return {
+        enabled: true,
+        source: 'resin',
+        identity: 'proxy-us-1',
+        messages: ['proxy ready'],
+      };
+    },
+    'controlNodes.initBrowser': () => ({
+      node: { id: 'node_1', name: 'chrome' },
+      session: { id: 'sess_1' },
+      persistenceMode: 'account',
+      webSessionKey: 'account/outlook/acc_1/profile',
+    }),
+    'browser.getState': () => ({
+      url: 'https://sso.openxlab.org.cn/register',
+      readyState: 'complete',
+    }),
+    'browser.pageFetch': (params) => {
+      const req = (params as { request: { url: string } }).request;
+      if (req.url === openxlab.PATH_CHECK_USERNAME) {
+        return { status: 200, headers: {}, text: JSON.stringify({ success: true, data: true }) };
+      }
+      if (req.url === openxlab.PATH_REGISTER) {
+        return {
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ success: false, msgCode: 'B0000', msg: '请求频繁' }),
+        };
+      }
+      throw new Error(`unexpected URL: ${req.url}`);
+    },
+    'browser.exportWebSession': () => ({ cookies: [] }),
+    'webSession.saveWithRemovedSites': () => ({}),
+    'proxy.releaseLease': () => ({}),
+    'proxy.releaseTask': () => ({}),
+    'controlNodes.releaseBrowser': () => {
+      browserReleased = true;
+      return { released: true };
+    },
+    'accountPool.releaseTaskAccounts': () => {
+      accountReleased = true;
+      return {};
+    },
+    'accountPool.setPluginData': (params) => {
+      savedPluginData.push((params as { values: Record<string, string> }).values);
+      return {};
+    },
+  });
+
+  const task = {
+    id: 'task_1',
+    moduleId: 'intern',
+    executionId: 'task_1',
+    workerId: 'task_1',
+    config: {
+      runtime: { workflow: 'registration' },
+      module: {
+        statusFilterMode: 'include',
+        internRegistrationStatusFilters: [INTERN_REGISTRATION_PENDING],
+      },
+      account: { source: 'outlook', emailCodeTimeoutSeconds: 30 },
+      proxy: { source: 'resin' },
+    },
+  };
+
+  await withMockAm(handlers, () => {
+    const initOut = internPlugin.executeNode!({
+      task,
+      nodeId: NODE_INITIALIZE,
+      handler: HANDLER_INITIALIZE,
+    });
+    assert.equal(initOut.status, 'complete');
+    assert.deepEqual(capturedProxyValidationTargets, [
+      'https://sso.openxlab.org.cn/login',
+      openxlab.TOKEN_PLAN_URL,
+      'https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js',
+    ]);
+
+    const regOut = internPlugin.executeNode!({
+      task,
+      nodeId: 'register',
+      handler: HANDLER_REGISTER,
+    });
+    assert.equal(regOut.signal, SIGNAL_QUOTA_BLOCKED);
+    assert.equal(regOut.resultCode, NODE_RESULT_QUOTA_BLOCKED);
+    assert.equal(savedPluginData.length, 0);
+
+    const completeOut = internPlugin.executeNode!({
+      task,
+      nodeId: NODE_COMPLETE,
+      handler: HANDLER_COMPLETE,
+    });
+    assert.equal(completeOut.resultCode, NODE_RESULT_QUOTA_BLOCKED);
+    assert.equal(browserReleased, true);
+    assert.equal(accountReleased, true);
+  });
+});
+
+test('initialize jumps to open-login when account status is pending_login', async () => {
+  await withMockAm(
+    baseRuntimeHandlers({
+      'accountPool.resolvePool': () => ({
+        pool: 'outlook',
+        account: {
+          id: 'acc_2',
+          pool: 'outlook',
+          email: 'bob@outlook.com',
+          status: 'normal',
+          pluginData: {
+            intern: {
+              [ACCOUNT_FIELD_REGISTRATION_STATUS]: INTERN_REGISTRATION_PENDING_LOGIN,
+              [ACCOUNT_FIELD_USERNAME]: 'bob',
+              [ACCOUNT_FIELD_PASSWORD]: 'Secret#12345',
+              [ACCOUNT_FIELD_SSO_UID]: '10086',
+            },
+          },
+        },
+      }),
+      'controlNodes.initBrowser': () => ({
+        node: { id: 'node_2' },
+        session: { id: 'sess_2' },
+        persistenceMode: 'account',
+      }),
+    }),
+    () => {
+      const out = internPlugin.executeNode!({
+        task: {
+          id: 'task_2',
+          moduleId: 'intern',
+          config: {
+            module: {
+              statusFilterMode: 'include',
+              internRegistrationStatusFilters: [INTERN_REGISTRATION_PENDING_LOGIN],
+            },
+            account: { source: 'outlook' },
+            proxy: { source: 'none' },
+          },
+        },
+        nodeId: NODE_INITIALIZE,
+        handler: HANDLER_INITIALIZE,
+      });
+      assert.equal(out.signal, SIGNAL_ALREADY_REGISTERED);
+    },
+  );
+});
+
+test('loginJWTCandidates filters expired and mismatched domain cookies', () => {
+  const nowMs = 1_700_000_000_000;
+  const candidates = loginJWTCandidates(
+    {
+      cookies: [
+        { name: 'uaa-token', value: 'valid-jwt', domain: '.openxlab.org.cn', path: '/', expires: 1_800_000_000 },
+        { name: 'uaa-token', value: 'expired-jwt', domain: '.openxlab.org.cn', path: '/', expires: 1_600_000_000 },
+        { name: 'uaa-token', value: 'wrong-host', domain: 'evil.com', path: '/', expires: 0 },
+      ],
+    },
+    nowMs,
+  );
+  assert.deepEqual(candidates, ['valid-jwt']);
+});
+
+test('activate, claim_grant, create_key, and persist_account save pluginData accurately', async () => {
+  const pluginWrites: Array<Record<string, string>> = [];
+  const handlers = baseRuntimeHandlers({
+    'accountPool.setPluginData': (params) => {
+      pluginWrites.push((params as { values: Record<string, string> }).values);
+      return {};
+    },
+    'html.parse': () => ({
+      title: '',
+      text: '',
+      links: [
+        {
+          text: 'Activate',
+          href: 'https://sso.openxlab.org.cn/active?token=tok1&sign=sig1',
+        },
+      ],
+      meta: [],
+      forms: [],
+    }),
+    'mail.listMessages': () => [
+      {
+        id: 'm1',
+        accountId: 'acc_3',
+        mailbox: 'INBOX',
+        from: 'noreply@openxlab.org.cn',
+        to: 'carol@outlook.com',
+        timestamp: 1_700_000_001_000,
+      },
+    ],
+    'mail.getMessage': () => ({
+      found: true,
+      message: {
+        id: 'm1',
+        accountId: 'acc_3',
+        mailbox: 'INBOX',
+        from: 'noreply@openxlab.org.cn',
+        to: 'carol@outlook.com',
+        timestamp: 1_700_000_001_000,
+        body: 'https://sso.openxlab.org.cn/active?token=tok1&sign=sig1',
+        bodyHtml: '',
+      },
+    }),
+    'browser.getState': () => ({
+      url: 'https://discovery.intern-ai.org.cn/token-plan/home',
+      readyState: 'complete',
+    }),
+    'browser.pageFetch': (params) => {
+      const req = (params as { request: { url: string } }).request;
+      if (req.url === openxlab.PATH_FREE_GRANT_STATUS) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { has_received: false } }) };
+      }
+      if (req.url === openxlab.PATH_FREE_GRANT) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: {} }) };
+      }
+      if (req.url === openxlab.PATH_BALANCE) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { available_credits: '10.0', rpm_limit: 60 } }) };
+      }
+      if (req.url === openxlab.PATH_KEYS) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { id: 'key_9', key: 'sk-real-key', masked_key: 'sk-****key' } }) };
+      }
+      return { status: 200, headers: {}, text: '{}' };
+    },
+  });
+
+  await withMockAm(handlers, () => {
+    am.runtime.stateSet({
+      key: 'intern.runtime.account',
+      value: JSON.stringify({
+        pool: 'outlook',
+        account: { id: 'acc_3', pool: 'outlook', email: 'carol@outlook.com', status: 'normal' },
+      }),
+    });
+    am.runtime.stateSet({
+      key: 'intern.runtime.proxy',
+      value: JSON.stringify({ enabled: true, source: 'resin', identity: 'res-jp-1' }),
+    });
+    am.runtime.stateSet({
+      key: 'intern.runtime.browserNode',
+      value: JSON.stringify({ id: 'node_3' }),
+    });
+    am.runtime.stateSet({
+      key: 'intern.registration.runtime',
+      value: JSON.stringify({
+        accountEmail: 'carol@outlook.com',
+        username: 'carol',
+        password: 'Pw#123456789',
+        ssoUid: 'u_3',
+        registrationRequestedAtUnixMilli: 1_700_000_000_000,
+        jwt: 'jwt_token_value',
+      }),
+    });
+
+    const task = {
+      id: 'task_3',
+      moduleId: 'intern',
+      config: { account: { emailCodeTimeoutSeconds: 30 } },
+    };
+
+    internPlugin.executeNode!({ task, nodeId: 'read-activation', handler: HANDLER_READ_ACTIVATION });
+    handlers['browser.getState'] = () => ({
+      url: 'https://sso.openxlab.org.cn/register',
+      readyState: 'complete',
+    });
+    handlers['browser.pageFetch'] = () => ({
+      status: 200,
+      headers: {},
+      text: JSON.stringify({ success: true, data: {} }),
+    });
+    internPlugin.executeNode!({ task, nodeId: 'activate', handler: HANDLER_ACTIVATE });
+    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_PENDING_LOGIN);
+
+    handlers['browser.getState'] = () => ({
+      url: 'https://discovery.intern-ai.org.cn/token-plan/home',
+      readyState: 'complete',
+    });
+    handlers['browser.pageFetch'] = (params) => {
+      const req = (params as { request: { url: string } }).request;
+      if (req.url === openxlab.PATH_FREE_GRANT_STATUS) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { has_received: false } }) };
+      }
+      if (req.url === openxlab.PATH_FREE_GRANT) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: {} }) };
+      }
+      if (req.url === openxlab.PATH_BALANCE) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { available_credits: '10.0', rpm_limit: 60 } }) };
+      }
+      if (req.url === openxlab.PATH_KEYS) {
+        return { status: 200, headers: {}, text: JSON.stringify({ code: 0, data: { id: 'key_9', key: 'sk-real-key', masked_key: 'sk-****key' } }) };
+      }
+      return { status: 200, headers: {}, text: '{}' };
+    };
+
+    internPlugin.executeNode!({ task, nodeId: 'claim-grant', handler: HANDLER_CLAIM_GRANT });
+    internPlugin.executeNode!({ task, nodeId: 'create-key', handler: HANDLER_CREATE_KEY });
+    internPlugin.executeNode!({ task, nodeId: 'persist-account', handler: HANDLER_PERSIST_ACCOUNT });
+
+    assert.equal(pluginWrites[1][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED);
+    assert.equal(pluginWrites[1][ACCOUNT_FIELD_API_KEY], 'sk-real-key');
+    assert.equal(pluginWrites[1][ACCOUNT_FIELD_KEY_ID], 'key_9');
+    assert.equal(pluginWrites[1][ACCOUNT_FIELD_JWT], 'jwt_token_value');
+    assert.equal(pluginWrites[1].proxySource, 'resin');
+    assert.equal(pluginWrites[1].proxyIdentity, 'res-jp-1');
+  });
+
+  assert.equal(INTERN_REGISTRATION_FAILED, 'failed');
+});

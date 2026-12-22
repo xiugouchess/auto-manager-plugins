@@ -1,0 +1,490 @@
+# 网络、浏览器与会话 API 参考
+
+本文档涵盖以下 6 个命名空间共 **76 项**主机能力：`http` (1)、`protocol` (5)、`proxy` (10)、`browser` (38)、`controlNodes` (12)、`webSession` (10)。
+
+---
+
+## 1. `http` 命名空间（1 项）
+
+需在 `manifest.capabilities` 声明 `"http"`。
+
+### `http.request`
+- **能力名**：`http.request`
+- **签名**：
+  ```ts
+  am.http.request(params: {
+    method?: string;
+    url: string;
+    headers?: Record<string, string | string[]>;
+    body?: string;
+    bodyBase64?: string;
+    timeoutMs?: number;
+    followRedirects?: boolean;
+    proxy?: string;
+    responseMode?: 'base64' | 'blob';
+  }): {
+    status: number;
+    headers: Record<string, string[]>;
+    bodyBase64?: string;
+    blobId?: string;
+    size?: number;
+    sha256?: string;
+    finalUrl: string;
+  }
+  ```
+- **参数重点**：
+  - `method`：默认 `"GET"`；`timeoutMs` 默认 `30000`；`followRedirects` 默认 `true`。
+  - `headers`：值支持单字符串 `string` 或多值数组 `string[]`。
+  - `proxy`：可选代理地址字符串或 `ProxyBinding.key` 引用字符串（含不透明引用 `am_proxy:...`）。当用户策略要求必须经由代理出站时，未提供可用代理将返回 `EGRESS_PROXY_REQUIRED`。
+  - `responseMode`：默认 `"base64"`（返回 `bodyBase64`，响应体上限 `16 MiB`）；设为 `"blob"` 时将响应写入宿主机 Blob 池并返回 `blobId`、`size`、`sha256`（响应体上限 `64 MiB`）。
+- **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`INVALID_ARGUMENT`、`INVALID_PROXY_REF`、`EGRESS_PROXY_REQUIRED`、`PAYLOAD_TOO_LARGE`
+
+```ts
+const res = am.http.request({
+  method: 'POST',
+  url: 'https://api.example.com/v1/check',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ token: 'abc' }),
+  timeoutMs: 15000,
+});
+```
+
+---
+
+## 2. `protocol` 命名空间（5 项）
+
+需声明 `"protocol"`。为纯协议工作流提供持久化 CookieJar、拟真 TLS 指纹与会话句柄管理（句柄在单次插件调用结束时自动关闭清理）。
+
+### `protocol.open`
+- **能力名**：`protocol.open`
+- **签名**：
+  ```ts
+  am.protocol.open(params?: {
+    config?: {
+      proxy?: Record<string, unknown>;
+      ownerScope?: string;
+      runtime?: Record<string, unknown>;
+      identity?: Record<string, unknown>;
+      environment?: Record<string, unknown>;
+    };
+  }): {
+    handle: string;
+  }
+  ```
+
+### `protocol.request`
+- **能力名**：`protocol.request`
+- **签名**：
+  ```ts
+  am.protocol.request(params: {
+    handle?: string;
+    id?: string;
+    request?: {
+      kind?: 'document' | 'xhr' | 'api' | 'script' | 'frame';
+      method?: string;
+      url: string;
+      headers?: Record<string, string | string[]>;
+      body?: string;
+      bodyBase64?: string;
+      followRedirects?: boolean;
+      cookieContext?: {
+        storeId?: string;
+        firstPartyDomain?: string;
+        topLevelSite?: string;
+        hasCrossSiteAncestor?: boolean;
+      };
+      timeoutMs?: number;
+    };
+    // 也可省略嵌套 request，将上述请求字段平铺于顶层
+    kind?: 'document' | 'xhr' | 'api' | 'script' | 'frame';
+    method?: string;
+    url?: string;
+    headers?: Record<string, string | string[]>;
+    body?: string;
+    bodyBase64?: string;
+    followRedirects?: boolean;
+    cookieContext?: {
+      storeId?: string;
+      firstPartyDomain?: string;
+      topLevelSite?: string;
+      hasCrossSiteAncestor?: boolean;
+    };
+    timeoutMs?: number;
+  }): {
+    status: number;
+    headers: Record<string, string[]>;
+    bodyBase64: string;
+    finalUrl: string;
+    cookies: Array<Record<string, unknown>>;
+  }
+  ```
+
+### `protocol.snapshot`
+- **能力名**：`protocol.snapshot`
+- **签名**：`am.protocol.snapshot(params: { handle?: string; id?: string }): Record<string, unknown>`
+
+### `protocol.replaceWebSession`
+- **能力名**：`protocol.replaceWebSession`
+- **签名**：`am.protocol.replaceWebSession(params: { handle?: string; id?: string; snapshot: Record<string, unknown> }): null`
+
+### `protocol.close`
+- **能力名**：`protocol.close`
+- **签名**：`am.protocol.close(params: { handle?: string; id?: string }): { closed: boolean }`
+
+- **常见错误码**：`PROTOCOL_HANDLE_NOT_FOUND`、`INVALID_PROXY_REF`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+```ts
+const cli = am.protocol.open({ config: { proxy: binding } });
+try {
+  const page = am.protocol.request({
+    handle: cli.handle,
+    kind: 'document',
+    method: 'GET',
+    url: 'https://example.com/',
+  });
+  am.log.info('协议响应', { status: page.status, finalUrl: page.finalUrl });
+} finally {
+  am.protocol.close({ handle: cli.handle });
+}
+```
+
+---
+
+## 3. `proxy` 命名空间（10 项）
+
+需声明 `"proxy"`。提供任务代理租约分配、轮换计数与拉黑上报、出口冷却、候选切换及释放能力。非管理员上下文下托管代理可能返回不透明引用 `am_proxy:...`，透传给其他能力时可直接使用。
+
+### `proxy.resolveBrowser`
+- **能力名**：`proxy.resolveBrowser`
+- **签名**：
+  ```ts
+  am.proxy.resolveBrowser(params: {
+    request: {
+      taskId?: string;
+      parentTaskId?: string;
+      workerId?: string;
+      runId?: string;
+      allocationScope?: string;
+      enabled?: boolean;
+      source?: string;
+      manualTimezone?: string;
+      manualMode?: string;
+      manualProxy?: string;
+      manualProxies?: string[];
+      resinCountryCode?: string;
+      resinRegionPlaceId?: number;
+      resinCityPlaceId?: number;
+      resinSubscriptionIds?: string[];
+      resinResidentialOnly?: boolean;
+      resinSelectedIp?: string;
+      nexCountryCode?: string;
+      rotate?: boolean;
+      rotationInterval?: number;
+      cooldownMillis?: number;
+      exhaustionMode?: '' | 'stop';
+      warmTargetSize?: number;
+      stickyEnabled?: boolean;
+      preferredProxySource?: string;
+      preferredProxyIdentity?: string;
+      validationTargets?: string[];
+    };
+  }): Record<string, unknown>
+  ```
+- **说明**：按请求参数解析并返回 `ProxyBinding` 对象。
+
+### `proxy.releaseTask`
+- **能力名**：`proxy.releaseTask`
+- **签名**：`am.proxy.releaseTask(params: { taskId: string }): null`
+
+### `proxy.releaseLease`
+- **能力名**：`proxy.releaseLease`
+- **签名**：`am.proxy.releaseLease(params: { taskId: string }): null`
+
+### `proxy.reportResult`
+- **能力名**：`proxy.reportResult`
+- **签名**：
+  ```ts
+  am.proxy.reportResult(params: {
+    request: {
+      taskId: string;
+      parentTaskId?: string;
+      workerId?: string;
+      allocationScope?: string;
+      key: string;
+      skipUsage?: boolean;
+      blacklist?: boolean;
+    };
+  }): null
+  ```
+
+### `proxy.cooldownExit`
+- **能力名**：`proxy.cooldownExit`
+- **签名**：
+  ```ts
+  am.proxy.cooldownExit(params: {
+    request: {
+      taskId?: string;
+      parentTaskId?: string;
+      workerId?: string;
+      source?: string;
+      ipAddress: string;
+      resinCountryCode?: string;
+      resinRegionPlaceId?: number;
+      resinCityPlaceId?: number;
+      resinSubscriptionIds?: string[];
+      resinResidentialOnly?: boolean;
+    };
+  }): null
+  ```
+
+### `proxy.listCandidates`
+- **能力名**：`proxy.listCandidates`
+- **签名**：
+  ```ts
+  am.proxy.listCandidates(params: {
+    request: {
+      source?: string;
+      manualTimezone?: string;
+      manualMode?: string;
+      manualProxy?: string;
+      manualProxies?: string[];
+      resinCountryCode?: string;
+      resinRegionPlaceId?: number;
+      resinCityPlaceId?: number;
+      resinSubscriptionIds?: string[];
+      resinResidentialOnly?: boolean;
+      resinSelectedIp?: string;
+      nexCountryCode?: string;
+    };
+  }): Array<{
+    source: string;
+    id: string;
+    label: string;
+  }>
+  ```
+
+### `proxy.switchWorker`
+- **能力名**：`proxy.switchWorker`
+- **签名**：
+  ```ts
+  am.proxy.switchWorker(params: {
+    request: {
+      taskId: string;
+      parentTaskId?: string;
+      workerId?: string;
+      runId?: string;
+      candidate: { source: string; id: string; label?: string };
+      manualTimezone?: string;
+      manualMode?: string;
+      manualProxy?: string;
+      manualProxies?: string[];
+      resinCountryCode?: string;
+      resinRegionPlaceId?: number;
+      resinCityPlaceId?: number;
+      resinSubscriptionIds?: string[];
+      resinResidentialOnly?: boolean;
+      resinSelectedIp?: string;
+      nexCountryCode?: string;
+    };
+  }): Record<string, unknown>
+  ```
+
+### `proxy.resolveEphemeralResin`
+- **能力名**：`proxy.resolveEphemeralResin`
+- **签名**：
+  ```ts
+  am.proxy.resolveEphemeralResin(params: {
+    countryCode: string;
+    validationTargets?: string[];
+  }): Record<string, unknown>
+  ```
+- **说明**：返回 `ProxyBinding` 对象。
+
+### `proxy.listResinCountries`
+- **能力名**：`proxy.listResinCountries`
+- **签名**：
+  ```ts
+  am.proxy.listResinCountries(params?: Record<string, never>): Array<{
+    country_code: string;
+    country_name: string;
+    display_name: string;
+    available_nodes: number;
+  }>
+  ```
+
+### `proxy.listResinSubscriptions`
+- **能力名**：`proxy.listResinSubscriptions`
+- **签名**：
+  ```ts
+  am.proxy.listResinSubscriptions(params?: Record<string, never>): Array<{
+    id: string;
+    name: string;
+    format: string;
+    enabled: boolean;
+    node_count: number;
+    healthy_node_count: number;
+  }>
+  ```
+
+- **常见错误码**：`INVALID_PROXY_REF`、`FORBIDDEN`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+---
+
+## 4. `browser` 命名空间（38 项）
+
+需声明 `"browser"`。所有方法均通过可选的 `node` 对象（`ControlNode`，如省略则回退读取当前运行线程绑定的活动浏览器节点）定位目标控制节点。
+
+### 导航与输入控制（12 项）
+- `browser.openURL`：`am.browser.openURL({ node?, url: string })` -> `{ url, title, status, followedContext }`
+- `browser.openURLNoWait`：`am.browser.openURLNoWait({ node?, url: string })` -> `{ url, title, status, followedContext }`
+- `browser.goBack`：`am.browser.goBack({ node? })` -> `{ url, title, status, followedContext }`
+- `browser.click`：`am.browser.click({ node?, request: { selector?: string; text?: string; pattern?: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.fill`：`am.browser.fill({ node?, selector: string; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.append`：`am.browser.append({ node?, selector: string; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.fillFirst`：`am.browser.fillFirst({ node?, selectors: string[]; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.getElement`：`am.browser.getElement({ node?, selector: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.queryElements`：`am.browser.queryElements({ node?, query: { selector?: string; selectors?: string[]; text?: string; pattern?: string; visibleOnly?: boolean; enabledOnly?: boolean; max?: number } })` -> `{ url, title, elements: Array<{ selector, index, tagName, id, name, type, text, value, placeholder, ariaLabel, title, visible, enabled }> }`
+- `browser.fillCode`：`am.browser.fillCode({ node?, code: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.selectOption`：`am.browser.selectOption({ node?, request: { selector: string; value?: string; label?: string; pattern?: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.submitForm`：`am.browser.submitForm({ node?, request: { selector: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
+
+### DOM 查询与页面状态采集（5 项）
+- `browser.getState`：`am.browser.getState({ node? })` -> `{ url, pendingUrl, title, readyState, text, lastNavigationError, lastNavigationErrorUrl, navigationHistory }`
+- `browser.getNetworkState`：`am.browser.getNetworkState({ node?, idleMs?: number })` -> `{ url, title, status, pendingRequests, idleForMs, idle, requests }`
+- `browser.getNetworkRequests`：`am.browser.getNetworkRequests({ node?, idleMs?: number; limit?: number })` -> `{ url, title, status, pendingRequests, idleForMs, idle, requests: Array<{ url, method, status, finished, failed }> }`
+- `browser.getHTML`：`am.browser.getHTML({ node?, maxLength?: number })` -> `{ url, title, readyState, html, htmlLength, truncated }`
+- `browser.screenshot`：`am.browser.screenshot({ node? })` -> `{ format: string; data: string }`（`data` 为 Base64 图片字节）
+
+### 页面上下文请求、Cookie 与会话存储（7 项）
+- `browser.pageFetch`：`am.browser.pageFetch({ node?, request: { url: string; method?: string; headers?: Record<string, string>; body?: string; credentials?: string; redirect?: string; maxTextLength?: number; cookieHeaders?: Record<string, string>; languageHeader?: string; timeoutMs?: number } })` -> `{ url, status, statusText, type, ok, redirected, headers, text, textLength, truncated, json }`
+- `browser.fetchJSON`：`am.browser.fetchJSON({ node?, request: { url: string; method?: string; headers?: Record<string, string>; storageHeaders?: Record<string, { storageKey: string; jsonField?: string }>; body?: string; authStorageOrigin?: string; authStorageKey?: string; requireSameOrigin?: boolean; timeoutMs?: number } })` -> `{ url: string; statusCode: number; ok: boolean; body?: Record<string, unknown>; text?: string }`
+- `browser.setCookie`：`am.browser.setCookie({ node?, name: string; value: string; maxAge?: number })` -> `{ url, name, value }`
+- `browser.clearCookies`：`am.browser.clearCookies({ node?, url?: string })` -> `null`
+- `browser.removeLocalStorage`：`am.browser.removeLocalStorage({ node?, origin: string; key: string })` -> `null`
+- `browser.exportWebSession`：`am.browser.exportWebSession({ node? })` -> `WebSessionSnapshot`
+- `browser.importWebSession`：`am.browser.importWebSession({ node?, snapshot: WebSessionSnapshot })` -> `null`
+
+### 代理、扩展动作与坐标操作（7 项）
+- `browser.setProxy`：`am.browser.setProxy({ node?, proxy: Record<string, unknown> })` -> `null`
+- `browser.clearProxy`：`am.browser.clearProxy({ node? })` -> `null`
+- `browser.executeAction`：`am.browser.executeAction({ node?, commandType: string; params?: Record<string, unknown>; waitMs?: number })` -> `{ id, nodeId?, type, params, status, createdAt, startedAt?, completedAt?, result?, error? }`
+- `browser.clickPoint`：`am.browser.clickPoint({ node?, request: { x: number; y: number; coordinateSpace?: 'viewport' | 'screen'; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, title, status, followedContext }`
+- `browser.hoverPoint`：`am.browser.hoverPoint({ node?, request: { selector?: string; text?: string; pattern?: string; x?: number; y?: number; durationMs?: number } })` -> `{ x: number; y: number }`
+- `browser.wheel`：`am.browser.wheel({ node?, request: { x?: number; y?: number; deltaX?: number; deltaY?: number; durationMs?: number } })` -> `{ x: number; y: number; deltaX: number; deltaY: number }`
+- `browser.locateElement`：`am.browser.locateElement({ node?, query: { selector?: string; text?: string; pattern?: string; visibleAncestor?: boolean; requireClickable?: boolean; timeoutMs?: number } })` -> `{ url, viewportX, viewportY, viewportLeft, viewportTop, screenX, screenY, screenLeft, screenTop, width, height, visible, enabled, clickable }`
+
+### 验证码求解、嵌套 Frame 与扩展调用（7 项）
+- `browser.solveTurnstile`：`am.browser.solveTurnstile({ node?, request: { mode?: 'existing_page' | 'prepared_widget'; presentation?: 'embedded' | 'popup'; popupSelector?: string; allowNotPresent?: boolean; appearanceTimeoutMs?: number; challengeObserved?: boolean; clickMethod?: 'dom' | 'native' | 'human' | 'vnc'; siteKey?: string; allowedOrigin?: string; timeoutMs?: number; maxClicks?: number } })` -> `{ url, token, tokenLength, phase, mode, classification, acceptance, requestedMethod, actualInteraction, interacted, frameCount, clickAttempts, effectiveClickAttempts, rejectedCount, generations, actionCompleted, verifyingObserved, transitionObserved, firstTransitionMs, tokenReadyMs, phaseEvents }`
+- `browser.solveRecaptchaV2`：`am.browser.solveRecaptchaV2({ node?, request: { siteKey?: string; pageMode?: 'current_page' | 'navigate_page' | 'loopback_page'; pageUrl?: string; timeoutMs?: number; initialWaitMs?: number; pollIntervalMs?: number; maxRounds?: number; maxAttempts?: number; stopAfterRounds?: number; allowNotPresent?: boolean }; profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ provider?, completionReason?, rejectReason?, message?, pageMode?, requestedUrl?, currentUrl?, currentOrigin?, token?, tokenLength?, interacted?, frameCount?, rounds?, attempts?, pageDurationMs?, prepareDurationMs?, inferenceDurationMs?, durationMs?, timing? }`
+- `browser.solveHcaptcha`：`am.browser.solveHcaptcha({ node?, request: { pageMode?: 'current_page' | 'navigate_page'; pageUrl?: string; timeoutMs?: number; recognitionTimeoutMs?: number; pollIntervalMs?: number; maxRounds?: number; stopAfterRounds?: number; allowNotPresent?: boolean; refreshUnsupported?: boolean; maxRefreshes?: number; keepWaitingWhenClosed?: boolean } })` -> `{ type: 'hcaptcha', phase: string; rejectReason?: string; token?: string; rounds: number; attempts: number; durationMs: number; message?: string }`
+- `browser.inspectHcaptcha`：`am.browser.inspectHcaptcha({ node?, request?: { pageMode?: 'current_page' | 'navigate_page'; pageUrl?: string; timeoutMs?: number; recognitionTimeoutMs?: number; pollIntervalMs?: number; maxRounds?: number; stopAfterRounds?: number; allowNotPresent?: boolean; refreshUnsupported?: boolean; maxRefreshes?: number; keepWaitingWhenClosed?: boolean } })` -> `{ result: CaptchaChallengeResult; challenge: HcaptchaChallenge }`
+- `browser.frames.inspect`：`am.browser.frames.inspect({ node?, request: { hostname?: string; includeSubdomains?: boolean; selectors?: string[]; maxTextLength?: number } })` -> `{ url, frameCount, frames: Array<{ url, readable, text, matchedSelectors, viewportWidth, viewportHeight, targetFound, targetSelector, targetX, targetY, targetWidth, targetHeight }> }`
+- `browser.frames.click`：`am.browser.frames.click({ node?, request: { hostname?: string; includeSubdomains?: boolean; selectors?: string[]; method?: 'dom' | 'native' | 'human' | 'vnc'; fallbackX?: number; fallbackY?: number; allowFallback?: boolean; fallbackMinWidth?: number; fallbackMaxWidth?: number; fallbackMinHeight?: number; fallbackMaxHeight?: number; screenAnchor?: string; screenOffsetX?: number; screenOffsetY?: number; screenCenterY?: boolean } })` -> `{ url, frameUrl, frameCount, clicked, targetFound, targetSelector, x, y, frameWidth, frameHeight }`
+- `browser.addons.call`：
+  - 列表查询：`am.browser.addons.call({ node?, action: 'list'; types?: string[]; includeBuiltins?: boolean })` -> `BrowserAddonInfo[]`
+  - 启停扩展：`am.browser.addons.call({ node?, action: 'setEnabled'; addonId: string; enabled: boolean })` -> `BrowserAddonInfo`
+
+- **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`INVALID_PROXY_REF`
+
+```ts
+// 示例：定位 iframe 内的按钮并点击
+const tree = am.browser.frames.inspect({
+  node,
+  request: { hostname: 'challenges.cloudflare.com', includeSubdomains: true },
+});
+am.browser.frames.click({
+  node,
+  request: {
+    hostname: 'challenges.cloudflare.com',
+    includeSubdomains: true,
+    selectors: ['input[type="checkbox"]'],
+  },
+});
+```
+
+---
+
+## 5. `controlNodes` 命名空间（12 项）
+
+需声明 `"controlNodes"`。用于浏览器/协议混合节点生命周期托管及 reCAPTCHA 网格图像批量识别。
+
+### 节点与会话生命周期（9 项）
+- `controlNodes.acquire`：`am.controlNodes.acquire({ request: { ownerScope?: string; requireUpstreamProxy?: boolean; allowPrivateUpstreamProxy?: boolean; nodeId?: string; name?: string; scopeId: string; ownerId?: string; workerIndex?: number; runIndex?: number; image?: string; serverUrl?: string; startUrl?: string; runtimeMode?: string; blockResources?: boolean; places?: Record<string, unknown>; proxy?: Record<string, unknown>; session?: Record<string, unknown> } })` -> `ControlNode`
+- `controlNodes.release`：`am.controlNodes.release({ node: ControlNode })` -> `null`
+- `controlNodes.releaseScope`：`am.controlNodes.releaseScope({ scopeId: string })` -> `{ released: number }`
+- `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: SessionContext }`
+- `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: SessionContext; webSessionKey: string; persistenceMode: string; snapshot: Record<string, unknown> }`
+- `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: Record<string, unknown> }`
+- `controlNodes.borrowBrowserForProtocol`：`am.controlNodes.borrowBrowserForProtocol({})` -> `ControlNode`
+- `controlNodes.finalizeProtocol`：`am.controlNodes.finalizeProtocol({})` -> `null`
+- `controlNodes.releaseBrowser`：`am.controlNodes.releaseBrowser({ node?: ControlNode })` -> `{ released: boolean }`
+
+### reCAPTCHA 图像网格识别（3 项）
+- `controlNodes.recaptchaReady`：`am.controlNodes.recaptchaReady({ profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ ready: boolean }`
+- `controlNodes.recognizeRecaptchaGrid`：`am.controlNodes.recognizeRecaptchaGrid({ profile?: { provider?: string; device?: string; nimboTask?: boolean }; request: { type?: string; prompt: string; rows?: number; cols?: number; imageBase64: string; imageSource?: string; imageWidth?: number; imageHeight?: number; candidateCells?: number[]; timeoutSeconds?: number } })` -> `RecaptchaGridResult`（含 `provider?, status?, prompt?, cells?, error?, confidence?, cellConfidences?, detections?, durationMs?, queueWaitMs?, commandRunMs?, device?, gpuProof?, inferenceStats?`）
+- `controlNodes.recognizeRecaptchaGridBatch`：
+  ```ts
+  am.controlNodes.recognizeRecaptchaGridBatch(params: {
+    profile?: { provider?: string; device?: string; nimboTask?: boolean };
+    requests: Array<{
+      type?: string;
+      prompt: string;
+      rows?: number;
+      cols?: number;
+      imageBase64: string;
+      imageSource?: string;
+      imageWidth?: number;
+      imageHeight?: number;
+      candidateCells?: number[];
+      timeoutSeconds?: number;
+    }>;
+  }): {
+    durationMs: number;
+    results: Array<{
+      index: number;
+      result?: Record<string, unknown>;
+      error?: string;
+    }>;
+  }
+  ```
+  - **说明**：`requests` 数量限制为 `1..64` 条，并发调度后按输入索引顺序返回结果数组。
+
+- **常见错误码**：`INVALID_ARGUMENT`、`INVALID_PROXY_REF`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+---
+
+## 6. `webSession` 命名空间（10 项）
+
+需声明 `"webSession"`。按会话键 `key` 管理账号或任务关联的浏览器 Cookie / Storage / Identity 持久快照与排他租约。
+
+- `webSession.acquire`：
+  - 获取租约：`am.webSession.acquire({ key: string })` -> `{ acquired: true; leaseId: string }`
+  - 释放租约：`am.webSession.acquire({ action: 'release'; leaseId: string })` -> `{ released: boolean }`
+- `webSession.tryAcquire`：
+  - 尝试获取：`am.webSession.tryAcquire({ key: string })` -> `{ acquired: boolean; leaseId: string }`
+  - 释放租约：`am.webSession.tryAcquire({ action: 'release'; leaseId: string })` -> `{ released: boolean }`
+- `webSession.prepare`：`am.webSession.prepare({ key: string })` -> `WebSessionSnapshot`
+- `webSession.load`：`am.webSession.load({ key: string })` -> `{ snapshot: WebSessionSnapshot; found: boolean }`
+- `webSession.save`：`am.webSession.save({ key: string; snapshot: WebSessionSnapshot })` -> `null`
+- `webSession.saveWithRemovedSites`：`am.webSession.saveWithRemovedSites({ key: string; snapshot: WebSessionSnapshot; removedSites: string[] })` -> `null`
+- `webSession.create`：`am.webSession.create({ key: string; snapshot: WebSessionSnapshot })` -> `null`
+- `webSession.exists`：`am.webSession.exists({ key: string })` -> `{ exists: boolean }`
+- `webSession.syncIdentity`：`am.webSession.syncIdentity({ key: string; identity: { seed: string; createdAt: number; deviceId: string; generatorVersion: number; hardware: Record<string, unknown> } })` -> `null`
+- `webSession.delete`：`am.webSession.delete({ key: string })` -> `null`
+
+- **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+```ts
+// 示例：获取租约并在保存会话时清除指定站点状态
+const lease = am.webSession.acquire({ key: sessionKey });
+try {
+  const snap = am.browser.exportWebSession({ node }) as Record<string, unknown>;
+  am.webSession.saveWithRemovedSites({
+    key: sessionKey,
+    snapshot: snap,
+    removedSites: ['accounts.youtube.com'],
+  });
+} finally {
+  am.webSession.acquire({ action: 'release', leaseId: lease.leaseId });
+}
+```

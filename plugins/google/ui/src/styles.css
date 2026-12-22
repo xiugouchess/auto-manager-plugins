@@ -1,0 +1,283 @@
+/*
+ * Google Workbench plugin-specific stylesheet.
+ * Generic layout, card, button, badge, table, form, inbox, and modal styles
+ * are inherited cleanly from the AutoManager host stylesheet at runtime.
+ */
+
+.plugin-page {
+  min-width: 0;
+  width: 100%;
+}
+
+.plugin-page.is-standalone {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.plugin-page.is-slotted {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+}
+
+.plugin-page.is-slotted .compact-page-wrap,
+.plugin-page.is-slotted .account-pool-wrap,
+.plugin-page.is-slotted .service-settings-scroll {
+  flex: 0 0 auto;
+  height: auto;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.page-loading {
+  color: var(--muted);
+  padding: 22px;
+}
+
+/* Native select fallback styling matching host .themed-select-trigger */
+select.themed-select {
+  background: #fbfcff;
+  border: 1px solid #dfe7f9;
+  border-radius: 10px;
+  color: #24346b;
+  font: inherit;
+  min-height: 36px;
+  min-width: 120px;
+  padding: 7px 10px;
+}
+
+select.themed-select:hover:not(:disabled) {
+  background: #fff;
+  border-color: #c6d4ff;
+}
+
+select.themed-select:focus-visible {
+  border-color: #b9caff;
+  box-shadow: 0 0 0 3px rgba(67, 24, 255, 0.08);
+  outline: none;
+}
+
+/* Lightweight modal close button & pagination strip used by plugin helpers */
+.modal-title-bar button {
+  background: var(--soft);
+  border: 0;
+  border-radius: 8px;
+  color: #6b7aa1;
+  cursor: pointer;
+  font-size: 18px;
+  height: 30px;
+  line-height: 1;
+  width: 30px;
+}
+
+.list-pagination {
+  align-items: center;
+  color: #6b7aa1;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+.list-pagination button {
+  background: #fff;
+  border: 1px solid #dfe7f9;
+  border-radius: 999px;
+  color: #24346b;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 6px 12px;
+}
+
+.list-pagination button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.list-pagination select {
+  background: #fbfcff;
+  border: 1px solid #dfe7f9;
+  border-radius: 8px;
+  color: #24346b;
+  padding: 4px 8px;
+}
+
+/* Google Family & Teams master-detail workbench layout */
+.google-family-layout {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.google-family-sidebar {
+  box-sizing: border-box;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.google-family-sidebar .search-pill {
+  width: 100%;
+}
+
+.google-family-item-title {
+  color: var(--ink);
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.google-family-list-badges {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inbox-account-item .google-family-list-badges .status-badge,
+.inbox-account-item .google-family-list-badges .plugin-field-badge {
+  font-size: 11px;
+  line-height: 1.2;
+  min-height: 20px;
+  padding: 2px 8px;
+}
+
+.inbox-account-item .google-family-list-badges .status-badge {
+  color: #7a8ab0;
+  font-weight: 700;
+}
+
+.inbox-account-item .google-family-list-badges .plugin-field-badge.tone-purple {
+  color: #6d28d9;
+}
+
+.inbox-account-item .google-family-list-badges .plugin-field-badge.tone-info {
+  color: #2865a7;
+}
+
+.inbox-account-item .google-family-list-badges .plugin-field-badge.tone-success {
+  color: #237449;
+}
+
+.inbox-account-item .google-family-list-badges .plugin-field-badge.tone-warning {
+  color: #8b650f;
+}
+
+.inbox-account-item .google-family-list-badges .plugin-field-badge.tone-danger {
+  color: #a63b4a;
+}
+
+.google-family-detail {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  grid-column: 2;
+  height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.google-family-section {
+  background: #fff;
+  border: 1px solid #e8eefc;
+  border-radius: 14px;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.google-family-detail .task-form-field {
+  width: 100%;
+}
+
+.google-family-detail .task-form-field > span {
+  white-space: normal;
+}
+
+.google-family-detail .pool-table-shell {
+  flex: 0 0 auto;
+  margin-top: 0;
+  overflow-x: auto;
+  overflow-y: visible;
+}
+
+.google-family-detail .pool-table td {
+  overflow: visible;
+}
+
+.google-family-detail .pool-table tr {
+  cursor: default;
+}
+
+.google-family-banner {
+  align-items: center;
+  border-radius: 12px;
+  display: flex;
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  gap: 12px;
+  justify-content: space-between;
+  line-height: 1.5;
+  padding: 10px 14px;
+}
+
+.google-family-banner.tone-warn,
+.google-family-banner.tone-warning {
+  background: #fff8eb;
+  border: 1px solid #f5ddb2;
+  color: #9a5b13;
+}
+
+.google-family-banner.tone-error {
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #b42334;
+}
+
+.google-family-auth-inline {
+  align-items: center;
+  background: #fff8eb;
+  border: 1px solid #f5ddb2;
+  border-radius: 10px;
+  color: #9a5b13;
+  display: inline-flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 8px;
+  padding: 4px 10px 4px 12px;
+}
+
+.google-family-layout > .google-family-detail {
+  grid-column: 2;
+}
+
+@media (max-width: 860px) {
+  .google-family-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(220px, 0.38fr) minmax(0, 0.62fr);
+  }
+
+  .google-family-layout > .google-family-detail {
+    grid-column: auto;
+  }
+}

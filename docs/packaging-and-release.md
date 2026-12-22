@@ -1,0 +1,143 @@
+# 构建、打包与发布规范
+
+本文档说明如何从 TypeScript 插件源码与工作台 React/Vite 前端构建标准 `.amplugin` 压缩包，并部署到宿主机。
+
+## 1. 一键构建与脚本入口
+
+仓库根目录提供跨平台 Node 打包脚本与 Shell 包装入口：
+
+```bash
+# 安装工作区依赖（包含 esbuild、typescript、tsx）
+npm ci
+
+# 类型检查与单元测试
+npm run typecheck
+npm test
+
+# 构建并打包全部 14 个官方插件到 dist/<pluginId>.amplugin
+bash ./build-plugins.sh
+```
+
+### 高级过滤与选项参数
+
+当仅调试或发布指定插件时，直接调用 `scripts/build-plugins.mjs`（按位置参数传入插件目录名或 `pluginId`）：
+
+```bash
+# 仅构建单个插件（位置参数，可传目录名或 pluginId，如 node_fetch / nodefetch）
+node scripts/build-plugins.mjs google
+
+# 构建多个指定插件（空格分隔多个位置参数）
+node scripts/build-plugins.mjs openai microsoft
+
+# 强制重新编译所有带 ui/ 目录的插件前端（默认已存在 ui/dist/index.html 时复用缓存）
+node scripts/build-plugins.mjs --rebuild-ui
+
+# 组合使用：重新编译 google 工作台前端并打包 google.amplugin
+node scripts/build-plugins.mjs google --rebuild-ui
+```
+
+---
+
+## 2. TypeScript 编译配置（`esbuild`）
+
+`scripts/build-plugins.mjs` 使用以下严格编译器选项将每个插件的 `src/index.ts` 编译为单文件产物 `plugin.js`：
+
+| 参数 | 值 | 原因与作用 |
+|------|-----|------------|
+| `bundle` | `true` | 将插件源码与 `@am/sdk`、`@am/compat` 依赖内联为单文件 |
+| `format` | `'iife'` | 包装为立即执行函数，自动向 `globalThis.plugin` 挂载出口对象 |
+| `target` | `'es2020'` | 匹配平台 ES2020 JavaScript 运行时特性集 |
+| `platform` | `'neutral'` | 不注入 Node.js 或浏览器环境假定（`Buffer`/`process`/`window` 不默认假存在） |
+| `mainFields` | `['module', 'main']` | 优先解析 ESM 模块树以提升 Tree-shaking 效果 |
+| `minifySyntax` | `true` | 压缩冗余语法并减小最终包体积，同时保留可读函数名便于栈追踪 |
+| `sourcemap` | `false` | 产物体积最简 |
+
+---
+
+## 3. 工作台 UI 单文件构建（`ui/`）
+
+拥有 `manifest.workbench` 且包含前端源码目录 `plugins/<dir>/ui/` 的插件，使用 Vite + `vite-plugin-singlefile` 将全部 JS/CSS 依赖内联打包成单一独立文件 `plugins/<dir>/ui/dist/index.html`：
+
+```bash
+# 手动在插件 ui 目录测试/构建前端
+cd plugins/google/ui
+npm ci
+npm run build
+```
+
+打包器在装配 `.amplugin` 时，会自动读取 `plugins/<dir>/ui/dist/` 下的构建产物写入 ZIP 包的 `ui/` 目录，并校验 `manifest.workbench.pages[].entry`（如 `ui/index.html` 或带 `#hash` 的 `ui/index.html#workbench`）对应的文件真实存在。
+
+---
+
+## 4. `.amplugin` 包结构与硬性校验规则
+
+每个 `.amplugin` 文件是一个确定性标准的 ZIP 压缩包：
+
+```text
+<pluginId>.amplugin
+├── manifest.json         # 插件清单（必须位于根目录）
+├── plugin.js             # 编译后的 ES2020 IIFE 入口（与 manifest.entry 匹配）
+├── assets/               # 可选：所有在 manifest.assets 声明的只读资源文件
+│   ├── billing.js
+│   └── module.apk
+└── ui/                   # 可选：所有在 manifest.workbench.pages 声明的 HTML 文件
+    └── index.html
+```
+
+### 打包与加载校验约束
+
+1. **包体与文件数量上限**：单个 `.amplugin` 未解压体积与压缩包大小上限为 **`64 MiB`**，文件总数不超过 **`2048` 个**。
+2. **路径规范与确定性排序**：
+   - ZIP 内所有文件路径统一使用正斜杠 **`/`**，禁止前导 `/` 或 `..` 路径穿越片段。
+   - **禁止包含符号链接（Symlink）**，打包时发现软链接立即报错终止。
+   - 文件条目按字典序排序且固定统一时间戳，确保相同源码产出字节级可复现包。
+3. **`manifest.assets` 声明与只读约束**：
+   - 声明的每个资源必须真实存在于包内；未在 `manifest.assets` 声明的资源文件不能通过 `runtime.readAsset` 读取。
+   - 不允许将 `manifest.json`、入口 `plugin.js` 或 `ui/*` 路径放入 `manifest.assets`。
+   - 随包资产按需通过 `runtime.readAsset` 以只读字节流或 Blob 方式读取，加载时会校验包内资产完整性。
+
+---
+
+## 5. 上传部署与原地更新流程
+
+### 方式 A：本地 `.amplugin` 上传安装 / 覆盖
+
+通过管理界面上传，或直接请求宿主机 HTTP API：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/plugins/upload \
+  -H "Authorization: Bearer <TOKEN>" \
+  -F "file=@dist/google.amplugin" \
+  -F "expectedPluginId=google" \
+  -F "force=false"
+```
+
+- 传 `expectedPluginId` 可防止误把 A 插件包覆盖到 B 插件位置。
+- 若存在运行中任务会返回 `409 PLUGIN_TASKS_RUNNING`；先等待任务停止或按需指定 `force=true`。
+
+### 方式 B：从远程制品 URL 原地升级
+
+适合 CI/CD 自动构建发布后在宿主机一键拉取升级：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/plugins/install-url \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://releases.example.com/plugins/google.amplugin",
+    "expectedPluginId": "google",
+    "force": false
+  }'
+```
+
+### 方式 C：手动重新加载插件
+
+如需触发重新加载已安装插件：
+
+```bash
+# 重新挂载插件实例
+curl -X POST http://127.0.0.1:8080/api/plugins/reload \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"pluginId":"google"}'
+```

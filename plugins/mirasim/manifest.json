@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "mirasim",
+  "name": "Mirasim",
+  "version": "1.0.0",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "description": "Mirasim 账号注册、邮箱验证与平台授权",
+  "capabilities": [
+    "accountPool",
+    "mail",
+    "browser",
+    "controlNodes",
+    "protocol",
+    "proxy",
+    "webSession",
+    "platformApi",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "umgc",
+  "name": "UMGC",
+  "version": "1.0.0",
+  "description": "UMGC 校园账号申请、开户状态同步、选课与邮箱转发自动化工作流。",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "capabilities": [
+    "http",
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "proxy",
+    "webSession",
+    "mail",
+    "totp",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

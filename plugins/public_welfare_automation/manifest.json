@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "public_welfare_automation",
+  "name": "Public Welfare Automation",
+  "version": "1.0.0",
+  "description": "公益站点自动签到、接口保活、Keyruo 账号注册与无聊云节点检测任务。",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "capabilities": [
+    "http",
+    "protocol",
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "proxy",
+    "webSession",
+    "platformApi",
+    "persistentData",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}
