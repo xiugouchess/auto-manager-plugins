@@ -16,10 +16,19 @@ import {
   MODULE_SETTING_RESIN_IPINFO_API_KEY,
   MODULE_SETTING_RESIN_IPINFO_BASE_URL,
   MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT,
+  MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
+  MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
+  MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
+  MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
+  MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
   RECAPTCHA_QUEUE_COMMAND_COUNT,
   RESIN_IPINFO_RANGE_ALL,
   WORKFLOW_CAPTCHA_DIAGNOSTIC,
   WORKFLOW_RESIN_IPINFO_COLLECTION,
+  WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
+  normalizeRequesterExamples,
+  normalizeHcaptchaPrompt,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
   normalizeResinIPInfoSources,
@@ -57,15 +66,15 @@ describe('general_automation manifest, describe & config', () => {
     assert.ok(manifest.capabilities.includes('protocol'));
   });
 
-  it('describes 2 modules, 11 workflows, and 16 nodes', () => {
+  it('describes 2 modules, 12 workflows, and 19 nodes', () => {
     const desc = generalAutomationPlugin.describe();
     assert.equal(desc.modules?.length, 2);
     assert.deepEqual(
       desc.modules?.map((m) => m.id),
       [MODULE_GENERAL_AUTOMATION, MODULE_BROWSER_PROBE],
     );
-    assert.equal(desc.workflows?.length, 11);
-    assert.equal(desc.nodes?.length, 16);
+    assert.equal(desc.workflows?.length, 12);
+    assert.equal(desc.nodes?.length, 19);
 
     const resinWf = desc.modules?.[0].workflows?.[0] as {
       id?: string;
@@ -73,6 +82,34 @@ describe('general_automation manifest, describe & config', () => {
     };
     assert.equal(resinWf?.id, WORKFLOW_RESIN_IPINFO_COLLECTION);
     assert.equal(resinWf?.executionRanges?.[1]?.id, RESIN_IPINFO_RANGE_ALL);
+  });
+
+  it('normalizes hCaptcha dataset workflow settings and preserves example semantics', () => {
+    const normalized = generalAutomationPlugin.normalizeConfig!({
+      moduleId: MODULE_GENERAL_AUTOMATION,
+      config: {
+        runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION, executionRange: 'full' },
+        module: {
+          [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: ' https://example.test/page ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: ' key ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: ' C:/dataset ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: '3',
+          [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: '90',
+          [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: ['image_label_binary', ' image_drag_drop '],
+        },
+      },
+    }) as { config: TaskConfig };
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL], 'https://example.test/page');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY], 'key');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR], 'C:/dataset');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 3);
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 90);
+    assert.deepEqual(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES], ['image_drag_drop', 'image_label_binary']);
+    assert.deepEqual(generalAutomationPlugin.runtimeRequirements!({ moduleId: MODULE_GENERAL_AUTOMATION, config: normalized.config }), { requirements: { browser: true, proxy: true }, handled: true });
+    assert.deepEqual(normalizeRequesterExamples(null), []);
+    assert.deepEqual(normalizeRequesterExamples('https://imgs.test/example.png'), ['https://imgs.test/example.png']);
+    assert.deepEqual(normalizeRequesterExamples(['a', 'b']), ['a', 'b']);
+    assert.equal(normalizeHcaptchaPrompt({ requester_question: { en: ' Choose all ' } }), 'Choose all');
   });
 
   it('normalizes resin & browser_probe configs and computes dynamic captcha requirements', () => {
@@ -177,7 +214,6 @@ describe('general_automation manifest, describe & config', () => {
     });
   });
 });
-
 describe('resin ipinfo parsers', () => {
   it('parses IPPure and ping0 samples accurately and rejects empty/anycast/challenge pages', () => {
     const ipPureText = [
@@ -236,7 +272,6 @@ describe('resin ipinfo parsers', () => {
     assert.ok(!cleanedHtml.includes('style'));
   });
 });
-
 describe('recaptcha_queue via controlNodes.recognizeRecaptchaGridBatch & diagnostics', () => {
   it('summarizes batch results across mixed workers and rejects invalid/zero-queue metadata', () => {
     const validItems = Array.from({ length: 6 }, (_, i) => ({

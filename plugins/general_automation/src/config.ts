@@ -31,6 +31,14 @@ import {
   MODULE_SETTING_RESIN_IPINFO_API_KEY,
   MODULE_SETTING_RESIN_IPINFO_BASE_URL,
   MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT,
+  MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
+  MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
+  MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
+  MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
+  MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
+  HCAPTCHA_DATASET_DEFAULT_LOOPS,
+  HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
   MODULE_SETTING_TURNSTILE_CLICK_METHOD,
   MODULE_SETTING_TURNSTILE_TIMEOUT_SECONDS,
   RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS,
@@ -52,12 +60,15 @@ import {
   WORKFLOW_RECAPTCHA_QUEUE,
   WORKFLOW_RECAPTCHA_SOLVE,
   WORKFLOW_RESIN_IPINFO_COLLECTION,
+  WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   WORKFLOW_TURNSTILE_DIAGNOSTIC,
 } from './contract.ts';
 import {
   browserProbeWorkflowRegistrations,
   generalAutomationWorkflowRegistrations,
 } from './workflows.ts';
+
+const HCAPTCHA_DATASET_TYPES = ['image_drag_drop', 'image_label_area_select', 'image_label_binary'] as const;
 
 export function diagnosticProxySettingsSchema(): TaskSettingSection[] {
   return [
@@ -104,6 +115,29 @@ export function resinIPInfoCollectionSettingsSchema(): TaskSettingSection[] {
           width: 'small',
           validation: { min: 1, max: 100 },
         }),
+      ],
+    }),
+  ];
+}
+
+export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] {
+  return [
+    ...diagnosticProxySettingsSchema(),
+    settingsSection({
+      id: 'hcaptcha_dataset_collection',
+      label: 'hCaptcha 数据集采集',
+      layout: 'inline',
+      items: [
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL}`, label: '目标页面 URL', flowLabel: '目标页面 URL', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'https://example.com/page', validation: { required: true } }),
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY}`, label: 'hCaptcha sitekey', flowLabel: 'hCaptcha sitekey', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'sitekey', validation: { required: true } }),
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR}`, label: '数据集保存目录', flowLabel: 'backend 主机保存目录', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: '宿主机保存适配器使用的绝对路径', validation: { required: true } }),
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_LOOPS}`, label: '成功样本数上限', flowLabel: '成功样本数上限', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS}`, label: '运行时间上限（秒）', flowLabel: '运行时间上限（秒）', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
+        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES}`, label: '题目类型', flowLabel: '空表示全部类型', controlType: SETTING_CONTROL.MULTI_SELECT, layout: 'wide', width: 'wide', options: [
+          { value: 'image_drag_drop', label: 'image_drag_drop' },
+          { value: 'image_label_area_select', label: 'image_label_area_select' },
+          { value: 'image_label_binary', label: 'image_label_binary' },
+        ] }),
       ],
     }),
   ];
@@ -299,7 +333,7 @@ export function generalAutomationTaskTypeDefinition(): TaskTypeDefinition {
     observations: [
       observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding', 'resin_ipinfo_collection']),
       observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node']),
-      observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime']),
+      observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['hcaptcha_dataset_collection', 'finalize_runtime']),
     ],
   };
 }
@@ -364,6 +398,12 @@ export function generalAutomationDefaultConfig(moduleId: string): TaskConfig {
           [MODULE_SETTING_RESIN_IPINFO_BASE_URL]: '',
           [MODULE_SETTING_RESIN_IPINFO_API_KEY]: '',
           [MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT]: RESIN_IPINFO_DEFAULT_LEASE_LIMIT,
+          [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: '',
+          [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: '',
+          [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '',
+          [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: HCAPTCHA_DATASET_DEFAULT_LOOPS,
+          [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
+          [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: [],
         };
   return {
     runtime: {
@@ -387,6 +427,13 @@ function normalizeTextList(input: unknown): string[] {
     values = input.split('\n');
   }
   return values.map((v) => v.trim()).filter(Boolean);
+}
+
+function normalizeHcaptchaRequestTypes(input: unknown): string[] {
+  const values = normalizeTextList(input);
+  const known = ['image_drag_drop', 'image_label_area_select', 'image_label_binary'];
+  const selected = new Set(values);
+  return known.filter((value) => selected.has(value)).concat(values.filter((value) => !known.includes(value)).sort());
 }
 
 function normalizeRawText(input: unknown): string {
@@ -518,6 +565,20 @@ export function generalAutomationNormalizeConfig(
     }
   }
 
+  if (base.runtime.workflow === WORKFLOW_HCAPTCHA_DATASET_COLLECTION) {
+    return {
+      ...base,
+      module: {
+        [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL] ?? '').trim(),
+        [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY] ?? '').trim(),
+        [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR] ?? '').trim(),
+        [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_LOOPS),
+        [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS),
+        [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: normalizeHcaptchaRequestTypes(mod[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]),
+      },
+    };
+  }
+
   return {
     ...base,
     module: {
@@ -564,6 +625,9 @@ export function generalAutomationRuntimeRequirements(
   moduleId: string,
   config: TaskConfig,
 ): { requirements: RuntimeRequirements; handled: boolean } {
+  if (moduleId.trim() === MODULE_GENERAL_AUTOMATION && config.runtime?.workflow === WORKFLOW_HCAPTCHA_DATASET_COLLECTION) {
+    return { requirements: { browser: true, proxy: true }, handled: true };
+  }
   if (
     moduleId.trim() !== MODULE_BROWSER_PROBE ||
     config.runtime?.workflow !== WORKFLOW_CAPTCHA_DIAGNOSTIC
@@ -611,6 +675,23 @@ export function generalAutomationRuntimeRequirements(
   };
 }
 
+export function validateConfig(rawConfig: unknown): void {
+  const request = (rawConfig ?? {}) as { module?: string; moduleId?: string; config?: TaskConfig };
+  const moduleId = String(request.module ?? request.moduleId ?? '').trim();
+  const config = request.config ?? (rawConfig as TaskConfig);
+  if ((moduleId && moduleId !== MODULE_GENERAL_AUTOMATION) || config?.runtime?.workflow !== WORKFLOW_HCAPTCHA_DATASET_COLLECTION) return;
+  const module = config.module ?? {};
+  const pageUrl = String(module[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL] ?? '').trim();
+  const sitekey = String(module[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY] ?? '').trim();
+  const saveDir = String(module[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR] ?? '').trim();
+  let parsed: URL;
+  try { parsed = new URL(pageUrl); } catch { throw new Error('hCaptcha page URL must be an HTTP(S) URL with hostname'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || !sitekey) throw new Error('hCaptcha page URL/sitekey is invalid');
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(saveDir)) throw new Error('hCaptcha save directory must be absolute');
+  if (Number(module[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]) < 1 || Number(module[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]) < 1) throw new Error('hCaptcha loops/running time must be positive integers');
+  const requestTypes = Array.isArray(module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]) ? module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES].map(String) : [];
+  if (requestTypes.some((value) => !(HCAPTCHA_DATASET_TYPES as readonly string[]).includes(value))) throw new Error('unknown hCaptcha request type');
+}
 export const ALL_GENERAL_AUTOMATION_WORKFLOWS = [
   WORKFLOW_RESIN_IPINFO_COLLECTION,
   WORKFLOW_BROWSER_PROBE,

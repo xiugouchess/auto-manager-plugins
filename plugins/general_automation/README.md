@@ -8,6 +8,7 @@
   - 插件 ID：`general_automation`
   - 模块 1：`general_automation`（任务类型 `general_automation`，默认工作流 `resin_ipinfo_collection`，支持并发）
     - 工作流 `resin_ipinfo_collection`（IP信息采集）：`resin_ipinfo-collection-initialize` → `resin_ipinfo-collection-run` → `resin_ipinfo-collection-complete`；支持 `full`（补缺模式）与 `all`（全量重采）两种执行范围。
+    - 工作流 `hcaptcha_dataset_collection`（hCaptcha 数据集采集）：`hcaptcha-dataset-collection-initialize` → `hcaptcha-dataset-collection-run` → `hcaptcha-dataset-collection-complete`；通过 `browser.executeAction` 使用 capture/32 KiB chunk/release 原语，按 schema v2 发布 payload、原始媒体、题图、capture metadata 和 `examples[]`。插件沙箱通过 `runtime.saveDebugArtifact` 发布带有 saveDir 前缀的产物名，不直接访问宿主机文件系统。
   - 模块 2：`browser_probe`（任务类型 `browser_probe`，默认工作流 `browser_probe`，支持并发）
     1. `browser_probe`（打开网址测试）：`browser-probe-initialize` → `browser-probe-open-url` → `browser-probe-complete`
     2. `control_node_probe`（仅控制节点）：`browser-probe-initialize` → `resource-probe` → `browser-probe-complete`
@@ -29,6 +30,7 @@
   - `recaptcha_solve`：`module.recaptchaSolveCompletionMode`（`fixed_rounds` / `token`）、`module.recaptchaSolveRoundLimit`（`1..15`，默认 `3`）。
   - `turnstile_diagnostic`：`module.turnstileClickMethod`（`dom`/`native`/`human`/`vnc`）、`module.turnstileTimeoutSeconds`（`20..300`，默认 `60`）。
   - `captcha_diagnostic`：`module.captchaPageUrl`、`module.captchaType`（`hcaptcha`/`recaptcha_v2`）、`module.captchaMode`（`inspect`/`solve`）、`module.captchaSamples`（`1..100`）、`module.captchaSiteKey`。当 `captchaMode == "solve"` 时动态要求对应求解器能力（`hcaptchaSolver` 或 `recaptchaSolver`）。
+  - `hcaptcha_dataset_collection`：`module.hcaptchaDatasetPageUrl`、`module.hcaptchaDatasetSiteKey`、`module.hcaptchaDatasetSaveDir`、`module.hcaptchaDatasetLoops`、`module.hcaptchaDatasetRunningTimeSeconds`、`module.hcaptchaDatasetRequestTypes`；空题型列表表示采集三种登记题型。
 - **GPU 队列并发诊断（`recaptcha-queue`）**：通过单次宿主调用 `am.controlNodes.recognizeRecaptchaGridBatch` 并发投递 6 条网格识别命令，汇总 `workerCount`、`pendingAtSubmit`/`Start`、`runningAtSubmit`/`Start` 与 `queueWaitMs` 并校验重叠队列证据。
 
 ## 3. 节点与对外调用契约

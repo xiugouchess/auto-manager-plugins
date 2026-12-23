@@ -14,6 +14,9 @@ import {
   HANDLER_RESIN_IPINFO_COMPLETE,
   HANDLER_RESIN_IPINFO_INIT,
   HANDLER_RESIN_IPINFO_RUN,
+  HANDLER_HCAPTCHA_DATASET_INIT,
+  HANDLER_HCAPTCHA_DATASET_RUN,
+  HANDLER_HCAPTCHA_DATASET_COMPLETE,
   HANDLER_RESOURCE_PROBE,
   HANDLER_TURNSTILE_OPEN,
   HANDLER_TURNSTILE_RUN,
@@ -26,11 +29,13 @@ import {
   generalAutomationSettingConfigValues,
   generalAutomationTaskTypeDefinition,
   browserProbeTaskTypeDefinition,
+  validateConfig,
 } from './config.ts';
 import { generalAutomationNodeDefinitions } from './nodes_def.ts';
 import { allWorkflowRegistrations } from './workflows.ts';
 import { executeCompleteNode, initializeBrowserRuntime } from './runtime.ts';
 import { executeResinIPInfoCollection, executeResinIPInfoInitialize } from './resin_ipinfo.ts';
+import { executeHcaptchaDatasetCollection, executeHcaptchaDatasetInitialize } from './hcaptcha_dataset.ts';
 import { executeBrowserProbeOpen, executeResourceProbe } from './browser_probe.ts';
 import {
   executeRecaptchaInspect,
@@ -55,6 +60,9 @@ const HANDLERS: Record<string, NodeHandler> = {
   [HANDLER_RESIN_IPINFO_INIT]: executeResinIPInfoInitialize,
   [HANDLER_RESIN_IPINFO_RUN]: executeResinIPInfoCollection,
   [HANDLER_RESIN_IPINFO_COMPLETE]: executeCompleteNode,
+  [HANDLER_HCAPTCHA_DATASET_INIT]: executeHcaptchaDatasetInitialize,
+  [HANDLER_HCAPTCHA_DATASET_RUN]: executeHcaptchaDatasetCollection,
+  [HANDLER_HCAPTCHA_DATASET_COMPLETE]: executeCompleteNode,
   [HANDLER_BROWSER_PROBE_INIT]: (req) => initializeBrowserRuntime(req, false),
   [HANDLER_BROWSER_PROBE_OPEN]: executeBrowserProbeOpen,
   [HANDLER_RESOURCE_PROBE]: executeResourceProbe,
@@ -94,6 +102,10 @@ export const generalAutomationPlugin: PluginDefinition = {
     };
   },
 
+  validateConfig(req) {
+    validateConfig(req);
+  },
+
   settingConfigValues(req) {
     const r = (req ?? {}) as { config?: unknown; key?: string };
     return generalAutomationSettingConfigValues(
@@ -131,6 +143,7 @@ export * from './contract.ts';
 export * from './config.ts';
 export * from './runtime.ts';
 export * from './resin_ipinfo.ts';
+export * from './hcaptcha_dataset.ts';
 export * from './browser_probe.ts';
 export * from './recaptcha.ts';
 export * from './turnstile.ts';
