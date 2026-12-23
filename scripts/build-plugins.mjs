@@ -321,6 +321,7 @@ export async function bundlePlugin(spec, options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const distDir = options.distDir ?? path.join(repoRoot, 'dist');
   const rebuildUi = Boolean(options.rebuildUi);
+  const channel = normalizeChannel(options.channel);
 
   const pluginDir = path.join(repoRoot, 'plugins', spec.dir);
   const manifestPath = path.join(pluginDir, 'manifest.json');
@@ -333,10 +334,14 @@ export async function bundlePlugin(spec, options = {}) {
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   validateManifest(manifest, spec.id);
 
+  const packagedManifestBytes = channel
+    ? Buffer.from(JSON.stringify({ ...manifest, channel }, null, 2) + '\n', 'utf8')
+    : manifestBytes;
+
   const pluginJs = await compilePluginEntry(entryPath, repoRoot);
 
   const entries = [
-    { name: 'manifest.json', data: manifestBytes },
+    { name: 'manifest.json', data: packagedManifestBytes },
     { name: 'plugin.js', data: pluginJs },
   ];
 
@@ -396,19 +401,34 @@ export async function bundlePlugin(spec, options = {}) {
   };
 }
 
+function normalizeChannel(raw) {
+  if (raw === undefined || raw === null || raw === '') return '';
+  const value = String(raw).trim().toLowerCase();
+  if (value !== 'latest' && value !== 'beta') {
+    throw new Error(`Invalid channel ${JSON.stringify(raw)} (expected "latest" or "beta")`);
+  }
+  return value;
+}
+
 function parseCliArgs(argv) {
   let rebuildUi = false;
+  let channel = '';
   const filters = [];
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     if (arg === '--rebuild-ui') {
       rebuildUi = true;
+    } else if (arg.startsWith('--channel=')) {
+      channel = normalizeChannel(arg.slice('--channel='.length));
+    } else if (arg === '--channel') {
+      channel = normalizeChannel(argv[++i]);
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}`);
     } else {
       filters.push(arg);
     }
   }
-  return { rebuildUi, filters };
+  return { rebuildUi, channel, filters };
 }
 
 function selectPlugins(filters) {
@@ -432,11 +452,12 @@ function selectPlugins(filters) {
 }
 
 async function main() {
-  const { rebuildUi, filters } = parseCliArgs(process.argv.slice(2));
+  const { rebuildUi, channel, filters } = parseCliArgs(process.argv.slice(2));
   const targets = selectPlugins(filters);
-  console.log(`[build] Building and packing ${targets.length} plugin(s)...`);
+  const channelLabel = channel ? ` [channel=${channel}]` : '';
+  console.log(`[build] Building and packing ${targets.length} plugin(s)${channelLabel}...`);
   for (const spec of targets) {
-    const res = await bundlePlugin(spec, { rebuildUi });
+    const res = await bundlePlugin(spec, { rebuildUi, channel });
     console.log(`  -> ${res.dir} (${res.id}): dist/${res.id}.amplugin (${res.sizeBytes} bytes, ${res.entryCount} entries)`);
   }
   console.log(`[done] Built ${targets.length} plugin(s) successfully.`);

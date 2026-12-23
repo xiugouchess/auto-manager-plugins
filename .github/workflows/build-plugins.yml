@@ -1,0 +1,262 @@
+name: Build and Release Plugins
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to publish (latest = stable, beta = pre-release)'
+        required: true
+        default: 'latest'
+        type: choice
+        options:
+          - latest
+          - beta
+      skip_tests:
+        description: 'Skip unit tests before building'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.event_name == 'workflow_dispatch' && inputs.channel || (github.ref_type == 'tag' && 'latest' || 'beta') }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: '**/package-lock.json'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        if: ${{ inputs.skip_tests != true }}
+        run: npm test
+
+      - name: Resolve release channel
+        id: channel
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+
+          const eventName = process.env.EVENT_NAME;
+          const refType = process.env.REF_TYPE;
+          const inputChannel = (process.env.INPUT_CHANNEL || '').trim().toLowerCase();
+
+          let channel = 'beta';
+          if (eventName === 'workflow_dispatch') {
+            channel = inputChannel === 'beta' ? 'beta' : 'latest';
+          } else if (eventName === 'push' && refType === 'tag') {
+            channel = 'latest';
+          } else {
+            channel = 'beta';
+          }
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `channel=${channel}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${channel}\n`);
+          EOF
+
+      - name: Build all plugins (including workbench UI)
+        run: node ./scripts/build-plugins.mjs --rebuild-ui --channel=${{ steps.channel.outputs.channel }}
+
+      - name: Generate plugin index, checksums, and release notes
+        id: meta
+        env:
+          REPO: ${{ github.repository }}
+          CHANNEL: ${{ steps.channel.outputs.channel }}
+          RELEASE_TAG: ${{ steps.channel.outputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'EOF'
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const repo = process.env.REPO;
+          const channel = process.env.CHANNEL;
+          const tag = process.env.RELEASE_TAG;
+          const refType = process.env.REF_TYPE;
+          const refName = process.env.REF_NAME;
+          const commitSha = process.env.COMMIT_SHA;
+          const shortSha = commitSha.slice(0, 7);
+
+          const manifestsById = new Map();
+          const pluginsRoot = path.resolve('plugins');
+          for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue;
+            const manifestPath = path.join(pluginsRoot, entry.name, 'manifest.json');
+            if (!fs.existsSync(manifestPath)) continue;
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            if (manifest && typeof manifest.id === 'string') {
+              manifestsById.set(manifest.id, { dir: entry.name, ...manifest });
+            }
+          }
+
+          const distDir = path.resolve('dist');
+          const files = fs
+            .readdirSync(distDir)
+            .filter((name) => name.endsWith('.amplugin'))
+            .sort();
+
+          if (files.length === 0) {
+            throw new Error('No .amplugin files found in dist/');
+          }
+
+          const maxBytes = 64 * 1024 * 1024;
+          const records = [];
+          const checksumLines = [];
+
+          for (const file of files) {
+            const fullPath = path.join(distDir, file);
+            const buf = fs.readFileSync(fullPath);
+            if (buf.length === 0 || buf.length > maxBytes) {
+              throw new Error(`Invalid bundle size for ${file}: ${buf.length} bytes`);
+            }
+            const id = file.slice(0, -'.amplugin'.length);
+            const meta = manifestsById.get(id) || {};
+            const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+            const downloadUrl = `https://github.com/${repo}/releases/download/${tag}/${file}`;
+            checksumLines.push(`${sha256}  ${file}`);
+            records.push({
+              id,
+              name: meta.name || id,
+              version: meta.version || '1.0.0',
+              channel,
+              description: meta.description || '',
+              file,
+              sizeBytes: buf.length,
+              sha256,
+              downloadUrl,
+            });
+          }
+
+          fs.writeFileSync(path.join(distDir, 'SHA256SUMS.txt'), checksumLines.join('\n') + '\n', 'utf8');
+          fs.writeFileSync(
+            path.join(distDir, 'plugins.json'),
+            JSON.stringify(
+              {
+                repository: repo,
+                channel,
+                tag,
+                commit: commitSha,
+                shortCommit: shortSha,
+                builtAt: new Date().toISOString(),
+                count: records.length,
+                plugins: records,
+              },
+              null,
+              2,
+            ) + '\n',
+            'utf8',
+          );
+
+          const formatSize = (bytes) =>
+            bytes >= 1024 * 1024
+              ? `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+              : `${(bytes / 1024).toFixed(1)} KiB`;
+
+          const channelTitle = channel === 'beta' ? 'Beta（测试版）' : 'Latest（正式版）';
+          const sourceRefNote = refType === 'tag' && refName ? `，来源标签 \`${refName}\`` : '';
+          const lines = [
+            `AutoManager 插件自动构建产物 — **${channelTitle}**（commit \`${shortSha}\`${sourceRefNote}，共 ${records.length} 个插件）。`,
+            '',
+            '| 插件 ID | 名称 | 版本 | SHA-256 (前8位) | 大小 | 下载链接 |',
+            '| --- | --- | --- | --- | --- | --- |',
+            ...records.map(
+              (r) =>
+                `| \`${r.id}\` | ${r.name} | \`${r.version}\` | \`${r.sha256.slice(0, 8)}\` | ${formatSize(r.sizeBytes)} | ${r.downloadUrl} |`,
+            ),
+            '',
+            '### 校验与索引文件',
+            `- Manifest Index: https://github.com/${repo}/releases/download/${tag}/plugins.json`,
+            `- SHA256SUMS: https://github.com/${repo}/releases/download/${tag}/SHA256SUMS.txt`,
+          ];
+
+          fs.writeFileSync(path.join(distDir, 'RELEASE_NOTES.md'), lines.join('\n') + '\n', 'utf8');
+
+          const title =
+            channel === 'beta'
+              ? `AutoManager Plugins (beta · ${shortSha})`
+              : `AutoManager Plugins (latest · ${shortSha})`;
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `title=${title}\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `count=${records.length}\n`);
+          EOF
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-manager-plugins-${{ steps.channel.outputs.channel }}
+          path: |
+            dist/*.amplugin
+            dist/SHA256SUMS.txt
+            dist/plugins.json
+          retention-days: 30
+
+      - name: Publish rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ steps.channel.outputs.channel }}
+          RELEASE_TAG: ${{ steps.channel.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.title }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          git tag -f "$RELEASE_TAG" "$COMMIT_SHA"
+          git push -f origin "refs/tags/$RELEASE_TAG"
+
+          if [ "$CHANNEL" = "beta" ]; then
+            RELEASE_FLAGS=(--prerelease --latest=false)
+          else
+            RELEASE_FLAGS=(--prerelease=false --latest)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            existing_assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            for asset in $existing_assets; do
+              if [[ "$asset" == *.amplugin && ! -f "dist/$asset" ]]; then
+                gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+              fi
+            done
+            gh release upload "$RELEASE_TAG" dist/*.amplugin dist/SHA256SUMS.txt dist/plugins.json --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              "${RELEASE_FLAGS[@]}"
+          else
+            gh release create "$RELEASE_TAG" dist/*.amplugin dist/SHA256SUMS.txt dist/plugins.json \
+              --target "$COMMIT_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              "${RELEASE_FLAGS[@]}"
+          fi
