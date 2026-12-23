@@ -30,10 +30,10 @@ import {
   getHcaptchaTokenState,
   pageHost,
   runBrowserTransition,
+  solveFullPageTurnstileChallenge,
   solveHcaptchaChallenge,
-  solveTurnstileChallenge,
   stateOnPage,
-  turnstileResultOutcome,
+  turnstilePhaseMessage,
   waitManualLoginOrFailForNode,
 } from './browser_helpers.ts';
 
@@ -122,8 +122,13 @@ function isLinuxDoCaptchaText(value: string): boolean {
   );
 }
 
-function isLinuxDoCloudflarePage(node: ControlNodeRef, state: BrowserState): boolean {
-  if (state.title.toLowerCase().includes('just a moment')) {
+function isLinuxDoCloudflareTitle(title: string): boolean {
+  const lower = title.toLowerCase();
+  return lower.includes('just a moment') || lower.includes('请稍候');
+}
+
+export function isLinuxDoCloudflarePage(node: ControlNodeRef, state: BrowserState): boolean {
+  if (isLinuxDoCloudflareTitle(state.title)) {
     return true;
   }
   const snap = browserNodeQueryElements(node, {
@@ -218,7 +223,7 @@ function hasLinuxDoAuthorizationButton(node: ControlNodeRef): boolean {
   return snap.elements.length > 0;
 }
 
-function classifyLinuxDoOAuth(
+export function classifyLinuxDoOAuth(
   node: ControlNodeRef,
   flow: LinuxDoOAuthFlow,
   startedAtMs: number,
@@ -240,7 +245,7 @@ function classifyLinuxDoOAuth(
     return current;
   }
   checkLinuxDoSessionError(node, state);
-  if (isLinuxDoCloudflarePage(node, state)) {
+  if (isLinuxDoCloudflareTitle(state.title)) {
     current.page = 'cloudflare';
     return current;
   }
@@ -253,11 +258,20 @@ function classifyLinuxDoOAuth(
     return current;
   }
   if (isLinuxDoLoginURL(state.url) && !linuxDoLoginFormPresent(node)) {
+    if (isLinuxDoCloudflarePage(node, state)) {
+      current.page = 'cloudflare';
+      return current;
+    }
     current.page = 'login_pending';
     return current;
   }
   if (hasLinuxDoAuthorizationButton(node)) {
     current.page = 'authorization';
+    return current;
+  }
+  if (isLinuxDoCloudflarePage(node, state)) {
+    current.page = 'cloudflare';
+    return current;
   }
   return current;
 }
@@ -468,27 +482,25 @@ function completeLinuxDoCloudflare(
   startedAtMs: number,
 ): void {
   runtimeLog('info', '识别到 LinuxDo Cloudflare 挑战页，正在完成安全验证。');
-  const res = solveTurnstileChallenge(node, {
-    mode: 'existing_page',
-    challengeObserved: true,
-    clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
-  });
-  turnstileResultOutcome(res, false);
-  // Wait for page to settle away from cloudflare
-  const transition = runBrowserTransition<LinuxDoOAuthObservation>(
-    {},
-    null,
-    () => classifyLinuxDoOAuth(node, flow, startedAtMs, browserNodeState(node)),
-    (obs) => {
-      stalledError(flow, obs);
-      if (obs.page === 'login_pending' || obs.page === 'cloudflare' || obs.page === 'unknown') {
-        return 'pending';
-      }
-      return 'reached';
-    },
-  );
-  if (!transition.matched) {
-    throw new Error('LinuxDo Cloudflare 验证后页面仍未离开验证页');
+  try {
+    solveFullPageTurnstileChallenge(node, {
+      clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
+      pageReady: (state) => {
+        const current = classifyLinuxDoOAuth(node, flow, startedAtMs, state);
+        stalledError(flow, current);
+        if (current.page === 'login_pending') {
+          return false;
+        }
+        return current.page !== 'unknown' && current.page !== 'cloudflare';
+      },
+      observe: (obs) => {
+        runtimeLog('info', `LinuxDo Cloudflare 状态：${turnstilePhaseMessage(obs.phase, obs.attempt)}`);
+      },
+    });
+  } catch (err) {
+    throw new Error(
+      `LinuxDo Cloudflare 验证失败: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 

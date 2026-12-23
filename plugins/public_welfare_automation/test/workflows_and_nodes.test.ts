@@ -64,8 +64,16 @@ import {
   runAnyTimeLeadingZeroBits,
   solveRunAnyTimePow,
 } from '../src/nodes/checkin_sites.ts';
-import { quotaCurrency } from '../src/nodes/browser_helpers.ts';
-import { saveHcaptchaArtifact } from '../src/nodes/linuxdo_auth.ts';
+import {
+  DEFAULT_TURNSTILE_CLICK_METHOD,
+  classifyTurnstileFrameText,
+  isTurnstileInspectionRetryable,
+  quotaCurrency,
+  solveFullPageTurnstileChallenge,
+  turnstileFrameSnapshot,
+  turnstilePhaseMessage,
+} from '../src/nodes/browser_helpers.ts';
+import { classifyLinuxDoOAuth, saveHcaptchaArtifact } from '../src/nodes/linuxdo_auth.ts';
 import { handleSiteError } from '../src/runtime.ts';
 
 function toBase64(text: string): string {
@@ -568,6 +576,274 @@ describe('public_welfare_automation workflows and pure logic', () => {
 
         assert.equal(calls[1].extension, '.jpg');
         assert.equal(calls[1].payloadBase64, jpgBase64);
+      },
+    );
+  });
+
+  it('classifies Turnstile frames, defaults click method to native, and completes full-page challenge via pageReady without token', async () => {
+    assert.equal(DEFAULT_TURNSTILE_CLICK_METHOD, 'native');
+    assert.equal(turnstilePhaseMessage('page_ready', 1), '验证后的页面已就绪。');
+    assert.equal(turnstilePhaseMessage('awaiting_transition', 2), '第2次点击已完成。');
+    assert.equal(isTurnstileInspectionRetryable(new Error('Execution context was destroyed')), true);
+    assert.equal(isTurnstileInspectionRetryable(new Error('Actor destroyed before query')), true);
+    assert.equal(isTurnstileInspectionRetryable(new Error('permission denied')), false);
+
+    assert.equal(classifyTurnstileFrameText('verify you are human', false).phase, 'ready');
+    assert.equal(classifyTurnstileFrameText('verifying...', false).phase, 'verifying');
+    assert.equal(classifyTurnstileFrameText('challenge failed', false).phase, 'rejected');
+    assert.equal(classifyTurnstileFrameText('expired', false).phase, 'expired');
+
+    const missingSnap = turnstileFrameSnapshot({ url: 'https://connect.linux.do/oauth2/authorize', frameCount: 0, frames: [] });
+    assert.equal(missingSnap.phase, 'not_present');
+
+    const invisibleSnap = turnstileFrameSnapshot({
+      url: 'https://connect.linux.do/oauth2/authorize',
+      frameCount: 1,
+      frames: [
+        {
+          url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/ov2/av0/rch',
+          readable: false,
+          text: '',
+          matchedSelectors: [],
+          viewportWidth: 1,
+          viewportHeight: 1,
+          targetFound: false,
+          targetSelector: '',
+        },
+      ],
+    });
+    assert.equal(invisibleSnap.invisible, true);
+    assert.equal(invisibleSnap.phase, 'unreadable');
+
+    const geomSnap = turnstileFrameSnapshot({
+      url: 'https://connect.linux.do/oauth2/authorize',
+      frameCount: 1,
+      frames: [
+        {
+          url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/ov2/av0/rch',
+          readable: false,
+          text: '',
+          matchedSelectors: [],
+          viewportWidth: 300,
+          viewportHeight: 65,
+          targetFound: false,
+          targetSelector: '',
+        },
+      ],
+    });
+    assert.equal(geomSnap.phase, 'ready');
+    assert.equal(geomSnap.geometryDerived, true);
+    assert.equal(geomSnap.invisible, false);
+
+    // Full-page challenge: click native -> page reloads into LinuxDo OAuth authorize page
+    // with no cf-turnstile-response token and 0 CF frames -> returns page_ready immediately.
+    let nowMs = 1_700_000_000_000;
+    let clicks = 0;
+    let loadingReads = 0;
+    const clickMethods: string[] = [];
+    const phases: string[] = [];
+
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          const ms = Number((p as { ms?: number }).ms ?? 0);
+          nowMs += ms;
+          return { sleptMs: ms };
+        },
+        'browser.getState': () => {
+          if (clicks > 0) {
+            loadingReads++;
+            return {
+              url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+              title: 'LINUX DO Connect',
+              readyState: loadingReads === 1 ? 'loading' : 'complete',
+              pendingUrl: '',
+              lastNavigationError: '',
+              lastNavigationErrorUrl: '',
+              text: '允许',
+            };
+          }
+          return {
+            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+            title: 'Just a moment...',
+            readyState: 'complete',
+            pendingUrl: '',
+            lastNavigationError: '',
+            lastNavigationErrorUrl: '',
+            text: '',
+          };
+        },
+        'browser.frames.inspect': () => {
+          if (clicks > 0) {
+            return { url: 'https://connect.linux.do/oauth2/authorize?client_id=test', frameCount: 0, frames: [] };
+          }
+          return {
+            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+            frameCount: 1,
+            frames: [
+              {
+                url: 'https://challenges.cloudflare.com/turnstile',
+                readable: true,
+                text: 'Verify you are human',
+                matchedSelectors: ['input[type="checkbox"]'],
+                viewportWidth: 300,
+                viewportHeight: 65,
+                targetFound: true,
+                targetSelector: 'input[type="checkbox"]',
+              },
+            ],
+          };
+        },
+        'browser.frames.click': (p) => {
+          const req = (p as { request?: { method?: string } }).request ?? {};
+          clickMethods.push(String(req.method ?? ''));
+          clicks++;
+          return { clicked: true, frameCount: 1 };
+        },
+      },
+      () => {
+        const res = solveFullPageTurnstileChallenge(
+          { id: 'node-1' },
+          {
+            clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
+            timeoutMs: 10_000,
+            pollIntervalMs: 100,
+            transitionMs: 1000,
+            pageReady: (state) => state.title === 'LINUX DO Connect',
+            observe: (obs) => phases.push(obs.phase),
+          },
+        );
+        assert.equal(res.phase, 'page_ready');
+        assert.equal(res.clickAttempts, 1);
+        assert.equal(res.effectiveClickAttempts, 1);
+        assert.deepEqual(clickMethods, ['native']);
+        assert.ok(phases.includes('page_ready'));
+      },
+    );
+
+    // Exhausted clicks must fail loudly (not silently succeed), and auto-pass without clicks succeeds on pageReady.
+    nowMs = 1_700_000_000_000;
+    let exhaustedClicks = 0;
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          const ms = Number((p as { ms?: number }).ms ?? 0);
+          nowMs += ms;
+          return { sleptMs: ms };
+        },
+        'browser.getState': () => ({
+          url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+          title: 'Just a moment...',
+          readyState: 'complete',
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+          text: '',
+        }),
+        'browser.frames.inspect': () => ({
+          url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+          frameCount: 1,
+          frames: [
+            {
+              url: 'https://challenges.cloudflare.com/turnstile',
+              readable: true,
+              text: 'Verify you are human',
+              matchedSelectors: ['input[type="checkbox"]'],
+              viewportWidth: 300,
+              viewportHeight: 65,
+              targetFound: true,
+              targetSelector: 'input[type="checkbox"]',
+            },
+          ],
+        }),
+        'browser.frames.click': () => {
+          exhaustedClicks++;
+          return { clicked: true, frameCount: 1 };
+        },
+      },
+      () => {
+        assert.throws(
+          () =>
+            solveFullPageTurnstileChallenge(
+              { id: 'node-1' },
+              {
+                maxClicks: 2,
+                timeoutMs: 30_000,
+                pollIntervalMs: 100,
+                transitionMs: 300,
+                pageReady: () => false,
+              },
+            ),
+          /Turnstile input did not change challenge state.*clicks=2/,
+        );
+        assert.equal(exhaustedClicks, 2);
+      },
+    );
+
+    // classifyLinuxDoOAuth: authorization page with visible Allow button is classified as 'authorization'
+    // even if a challenge script tag lingers, whereas a 'Just a moment...' title is always 'cloudflare'.
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.executeAction': () => ({ result: { present: false, checked: false, token: '' } }),
+        'browser.queryElements': (p) => {
+          const q = (p as { query?: { selector?: string; pattern?: string } }).query ?? {};
+          const sel = String(q.selector ?? '');
+          if (sel.includes('chl_page')) {
+            return { elements: [{ tag: 'script' }], url: 'https://connect.linux.do/oauth2/authorize' };
+          }
+          if (q.pattern && sel.includes('button')) {
+            return { elements: [{ tag: 'button', text: '允许', enabled: true, visible: true }], url: 'https://connect.linux.do/oauth2/authorize' };
+          }
+          return { elements: [], url: 'https://connect.linux.do/oauth2/authorize' };
+        },
+      },
+      () => {
+        const authObs = classifyLinuxDoOAuth(
+          { id: 'node-1' },
+          {
+            targetName: 'AnyRouter',
+            openAuthorization: () => {},
+            authenticated: () => false,
+          },
+          1_700_000_000_000,
+          {
+            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+            title: 'LINUX DO Connect',
+            text: '授权应用访问',
+            ready: true,
+            readyState: 'complete',
+            loading: false,
+            pendingUrl: '',
+            lastNavigationError: '',
+            lastNavigationErrorUrl: '',
+          },
+        );
+        assert.equal(authObs.page, 'authorization');
+
+        const cfObs = classifyLinuxDoOAuth(
+          { id: 'node-1' },
+          {
+            targetName: 'AnyRouter',
+            openAuthorization: () => {},
+            authenticated: () => false,
+          },
+          1_700_000_000_000,
+          {
+            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
+            title: 'Just a moment...',
+            text: '',
+            ready: true,
+            readyState: 'complete',
+            loading: false,
+            pendingUrl: '',
+            lastNavigationError: '',
+            lastNavigationErrorUrl: '',
+          },
+        );
+        assert.equal(cfObs.page, 'cloudflare');
       },
     );
   });
