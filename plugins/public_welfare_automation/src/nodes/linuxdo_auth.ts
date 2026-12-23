@@ -382,7 +382,8 @@ export function authorizeLinuxDoOAuth(
 ): void {
   const targetName = flow.targetName.trim() || '目标站点';
   const mod = req.task?.config?.module as Record<string, unknown> | undefined;
-  if (linuxDoLoginMethod(mod) === LINUXDO_LOGIN_DISABLED) {
+  const loginMethod = linuxDoLoginMethod(mod);
+  if (loginMethod === LINUXDO_LOGIN_DISABLED) {
     throw new Error(`${targetName} 需要 LinuxDo 授权，但 LinuxDo 登录方式为关闭`);
   }
   flow.openAuthorization();
@@ -397,10 +398,19 @@ export function authorizeLinuxDoOAuth(
       () => classifyLinuxDoOAuth(node, flow, startedAtMs, browserNodeState(node)),
       (obs) => {
         stalledError(flow, obs);
-        return obs.page !== 'unknown' ? 'reached' : 'pending';
+        return obs.page !== 'unknown' && obs.page !== 'login_pending' ? 'reached' : 'pending';
       },
     );
     if (!transition.matched) {
+      if (transition.observation.page === 'login_pending') {
+        if (loginPageRefreshed) {
+          throw new Error('LinuxDo 登录页刷新后仍未渲染登录框');
+        }
+        loginPageRefreshed = true;
+        runtimeLog('info', 'LinuxDo 登录页未渲染登录框，刷新一次。');
+        browserNodeOpenURL(node, transition.observation.state.url);
+        continue;
+      }
       throw new Error('LinuxDo OAuth 登录后仍未跳转');
     }
     const current = transition.observation;
@@ -415,14 +425,26 @@ export function authorizeLinuxDoOAuth(
         break;
       case 'login':
         loginLinuxDo(req, node);
-        break;
-      case 'login_pending':
-        if (loginPageRefreshed) {
-          throw new Error('LinuxDo 登录页刷新后仍未渲染登录框');
+        if (loginMethod === LINUXDO_LOGIN_PASSWORD) {
+          const postLoginTransition = runBrowserTransition<LinuxDoOAuthObservation>(
+            {},
+            null,
+            () => classifyLinuxDoOAuth(node, flow, startedAtMs, browserNodeState(node)),
+            (obs) => {
+              stalledError(flow, obs);
+              return obs.page !== 'unknown' && obs.page !== 'login' && obs.page !== 'login_pending'
+                ? 'reached'
+                : 'pending';
+            },
+          );
+          if (!postLoginTransition.matched) {
+            throw new Error(
+              postLoginTransition.observation.page === 'login'
+                ? 'LinuxDo 账号密码登录提交后仍停留在登录页'
+                : 'LinuxDo OAuth 登录后仍未跳转',
+            );
+          }
         }
-        loginPageRefreshed = true;
-        runtimeLog('info', 'LinuxDo 登录页未渲染登录框，刷新一次。');
-        browserNodeOpenURL(node, current.state.url);
         break;
       case 'authorization': {
         const authTransition = runBrowserTransition<LinuxDoOAuthObservation>(

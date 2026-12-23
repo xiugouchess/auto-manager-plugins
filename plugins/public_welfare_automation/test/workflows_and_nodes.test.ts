@@ -758,6 +758,177 @@ describe('public_welfare_automation workflows and pure logic', () => {
     );
   });
 
+  it('waits for LinuxDo login form hydration before refreshing and avoids duplicate submit while waiting for hCaptcha', async () => {
+    // 1. Login page starts in interactive/login_pending for 20s before rendering the form;
+    //    after submit, stays on login for 2 polls before hCaptcha modal opens.
+    let nowMs = 1_700_000_000_000;
+    const startMs = nowMs;
+    let refreshCalls = 0;
+    let submitCount = 0;
+    let submittedAtMs = 0;
+    const fillCalls: string[] = [];
+
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          const ms = Number((p as { ms?: number }).ms ?? 0);
+          nowMs += ms;
+          return {};
+        },
+        'browser.openURL': () => {
+          refreshCalls++;
+          return { ok: true };
+        },
+        'browser.getState': () => ({
+          url: 'https://linux.do/login',
+          title: '登录 - LINUX DO',
+          text: '',
+          ready: true,
+          readyState: 'interactive',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.executeAction': () => {
+          const captchaVisible = submitCount > 0 && nowMs - submittedAtMs >= 1_400;
+          return { result: { present: captchaVisible, checked: false, token: '' } };
+        },
+        'browser.queryElements': (p) => {
+          const q = (p as { query?: { selector?: string; selectors?: string[] } }).query ?? {};
+          const formRendered = nowMs - startMs >= 20_000;
+          if (q.selector === '#login-account-name, #login-account-password') {
+            return {
+              elements: formRendered
+                ? [
+                    { selector: '#login-account-name', visible: true, enabled: true },
+                    { selector: '#login-account-password', visible: true, enabled: true },
+                  ]
+                : [],
+              url: 'https://linux.do/login',
+            };
+          }
+          return { elements: [], url: 'https://linux.do/login' };
+        },
+        'browser.locateElement': () => ({
+          found: true,
+          clickable: true,
+          x: 100,
+          y: 100,
+          width: 120,
+          height: 32,
+        }),
+        'browser.fill': (p) => {
+          const req = p as { selector?: string; value?: string };
+          fillCalls.push(`${req.selector}=${req.value}`);
+          return {};
+        },
+        'browser.click': () => {
+          submitCount++;
+          submittedAtMs = nowMs;
+          return { clicked: true };
+        },
+      },
+      () => {
+        assert.throws(
+          () =>
+            authorizeLinuxDoOAuth(
+              {
+                handler: 'h',
+                task: {
+                  config: {
+                    runtime: { workflow: 'public_welfare_checkin' },
+                    module: {
+                      [MODULE_SETTING_CHECKIN_PLAN_MODE]: true,
+                      [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                      [MODULE_SETTING_LINUXDO_USERNAME]: 'alice',
+                      [MODULE_SETTING_LINUXDO_PASSWORD]: 'secret-pass',
+                    },
+                  },
+                },
+              },
+              { id: 'node-1' },
+              {
+                targetName: 'AnyRouter',
+                openAuthorization: () => {},
+                authenticated: () => false,
+              },
+            ),
+          /LinuxDo 出现人机验证，需要人工处理，计划模式不等待人工处理/,
+        );
+      },
+    );
+    assert.equal(refreshCalls, 0);
+    assert.equal(submitCount, 1);
+    assert.deepEqual(fillCalls, ['#login-account-name=alice', '#login-account-password=secret-pass']);
+
+    // 2. If login_pending genuinely times out for the full 45s window, refreshes once and
+    //    only throws if it times out again for another 45s after refreshing.
+    nowMs = 1_700_000_000_000;
+    refreshCalls = 0;
+    const refreshTimes: number[] = [];
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          const ms = Number((p as { ms?: number }).ms ?? 0);
+          nowMs += ms;
+          return {};
+        },
+        'browser.openURL': () => {
+          refreshCalls++;
+          refreshTimes.push(nowMs - 1_700_000_000_000);
+          return { ok: true };
+        },
+        'browser.getState': () => ({
+          url: 'https://linux.do/login',
+          title: '登录 - LINUX DO',
+          text: '',
+          ready: true,
+          readyState: 'complete',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.executeAction': () => ({ result: { present: false, checked: false, token: '' } }),
+        'browser.queryElements': () => ({ elements: [], url: 'https://linux.do/login' }),
+      },
+      () => {
+        assert.throws(
+          () =>
+            authorizeLinuxDoOAuth(
+              {
+                handler: 'h',
+                task: {
+                  config: {
+                    runtime: { workflow: 'public_welfare_checkin' },
+                    module: {
+                      [MODULE_SETTING_CHECKIN_PLAN_MODE]: true,
+                      [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                      [MODULE_SETTING_LINUXDO_USERNAME]: 'alice',
+                      [MODULE_SETTING_LINUXDO_PASSWORD]: 'secret-pass',
+                    },
+                  },
+                },
+              },
+              { id: 'node-1' },
+              {
+                targetName: 'AnyRouter',
+                openAuthorization: () => {},
+                authenticated: () => false,
+              },
+            ),
+          /LinuxDo 登录页刷新后仍未渲染登录框/,
+        );
+      },
+    );
+    assert.equal(refreshCalls, 1);
+    assert.ok(refreshTimes[0] >= 45_000, `expected >= 45000ms wait before refresh, got ${refreshTimes[0]}`);
+    assert.ok(nowMs - 1_700_000_000_000 >= 90_000, 'expected full 45s wait after refresh before failing');
+  });
+
   it('classifies Turnstile frames, defaults click method to native, and completes full-page challenge via pageReady without token', async () => {
     assert.equal(DEFAULT_TURNSTILE_CLICK_METHOD, 'native');
     assert.equal(turnstilePhaseMessage('page_ready', 1), '验证后的页面已就绪。');
