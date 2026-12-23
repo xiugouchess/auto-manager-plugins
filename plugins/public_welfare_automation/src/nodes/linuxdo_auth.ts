@@ -1,4 +1,4 @@
-import { runtimeLog, runtimeNow, runtimeSleep } from '@am/compat';
+import { runtimeLog, runtimeNow } from '@am/compat';
 import {
   LINUXDO_LOGIN_DISABLED,
   LINUXDO_LOGIN_MANUAL,
@@ -15,7 +15,6 @@ import {
 import {
   BROWSER_CLICK_DOM,
   browserNodeClick,
-  browserNodeFill,
   browserNodeLocateElement,
   browserNodeOpenURL,
   browserNodeQueryElements,
@@ -23,6 +22,7 @@ import {
   type BrowserState,
   browserStateReadyForInteraction,
   DEFAULT_TURNSTILE_CLICK_METHOD,
+  fillCheckedCredentials,
   getHcaptchaTokenState,
   pageHost,
   runBrowserTransition,
@@ -288,19 +288,6 @@ function stalledError(flow: LinuxDoOAuthFlow, current: LinuxDoOAuthObservation):
   throw new Error(msg !== '' ? msg : 'LinuxDo OAuth 授权未完成');
 }
 
-function fillLinuxDoField(node: ControlNodeRef, selector: string, value: string): void {
-  try {
-    browserNodeFill(node, selector, value);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.toLowerCase().includes('did not receive focus')) {
-      throw err;
-    }
-    runtimeSleep(1500);
-    browserNodeFill(node, selector, value);
-  }
-}
-
 function waitLinuxDoManualAction(
   req: ExecuteNodeRequest,
   node: ControlNodeRef,
@@ -323,16 +310,13 @@ export function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): voi
   if (method === LINUXDO_LOGIN_PASSWORD) {
     const { username, password } = linuxDoPasswordCredentials(mod);
     runtimeLog('info', '识别到 LinuxDo 未登录，开始使用 LinuxDo 账号密码登录。');
-    try {
-      fillLinuxDoField(node, LINUXDO_USERNAME_SELECTOR, username);
-    } catch (err) {
-      throw new Error(`填写 LinuxDo 账号失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    try {
-      fillLinuxDoField(node, LINUXDO_PASSWORD_SELECTOR, password);
-    } catch (err) {
-      throw new Error(`填写 LinuxDo 密码失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    fillCheckedCredentials(node, {
+      siteLabel: 'LinuxDo',
+      usernameSelector: LINUXDO_USERNAME_SELECTOR,
+      passwordSelector: LINUXDO_PASSWORD_SELECTOR,
+      username,
+      password,
+    });
     try {
       browserNodeClick(node, {
         selector: 'button, [role="button"], input[type="submit"]',

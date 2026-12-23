@@ -276,12 +276,133 @@ export function browserNodeHoverPoint(
   return am.browser.hoverPoint({ node, request }) as { ok?: boolean; message?: string };
 }
 
-export function browserNodeFill(node: ControlNodeRef, selector: string, value: string): void {
-  am.browser.fill({ node, selector, value });
+export interface BrowserElementResult {
+  url: string;
+  tagName: string;
+  id: string;
+  name: string;
+  text: string;
+  value: string;
+  valueLength: number;
+}
+
+export function browserNodeFill(
+  node: ControlNodeRef,
+  selector: string,
+  value: string,
+): BrowserElementResult {
+  const raw = am.browser.fill({ node, selector, value }) as Partial<BrowserElementResult> | null;
+  return {
+    url: String(raw?.url ?? ''),
+    tagName: String(raw?.tagName ?? ''),
+    id: String(raw?.id ?? ''),
+    name: String(raw?.name ?? ''),
+    text: String(raw?.text ?? ''),
+    value: String(raw?.value ?? ''),
+    valueLength: Number(raw?.valueLength ?? 0),
+  };
+}
+
+export function browserNodeGetElement(
+  node: ControlNodeRef,
+  selector: string,
+): BrowserElementResult {
+  const raw = am.browser.getElement({ node, selector }) as Partial<BrowserElementResult> | null;
+  return {
+    url: String(raw?.url ?? ''),
+    tagName: String(raw?.tagName ?? ''),
+    id: String(raw?.id ?? ''),
+    name: String(raw?.name ?? ''),
+    text: String(raw?.text ?? ''),
+    value: String(raw?.value ?? ''),
+    valueLength: Number(raw?.valueLength ?? 0),
+  };
 }
 
 export function browserNodeFillFirst(node: ControlNodeRef, selectors: string[], value: string): void {
   am.browser.fillFirst({ node, selectors, value });
+}
+
+export function browserNodePressKey(node: ControlNodeRef, key: string): void {
+  executeActionResult(node, 'press_key', { key });
+}
+
+const CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS = 3;
+
+function fillCheckedField(node: ControlNodeRef, selector: string, value: string): void {
+  let lastLength = -1;
+  for (let attempt = 1; attempt <= CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = browserNodeFill(node, selector, value);
+      if (res.valueLength === value.length) {
+        return;
+      }
+      lastLength = res.valueLength;
+      if (attempt < CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS) {
+        browserNodePressKey(node, 'Escape');
+        runtimeSleep(300);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        !msg.toLowerCase().includes('did not receive focus') ||
+        attempt >= CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS
+      ) {
+        throw err;
+      }
+      browserNodePressKey(node, 'Escape');
+      runtimeSleep(1500);
+    }
+  }
+  throw new Error(`输入长度不符（当前=${lastLength}，应为=${value.length}）`);
+}
+
+export function fillCheckedCredentials(
+  node: ControlNodeRef,
+  options: {
+    siteLabel: string;
+    usernameSelector: string;
+    passwordSelector: string;
+    username: string;
+    password: string;
+  },
+): void {
+  const { siteLabel, usernameSelector, passwordSelector, username, password } = options;
+  for (let round = 1; round <= CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS; round++) {
+    try {
+      fillCheckedField(node, usernameSelector, username);
+      // Dismiss Firefox's native autocomplete dropdown so it cannot cover the password field.
+      browserNodePressKey(node, 'Escape');
+    } catch (err) {
+      throw new Error(`填写 ${siteLabel} 账号失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      fillCheckedField(node, passwordSelector, password);
+    } catch (err) {
+      throw new Error(`填写 ${siteLabel} 密码失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const userElem = browserNodeGetElement(node, usernameSelector);
+    const passElem = browserNodeGetElement(node, passwordSelector);
+    if (
+      userElem.value === username &&
+      userElem.valueLength === username.length &&
+      passElem.valueLength === password.length
+    ) {
+      return;
+    }
+    if (round < CHECKED_CREDENTIAL_FILL_MAX_ATTEMPTS) {
+      runtimeLog(
+        'warn',
+        `${siteLabel} 账号密码输入校验未通过（账号长度=${userElem.valueLength}/${username.length}，密码长度=${passElem.valueLength}/${password.length}），重新填写。`,
+      );
+      browserNodePressKey(node, 'Escape');
+      runtimeSleep(300);
+      continue;
+    }
+    throw new Error(
+      `${siteLabel} 账号密码输入校验失败（账号长度=${userElem.valueLength}/${username.length}，密码长度=${passElem.valueLength}/${password.length}）`,
+    );
+  }
 }
 
 export function browserNodeOpenURL(node: ControlNodeRef, url: string): BrowserActionResult {

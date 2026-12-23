@@ -67,6 +67,7 @@ import {
   parseChatflowsCheckInSnapshot,
   runAnyTimeLeadingZeroBits,
   solveRunAnyTimePow,
+  submitAnyRouterPasswordLogin,
 } from '../src/nodes/checkin_sites.ts';
 import {
   DEFAULT_TURNSTILE_CLICK_METHOD,
@@ -616,13 +617,39 @@ describe('public_welfare_automation workflows and pure logic', () => {
   it('fills LinuxDo username and password before submitting and handles hCaptcha by plan mode vs manual signal', async () => {
     const actions: Array<string> = [];
 
-    // 1. Password login fills username, then password, then clicks submit once (no VLM call).
+    // 1. Password login fills username, dismisses autocomplete, fills password, verifies both fields, then clicks submit once.
+    let usernameFillCalls = 0;
+    const fieldValues = new Map<string, string>();
     await withMockAm(
       {
+        'runtime.sleep': () => ({}),
         'browser.fill': (p) => {
           const req = p as { selector?: string; value?: string };
-          actions.push(`fill:${req.selector}=${req.value}`);
-          return {};
+          const sel = String(req.selector ?? '');
+          const val = String(req.value ?? '');
+          actions.push(`fill:${sel}=${val}`);
+          if (sel === '#login-account-name') {
+            usernameFillCalls++;
+            // Simulate first attempt dropping trailing characters (e.g. 'ali' instead of 'alice').
+            const actual = usernameFillCalls === 1 ? val.slice(0, 3) : val;
+            fieldValues.set(sel, actual);
+            return { valueLength: actual.length };
+          }
+          fieldValues.set(sel, val);
+          return { valueLength: val.length };
+        },
+        'browser.getElement': (p) => {
+          const sel = String((p as { selector?: string }).selector ?? '');
+          const actual = fieldValues.get(sel) ?? '';
+          return {
+            value: sel === '#login-account-password' ? '' : actual,
+            valueLength: actual.length,
+          };
+        },
+        'browser.executeAction': (p) => {
+          const req = p as { commandType?: string; params?: { key?: string } };
+          actions.push(`${req.commandType}:${req.params?.key ?? ''}`);
+          return { result: { action: req.commandType } };
         },
         'browser.click': (p) => {
           const req = (p as { request?: { pattern?: string } }).request ?? {};
@@ -651,6 +678,9 @@ describe('public_welfare_automation workflows and pure logic', () => {
     );
     assert.deepEqual(actions, [
       'fill:#login-account-name=alice',
+      'press_key:Escape',
+      'fill:#login-account-name=alice',
+      'press_key:Escape',
       'fill:#login-account-password=secret-pass',
       'click:^(登录|登陆|Log in|Sign in)$',
     ]);
@@ -758,6 +788,89 @@ describe('public_welfare_automation workflows and pure logic', () => {
     );
   });
 
+  it('waits for AnyRouter sign-in form, verifies username/password fill with Escape, and submits Sign in', async () => {
+    let nowMs = 1_700_000_000_000;
+    let queryCount = 0;
+    const actions: string[] = [];
+    const values = new Map<string, string>();
+    let userFillAttempts = 0;
+
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          nowMs += Number((p as { ms?: number }).ms ?? 0);
+          return {};
+        },
+        'browser.getState': () => ({
+          url: 'https://anyrouter.top/sign-in',
+          title: 'Any Router',
+          text: 'Sign in',
+          ready: true,
+          readyState: 'interactive',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.queryElements': () => {
+          queryCount++;
+          // Simulate SPA form mounting after first poll.
+          const mounted = queryCount >= 2;
+          return {
+            elements: mounted ? [{ visible: true, enabled: true }] : [],
+            url: 'https://anyrouter.top/sign-in',
+          };
+        },
+        'browser.fill': (p) => {
+          const req = p as { selector?: string; value?: string };
+          const sel = String(req.selector ?? '');
+          const val = String(req.value ?? '');
+          actions.push(`fill:${sel}=${val}`);
+          if (sel === 'input[name="username"]') {
+            userFillAttempts++;
+            const actual = userFillAttempts === 1 ? val.slice(0, 2) : val;
+            values.set(sel, actual);
+            return { valueLength: actual.length };
+          }
+          values.set(sel, val);
+          return { valueLength: val.length };
+        },
+        'browser.executeAction': (p) => {
+          const req = p as { commandType?: string; params?: { key?: string } };
+          actions.push(`${req.commandType}:${req.params?.key ?? ''}`);
+          return { result: { action: req.commandType } };
+        },
+        'browser.getElement': (p) => {
+          const sel = String((p as { selector?: string }).selector ?? '');
+          const actual = values.get(sel) ?? '';
+          return {
+            value: sel.includes('password') ? '' : actual,
+            valueLength: actual.length,
+          };
+        },
+        'browser.click': (p) => {
+          const req = (p as { request?: { pattern?: string } }).request ?? {};
+          actions.push(`click:${req.pattern}`);
+          return { clicked: true };
+        },
+      },
+      () => {
+        submitAnyRouterPasswordLogin({ id: 'node-1' }, 'alice', 'secret-pass');
+      },
+    );
+
+    assert.ok(queryCount >= 3, 'expected transition polling until form mounts');
+    assert.deepEqual(actions, [
+      'fill:input[name="username"]=alice',
+      'press_key:Escape',
+      'fill:input[name="username"]=alice',
+      'press_key:Escape',
+      'fill:input[name="password"][type="password"]=secret-pass',
+      'click:(?i)^(sign\\s+in|登录|登陆)$',
+    ]);
+  });
+
   it('waits for LinuxDo login form hydration before refreshing and avoids duplicate submit while waiting for hCaptcha', async () => {
     // 1. Login page starts in interactive/login_pending for 20s before rendering the form;
     //    after submit, stays on login for 2 polls before hCaptcha modal opens.
@@ -791,7 +904,12 @@ describe('public_welfare_automation workflows and pure logic', () => {
           lastNavigationError: '',
           lastNavigationErrorUrl: '',
         }),
-        'browser.executeAction': () => {
+        'browser.executeAction': (p) => {
+          const req = p as { commandType?: string; params?: { key?: string } };
+          if (req.commandType === 'press_key') {
+            fillCalls.push(`press_key:${req.params?.key ?? ''}`);
+            return { result: { action: 'press_key' } };
+          }
           const captchaVisible = submitCount > 0 && nowMs - submittedAtMs >= 1_400;
           return { result: { present: captchaVisible, checked: false, token: '' } };
         },
@@ -821,8 +939,20 @@ describe('public_welfare_automation workflows and pure logic', () => {
         }),
         'browser.fill': (p) => {
           const req = p as { selector?: string; value?: string };
-          fillCalls.push(`${req.selector}=${req.value}`);
-          return {};
+          const sel = String(req.selector ?? '');
+          const val = String(req.value ?? '');
+          fillCalls.push(`${sel}=${val}`);
+          return { valueLength: val.length };
+        },
+        'browser.getElement': (p) => {
+          const sel = String((p as { selector?: string }).selector ?? '');
+          if (sel === '#login-account-name') {
+            return { value: 'alice', valueLength: 5 };
+          }
+          if (sel === '#login-account-password') {
+            return { value: '', valueLength: 'secret-pass'.length };
+          }
+          return { value: '', valueLength: 0 };
         },
         'browser.click': () => {
           submitCount++;
@@ -861,7 +991,11 @@ describe('public_welfare_automation workflows and pure logic', () => {
     );
     assert.equal(refreshCalls, 0);
     assert.equal(submitCount, 1);
-    assert.deepEqual(fillCalls, ['#login-account-name=alice', '#login-account-password=secret-pass']);
+    assert.deepEqual(fillCalls, [
+      '#login-account-name=alice',
+      'press_key:Escape',
+      '#login-account-password=secret-pass',
+    ]);
 
     // 2. If login_pending genuinely times out for the full 45s window, refreshes once and
     //    only throws if it times out again for another 45s after refreshing.

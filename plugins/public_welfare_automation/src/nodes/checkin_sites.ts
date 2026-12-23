@@ -81,6 +81,7 @@ import {
   checkInPlanMode,
   clickAndFollowBrowserTransition,
   DEFAULT_TURNSTILE_CLICK_METHOD,
+  fillCheckedCredentials,
   modulePositiveInt,
   originOfURL,
   pageHost,
@@ -318,7 +319,7 @@ const ANYROUTER_ACTION_SELECTOR =
   'button, a, [role="button"], input[type="button"], input[type="submit"]';
 const ANYROUTER_LINUXDO_OAUTH_PATTERN =
   '(?i)^(使用\\s*linuxdo\\s*继续|continue\\s+with\\s+linuxdo|linuxdo\\s+continue\\s+with\\s+linuxdo)$';
-const ANYROUTER_PASSWORD_SUBMIT_PATTERN = '(?i)^sign\\s+in$';
+const ANYROUTER_PASSWORD_SUBMIT_PATTERN = '(?i)^(sign\\s+in|登录|登陆)$';
 const ANYROUTER_PROFILE_READY_SELECTOR = 'main[data-slot="sidebar-inset"] main input#threshold';
 const ANYROUTER_DASHBOARD_SELECTOR = 'main[data-slot="sidebar-inset"] main a[href="/wallet"]';
 const ANYROUTER_CHECKIN_BUTTON_SELECTOR = 'main[data-slot="sidebar-inset"] main button[data-slot="button"]';
@@ -407,30 +408,71 @@ function waitAnyRouterProfileOrLogin(node: ControlNodeRef): BrowserState {
 }
 
 function ensureAnyRouterLoginControl(node: ControlNodeRef, target: 'password' | 'linuxdo'): void {
-  if (target === 'password') {
-    for (const selectors of [ANYROUTER_USERNAME_SELECTORS, ANYROUTER_PASSWORD_SELECTORS]) {
+  const ready = runBrowserTransition<boolean>(
+    {},
+    null,
+    () => {
+      const state = browserNodeState(node);
+      if (
+        siteNavigationFailed(state, isAnyRouterURL) ||
+        state.pendingUrl.trim() !== '' ||
+        !browserStateReadyForInteraction(state) ||
+        !stateOnPage(state, isAnyRouterLoginPage)
+      ) {
+        return false;
+      }
+      if (target === 'password') {
+        for (const selectors of [ANYROUTER_USERNAME_SELECTORS, ANYROUTER_PASSWORD_SELECTORS]) {
+          const snap = browserNodeQueryElements(node, {
+            selectors,
+            visibleOnly: true,
+            enabledOnly: true,
+            max: 1,
+          });
+          if (snap.elements.length === 0) {
+            return false;
+          }
+        }
+        return true;
+      }
       const snap = browserNodeQueryElements(node, {
-        selectors,
+        selectors: [ANYROUTER_ACTION_SELECTOR],
+        pattern: ANYROUTER_LINUXDO_OAUTH_PATTERN,
         visibleOnly: true,
         enabledOnly: true,
         max: 1,
       });
-      if (snap.elements.length === 0) {
-        throw new Error('AnyRouter 登录页账号密码表单不可用');
-      }
-    }
-    return;
+      return snap.elements.length > 0;
+    },
+    (ok) => (ok ? 'reached' : 'pending'),
+  );
+  if (!ready.matched) {
+    throw new Error(
+      target === 'password'
+        ? 'AnyRouter 登录页账号密码表单不可用'
+        : 'AnyRouter 登录页未显示可用的 LinuxDo 授权入口',
+    );
   }
-  const snap = browserNodeQueryElements(node, {
-    selectors: [ANYROUTER_ACTION_SELECTOR],
-    pattern: ANYROUTER_LINUXDO_OAUTH_PATTERN,
-    visibleOnly: true,
-    enabledOnly: true,
-    max: 1,
+}
+
+export function submitAnyRouterPasswordLogin(
+  node: ControlNodeRef,
+  username: string,
+  password: string,
+): void {
+  ensureAnyRouterLoginControl(node, 'password');
+  fillCheckedCredentials(node, {
+    siteLabel: 'AnyRouter',
+    usernameSelector: ANYROUTER_USERNAME_SELECTORS[0],
+    passwordSelector: ANYROUTER_PASSWORD_SELECTORS[0],
+    username,
+    password,
   });
-  if (snap.elements.length === 0) {
-    throw new Error('AnyRouter 登录页未显示可用的 LinuxDo 授权入口');
-  }
+  browserNodeClick(node, {
+    selector: ANYROUTER_ACTION_SELECTOR,
+    pattern: ANYROUTER_PASSWORD_SUBMIT_PATTERN,
+    method: BROWSER_CLICK_DOM,
+  });
 }
 
 function loginAnyRouterWithLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
@@ -551,14 +593,7 @@ function loginAnyRouterFromCurrentPage(
         MODULE_SETTING_ANYROUTER_USERNAME,
         MODULE_SETTING_ANYROUTER_PASSWORD,
       );
-      ensureAnyRouterLoginControl(node, 'password');
-      browserNodeFillFirst(node, ANYROUTER_USERNAME_SELECTORS, username);
-      browserNodeFillFirst(node, ANYROUTER_PASSWORD_SELECTORS, password);
-      browserNodeClick(node, {
-        selector: ANYROUTER_ACTION_SELECTOR,
-        pattern: ANYROUTER_PASSWORD_SUBMIT_PATTERN,
-        method: BROWSER_CLICK_DOM,
-      });
+      submitAnyRouterPasswordLogin(node, username, password);
       break;
     }
     case ANYROUTER_LOGIN_LINUXDO:
