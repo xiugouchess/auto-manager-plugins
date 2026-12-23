@@ -117,6 +117,10 @@ describe('public_welfare_automation manifest, describe & config', () => {
         WORKFLOW_BORING_CLOUD_CHECK,
       ],
     );
+    const byId = new Map((desc.workflows ?? []).map((wf) => [wf.id, wf]));
+    for (const id of [WORKFLOW_PUBLIC_WELFARE_CHECKIN, WORKFLOW_CHATFLOWS_CHECKIN, WORKFLOW_TELEAGENT_KEEPALIVE]) {
+      assert.deepEqual(byId.get(id)?.webSessionPersistenceModes, ['task', 'bound_account'], `${id} persistence modes`);
+    }
     for (const wf of desc.workflows ?? []) {
       assert.equal(
         (wf.runPolicy as { statsAggregationStrategy?: string } | undefined)?.statsAggregationStrategy,

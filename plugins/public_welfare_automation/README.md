@@ -12,10 +12,10 @@
 
 | 工作流 ID | 名称 / 用途 | 执行模式 (`executionKind`) | 会话持久化模式 (`webSessionPersistenceModes`) |
 |---|---|---|---|
-| `public_welfare_checkin` *(默认)* | 多站点公益签到 | `browser` | `task` |
-| `chatflows_checkin` | ChatFlows 公益签到 | `browser` | `task` |
+| `public_welfare_checkin` *(默认)* | 多站点公益签到 | `browser` | `task` / `bound_account` |
+| `chatflows_checkin` | ChatFlows 公益签到 | `browser` | `task` / `bound_account` |
 | `any_keepalive` | OpenAI / Claude 兼容协议保活 | `api` | `—` |
-| `teleagent_keepalive` | 星辰体电脑（TeleAgent）云电脑保活 | `browser` | `task` |
+| `teleagent_keepalive` | 星辰体电脑（TeleAgent）云电脑保活 | `browser` | `task` / `bound_account` |
 | `keyruo_registration` | Keyruo 注册 + Key 生成 + Sub2API 推送 | `protocol` | `account` |
 | `boring_cloud_check` | 无聊云站点巡检与容器自动重启 | `api` | `—` |
 

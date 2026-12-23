@@ -319,9 +319,9 @@ export function teleAgentKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
       ? { ...(data[TELEAGENT_PERSIST_KEY] as TeleAgentKeepAliveState) }
       : {};
 
-  // Try protocol first if persistent mode & saved login state exists
+  // Try protocol first when task-scoped saved login state exists
   const persistenceMode = taskWebSessionPersistenceMode(req, 'task');
-  if (persistenceMode !== 'temporary') {
+  if (persistenceMode === 'task') {
     const taskId = String(req.task?.parentTaskId ?? '').trim() || String(req.task?.id ?? '').trim();
     const sessionKey = taskWebSessionKey('public_welfare_automation', taskId);
     let client: ProtocolClientHandle | null = null;
@@ -380,8 +380,10 @@ export function teleAgentKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
         );
       }
     }
-  } else {
+  } else if (persistenceMode === 'temporary') {
     runtimeLog('info', '临时数据模式不使用已保存登录态，使用浏览器登录。');
+  } else {
+    runtimeLog('info', '绑定账号模式使用绑定账号档案启动浏览器。');
   }
 
   // Fallback to browser keepalive

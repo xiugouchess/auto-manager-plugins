@@ -12,6 +12,7 @@ import {
 const PERSISTENCE_MODES = {
   TASK: 'task',
   ACCOUNT: 'account',
+  BOUND_ACCOUNT: 'bound_account',
   NONE: 'none',
 } as const;
 type WorkflowRegistration = WorkflowDefinition;
@@ -216,7 +217,7 @@ function publicWelfareCheckInRegistration(): WorkflowRegistration {
     id: WORKFLOW_PUBLIC_WELFARE_CHECKIN,
     moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
     executionKind: EXECUTION_KIND.BROWSER,
-    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK],
+    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK, PERSISTENCE_MODES.BOUND_ACCOUNT],
     defaultWebSessionPersistenceMode: PERSISTENCE_MODES.TASK,
     nodes,
     lifecycle: {
@@ -247,7 +248,7 @@ function chatflowsCheckInRegistration(): WorkflowRegistration {
     id: WORKFLOW_CHATFLOWS_CHECKIN,
     moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
     executionKind: EXECUTION_KIND.BROWSER,
-    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK],
+    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK, PERSISTENCE_MODES.BOUND_ACCOUNT],
     defaultWebSessionPersistenceMode: PERSISTENCE_MODES.TASK,
     nodes,
     lifecycle: {
@@ -332,7 +333,7 @@ function teleAgentKeepAliveRegistration(): WorkflowRegistration {
     id: WORKFLOW_TELEAGENT_KEEPALIVE,
     moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
     executionKind: EXECUTION_KIND.BROWSER,
-    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK],
+    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK, PERSISTENCE_MODES.BOUND_ACCOUNT],
     defaultWebSessionPersistenceMode: PERSISTENCE_MODES.TASK,
     nodes,
     lifecycle: {

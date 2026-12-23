@@ -188,11 +188,9 @@ function createCheckerContext(node: ControlNode) {
   };
 
   const clearWebSession = (): void => {
-    try {
-      browserExecuteAction('clear_web_session', {}, 60_000, node);
-    } catch {
-      browserClearCookies('', node);
-    }
+    browserClearCookies(base, node);
+    browserRemoveLocalStorage(origin, 'diag_keep', node);
+    browserRemoveLocalStorage(origin, 'diag_remove', node);
   };
 
   return {
