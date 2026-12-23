@@ -11,7 +11,6 @@ import {
   browserOpenURL,
   browserOpenURLNoWait,
   browserRemoveLocalStorage,
-  browserSolveHcaptcha,
   browserSolveTurnstile,
   runtimeLog,
   runtimeNow,
@@ -1290,13 +1289,6 @@ export function turnstileResultOutcome(
   throw new Error(msg);
 }
 
-export function solveHcaptchaChallenge(
-  node: ControlNodeRef,
-  request: Record<string, unknown>,
-): Record<string, unknown> {
-  return browserSolveHcaptcha(request, node);
-}
-
 export function getHcaptchaTokenState(
   node: ControlNodeRef,
 ): { present: boolean; checked: boolean; token: string } | null {
@@ -1310,11 +1302,6 @@ export function getHcaptchaTokenState(
   } catch {
     return null;
   }
-}
-
-export function captchaVlmAvailableFor(captchaType: string): boolean {
-  const res = am.captchaVlm.availableFor({ captchaType }) as { available?: boolean } | null;
-  return Boolean(res?.available);
 }
 
 export function quotaCurrency(quotaInput: unknown, quotaPerUnitInput: unknown): string {

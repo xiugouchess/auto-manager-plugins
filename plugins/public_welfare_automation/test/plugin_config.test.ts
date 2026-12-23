@@ -85,9 +85,21 @@ describe('public_welfare_automation manifest, describe & config', () => {
     assert.equal(manifest.runtime, 'js');
     assert.equal(manifest.entry, 'plugin.js');
     assert.equal(manifest.audience, 'all');
-    for (const cap of ['http', 'browser', 'controlNodes', 'proxy', 'protocol', 'accountPool', 'platformApi', 'persistentData', 'webSession']) {
+    for (const cap of [
+      'http',
+      'browser',
+      'controlNodes',
+      'proxy',
+      'protocol',
+      'accountPool',
+      'platformApi',
+      'persistentData',
+      'webSession',
+      'runtime',
+    ]) {
       assert.ok(manifest.capabilities.includes(cap), `missing capability ${cap}`);
     }
+    assert.ok(!manifest.capabilities.includes('captchaVlm'), 'unexpected captchaVlm capability');
 
     const srcRoot = path.resolve(import.meta.dirname, '../src');
     for (const file of readPluginSourceFiles(srcRoot)) {
@@ -299,6 +311,15 @@ describe('public_welfare_automation manifest, describe & config', () => {
     }) as { requirements: { accountPool?: boolean; platformAccount?: boolean }; handled: boolean };
     assert.equal(reqPool.requirements.accountPool, true);
     assert.equal(reqPool.requirements.platformAccount, true);
+
+    const reqCheckIn = publicWelfarePlugin.runtimeRequirements?.({
+      config: {
+        runtime: { workflow: WORKFLOW_PUBLIC_WELFARE_CHECKIN },
+        module: {},
+      },
+    }) as { requirements: { browser?: boolean; hcaptchaSolver?: boolean }; handled: boolean };
+    assert.equal(reqCheckIn.requirements.browser, true);
+    assert.ok(!reqCheckIn.requirements.hcaptchaSolver);
 
     assert.equal(BORING_CLOUD_DEFAULT_PANEL_URL, 'https://la2-cp.lxd.pp.ua');
   });

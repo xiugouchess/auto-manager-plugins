@@ -1,4 +1,4 @@
-import { runtimeLog, runtimeNow, runtimeSaveDebugArtifact, runtimeSleep, utf8ToBytes } from '@am/compat';
+import { runtimeLog, runtimeNow, runtimeSleep } from '@am/compat';
 import {
   LINUXDO_LOGIN_DISABLED,
   LINUXDO_LOGIN_MANUAL,
@@ -6,13 +6,11 @@ import {
   MODULE_SETTING_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_LINUXDO_PASSWORD,
   MODULE_SETTING_LINUXDO_USERNAME,
-  RUNTIME_SIGNAL_CONTINUE,
 } from '../contract.ts';
 import { moduleString } from '../config.ts';
 import {
   type ControlNodeRef,
   type ExecuteNodeRequest,
-  waitSignalForContinue,
 } from '../runtime.ts';
 import {
   BROWSER_CLICK_DOM,
@@ -24,14 +22,11 @@ import {
   browserNodeState,
   type BrowserState,
   browserStateReadyForInteraction,
-  captchaVlmAvailableFor,
-  checkInPlanMode,
   DEFAULT_TURNSTILE_CLICK_METHOD,
   getHcaptchaTokenState,
   pageHost,
   runBrowserTransition,
   solveFullPageTurnstileChallenge,
-  solveHcaptchaChallenge,
   stateOnPage,
   turnstilePhaseMessage,
   waitManualLoginOrFailForNode,
@@ -118,7 +113,10 @@ function isLinuxDoCaptchaText(value: string): boolean {
   return (
     text.includes('人机验证') ||
     text.includes('human verification') ||
-    text.includes('verify you are human')
+    text.includes('verify you are human') ||
+    text.includes('hcaptcha') ||
+    text.includes('h-captcha') ||
+    text.includes('验证成功。正在等待 connect.linux.do 响应')
   );
 }
 
@@ -152,7 +150,15 @@ function isLinuxDoCaptchaPage(node: ControlNodeRef, state: BrowserState): boolea
     return true;
   }
   const snap = browserNodeQueryElements(node, {
-    selectors: ['iframe[title="hCaptcha challenge"]', 'iframe[src*="frame=challenge"]'],
+    selectors: [
+      '#h-captcha-field',
+      '.h-captcha',
+      '.captcha-container',
+      'iframe[src*="hcaptcha"]',
+      'iframe[title="hCaptcha challenge"]',
+      'iframe[src*="frame=challenge"]',
+      'textarea[name="h-captcha-response"]',
+    ],
     visibleOnly: true,
     max: 1,
   });
@@ -282,119 +288,6 @@ function stalledError(flow: LinuxDoOAuthFlow, current: LinuxDoOAuthObservation):
   throw new Error(msg !== '' ? msg : 'LinuxDo OAuth 授权未完成');
 }
 
-export function saveHcaptchaArtifact(prefix: string, round: Record<string, unknown>): string {
-  const roundNo = Number(round.round ?? 0);
-  const meta = runtimeSaveDebugArtifact(
-    `${prefix}-${roundNo}`,
-    '.json',
-    utf8ToBytes(
-      JSON.stringify({
-        captcha: round.challenge,
-        round: round.round,
-        recognition: round.recognition,
-        error: round.error,
-      }),
-    ),
-  );
-  const challenge = round.challenge as { imageBase64?: string } | undefined;
-  if (challenge?.imageBase64) {
-    runtimeSaveDebugArtifact(`${prefix}-${roundNo}`, '.jpg', challenge.imageBase64);
-  }
-  return meta.fileName || meta.url || '';
-}
-
-function confirmLinuxDoHcaptcha(node: ControlNodeRef): void {
-  const deadline = runtimeNow().unixMs + 8000;
-  while (true) {
-    const snap = browserNodeQueryElements(node, {
-      selector: 'button',
-      pattern: '(?i)^verify$',
-      visibleOnly: true,
-      enabledOnly: true,
-      max: 1,
-    });
-    if (snap.elements.length > 0) {
-      try {
-        browserNodeClick(node, { selector: 'button', pattern: '(?i)^verify$', method: 'human' });
-      } catch (err) {
-        throw new Error(
-          `确认 LinuxDo hCaptcha 失败: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      const readyDeadline = runtimeNow().unixMs + 3000;
-      while (runtimeNow().unixMs < readyDeadline) {
-        const loc = browserNodeLocateElement(node, {
-          selector: LINUXDO_PASSWORD_SELECTOR,
-          requireClickable: true,
-          timeoutMs: 500,
-        });
-        if (loc.found && loc.clickable) {
-          break;
-        }
-        runtimeSleep(100);
-      }
-      return;
-    }
-    if (runtimeNow().unixMs >= deadline) {
-      return;
-    }
-    runtimeSleep(100);
-  }
-}
-
-function solveLinuxDoHcaptcha(node: ControlNodeRef): void {
-  if (!captchaVlmAvailableFor('hcaptcha')) {
-    throw new Error('LinuxDo 出现人机验证，但 hCaptcha 模型解题不可用');
-  }
-  let result: Record<string, unknown>;
-  try {
-    result = solveHcaptchaChallenge(node, {
-      pageMode: 'current_page',
-      pageUrl: '',
-      timeoutMs: 360_000,
-      recognitionTimeoutMs: 300_000,
-      maxRounds: 4,
-      maxRefreshes: 3,
-      refreshUnsupported: true,
-      keepWaitingWhenClosed: true,
-    });
-  } catch (err) {
-    throw new Error(
-      `LinuxDo hCaptcha 求解失败: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  const rounds = Array.isArray(result.rounds) ? (result.rounds as Array<Record<string, unknown>>) : [];
-  for (const round of rounds) {
-    const challenge = round.challenge as { kind?: string; frames?: unknown[] } | undefined;
-    const recognition = round.recognition as { action?: string } | undefined;
-    if (Array.isArray(challenge?.frames) && challenge.frames.length >= 2) {
-      saveHcaptchaArtifact('linuxdo-hcaptcha-dynamic-round', round);
-    }
-    if (recognition?.action === 'unsupported') {
-      const artifact = saveHcaptchaArtifact('linuxdo-hcaptcha-unsupported-round', round);
-      const reason =
-        challenge?.kind && challenge.kind !== 'grid' && challenge.kind !== 'canvas'
-          ? `题型=${challenge.kind}`
-          : '识别返回不支持';
-      runtimeLog('warn', `LinuxDo hCaptcha 题目不受支持：${reason}（证据：${artifact}）`);
-    }
-  }
-  const phase = String(result.phase ?? '').trim().toLowerCase();
-  const passed =
-    phase === 'passed' ||
-    phase === 'page_changed' ||
-    Boolean(result.passed) ||
-    String(result.outcome ?? '').toLowerCase() === 'solved';
-  if (!passed) {
-    const detail = [phase, String(result.rejectReason ?? '').trim(), String(result.message ?? '').trim()]
-      .filter(Boolean)
-      .join(': ');
-    throw new Error(detail ? `LinuxDo hCaptcha 未通过: ${detail}` : 'LinuxDo hCaptcha 未通过');
-  }
-  confirmLinuxDoHcaptcha(node);
-  runtimeLog('info', 'LinuxDo hCaptcha 已通过，继续 OAuth 授权。');
-}
-
 function fillLinuxDoField(node: ControlNodeRef, selector: string, value: string): void {
   try {
     browserNodeFill(node, selector, value);
@@ -408,18 +301,23 @@ function fillLinuxDoField(node: ControlNodeRef, selector: string, value: string)
   }
 }
 
-function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
+function waitLinuxDoManualAction(
+  req: ExecuteNodeRequest,
+  node: ControlNodeRef,
+  message: string,
+): void {
+  waitManualLoginOrFailForNode(req, message);
+  checkLinuxDoSessionError(node, browserNodeState(node));
+}
+
+export function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
   const mod = req.task?.config?.module as Record<string, unknown> | undefined;
   const method = linuxDoLoginMethod(mod);
   if (method === LINUXDO_LOGIN_DISABLED) {
     throw new Error('LinuxDo 登录方式为关闭');
   }
   if (method === LINUXDO_LOGIN_MANUAL) {
-    if (checkInPlanMode(mod)) {
-      throw new Error('LinuxDo 需要手动登录，计划模式不等待人工处理');
-    }
-    waitManualLoginOrFailForNode(req, 'LinuxDo 需要手动登录');
-    checkLinuxDoSessionError(node, browserNodeState(node));
+    waitLinuxDoManualAction(req, node, 'LinuxDo 需要手动登录');
     return;
   }
   if (method === LINUXDO_LOGIN_PASSWORD) {
@@ -431,33 +329,6 @@ function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
       throw new Error(`填写 LinuxDo 账号失败: ${err instanceof Error ? err.message : String(err)}`);
     }
     try {
-      browserNodeClick(node, {
-        selector: 'button, [role="button"], input[type="submit"]',
-        pattern: '^(登录|登陆|Log in|Sign in)$',
-        method: BROWSER_CLICK_DOM,
-      });
-    } catch (err) {
-      throw new Error(`提交 LinuxDo 登录失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    const deadline = runtimeNow().unixMs + 15_000;
-    while (true) {
-      const state = browserNodeState(node);
-      if (
-        state.pendingUrl === '' &&
-        browserStateReadyForInteraction(state) &&
-        stateOnPage(state, isLinuxDoURL)
-      ) {
-        if (isLinuxDoCaptchaPage(node, state)) {
-          solveLinuxDoHcaptcha(node);
-          break;
-        }
-      }
-      if (runtimeNow().unixMs >= deadline) {
-        break;
-      }
-      runtimeSleep(250);
-    }
-    try {
       fillLinuxDoField(node, LINUXDO_PASSWORD_SELECTOR, password);
     } catch (err) {
       throw new Error(`填写 LinuxDo 密码失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -465,7 +336,7 @@ function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
     try {
       browserNodeClick(node, {
         selector: 'button, [role="button"], input[type="submit"]',
-        pattern: '^(登录|登陆|Log in|Sign in|Verify)$',
+        pattern: '^(登录|登陆|Log in|Sign in)$',
         method: BROWSER_CLICK_DOM,
       });
     } catch (err) {
@@ -540,7 +411,7 @@ export function authorizeLinuxDoOAuth(
         completeLinuxDoCloudflare(node, flow, startedAtMs);
         break;
       case 'captcha':
-        solveLinuxDoHcaptcha(node);
+        waitLinuxDoManualAction(req, node, 'LinuxDo 出现人机验证，需要人工处理');
         break;
       case 'login':
         loginLinuxDo(req, node);
@@ -593,5 +464,3 @@ export function authorizeLinuxDoOAuth(
     }
   }
 }
-
-void RUNTIME_SIGNAL_CONTINUE;

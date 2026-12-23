@@ -1763,6 +1763,12 @@ const CHATFLOWS_LOGIN_URL = `${CHATFLOWS_BASE_URL}/login`;
 const CHATFLOWS_STATE_TIMEOUT_MS = 60_000;
 const CHATFLOWS_POLL_INTERVAL_MS = 500;
 const CHATFLOWS_DASHBOARD_READY_EL = 'main .card';
+const CHATFLOWS_AUTH_STORAGE_KEYS = [
+  'auth_token',
+  'refresh_token',
+  'auth_user',
+  'token_expires_at',
+] as const;
 
 export class ChatFlowsInvalidStateError extends Error {}
 
@@ -1772,6 +1778,8 @@ export interface ChatFlowsCheckInState {
   message: string;
   checkedIn: boolean;
 }
+
+export type ChatFlowsLoginLanding = 'pending' | 'login_form' | 'session_refreshed';
 
 function isChatflowsURL(raw: string): boolean {
   return pageHost(raw) === 'ai.chatflowsai.com';
@@ -1876,6 +1884,27 @@ export function hasChatflowsLoginForm(snapshot: BrowserElementSnapshot): boolean
 
 export function hasChatflowsDashboardContent(snapshot: BrowserElementSnapshot): boolean {
   return isChatflowsDashboardPage(snapshot.url) && snapshot.elements.length > 0;
+}
+
+export function classifyChatflowsLoginLanding(
+  state: BrowserState,
+  loginFormReady: () => boolean,
+  dashboardReady: () => boolean,
+  allowSessionRefresh: boolean,
+): ChatFlowsLoginLanding {
+  if (siteNavigationFailed(state, isChatflowsURL)) {
+    throw siteEntryFailure('ChatFlows ', '登录页', isChatflowsURL, state);
+  }
+  if (state.pendingUrl.trim() !== '' || !browserStateReadyForInteraction(state)) {
+    return 'pending';
+  }
+  if (stateOnPage(state, isChatflowsLoginPage) && loginFormReady()) {
+    return 'login_form';
+  }
+  if (allowSessionRefresh && stateOnPage(state, isChatflowsDashboardPage) && dashboardReady()) {
+    return 'session_refreshed';
+  }
+  return 'pending';
 }
 
 function chatflowsCredentials(values: Record<string, unknown>): {
@@ -2001,27 +2030,57 @@ export function chatflowsCheckIn(req: ExecuteNodeRequest): NodeOutcome {
     }
   };
 
-  const performLoginAndOpenCheckIn = ():
-    | { kind: 'ready'; state: ChatFlowsCheckInState }
-    | { kind: 'login_required' }
-    | { kind: 'session_refreshed' } => {
-    const cur = browserNodeState(node);
-    if (
-      !(stateOnPage(cur, isChatflowsLoginPage) && browserStateReadyForInteraction(cur) && loginFormReady())
-    ) {
-      browserNodeOpenURLNoWait(node, CHATFLOWS_LOGIN_URL);
-      const loginTr = waitBrowserStateTransition(node, (st) => {
-        if (siteNavigationFailed(st, isChatflowsURL)) {
-          throw siteEntryFailure('ChatFlows ', '登录页', isChatflowsURL, st);
-        }
-        if (st.pendingUrl.trim() !== '' || !browserStateReadyForInteraction(st)) return 'pending';
-        if (!stateOnPage(st, isChatflowsLoginPage)) return 'pending';
-        return loginFormReady() ? 'reached' : 'pending';
-      });
-      if (!loginTr.matched) {
-        throw siteEntryFailure('ChatFlows ', '登录页', isChatflowsURL, loginTr.observation);
-      }
+  const clearChatflowsAuthStorage = (): void => {
+    for (const key of CHATFLOWS_AUTH_STORAGE_KEYS) {
+      browserNodeRemoveLocalStorage(node, CHATFLOWS_BASE_URL, key);
     }
+  };
+
+  const performLoginAndOpenCheckIn = (
+    allowSessionRefresh: boolean,
+  ): {
+    refreshed: boolean;
+    outcome:
+      | { kind: 'ready'; state: ChatFlowsCheckInState }
+      | { kind: 'login_required' }
+      | { kind: 'session_refreshed' };
+  } => {
+    const observeLanding = () => {
+      const st = browserNodeState(node);
+      return {
+        state: st,
+        landing: classifyChatflowsLoginLanding(st, loginFormReady, dashboardReady, allowSessionRefresh),
+      };
+    };
+
+    let landing: ChatFlowsLoginLanding = 'pending';
+    if (!allowSessionRefresh) {
+      clearChatflowsAuthStorage();
+    } else {
+      landing = observeLanding().landing;
+    }
+
+    if (landing === 'pending') {
+      browserNodeOpenURLNoWait(node, CHATFLOWS_LOGIN_URL);
+      const loginTr = runBrowserTransition<{ state: BrowserState; landing: ChatFlowsLoginLanding }>(
+        {},
+        null,
+        observeLanding,
+        (obs) => (obs.landing !== 'pending' ? 'reached' : 'pending'),
+      );
+      if (!loginTr.matched) {
+        throw siteEntryFailure('ChatFlows ', '登录页', isChatflowsURL, loginTr.observation.state);
+      }
+      landing = loginTr.observation.landing;
+    }
+
+    if (landing === 'session_refreshed') {
+      runtimeLog('info', '识别到 ChatFlows 会话已刷新，重新打开每日签到页。');
+      browserNodeOpenURLNoWait(node, CHATFLOWS_CHECKIN_URL);
+      return { refreshed: true, outcome: waitCheckInState(false) };
+    }
+
+    runtimeLog('info', '开始使用 ChatFlows 账号密码登录。');
     browserNodeFill(node, 'input#email', creds.username);
     browserNodeFill(node, 'input#password', creds.password);
     browserNodeClick(node, { selector: 'button[type=submit]', method: BROWSER_CLICK_NATIVE });
@@ -2037,27 +2096,57 @@ export function chatflowsCheckIn(req: ExecuteNodeRequest): NodeOutcome {
     }
     runtimeLog('info', 'ChatFlows 登录完成，打开每日签到页。');
     browserNodeOpenURLNoWait(node, CHATFLOWS_CHECKIN_URL);
-    return waitCheckInState(false);
+    return { refreshed: false, outcome: waitCheckInState(false) };
   };
 
   try {
     runtimeLog('info', '打开 ChatFlows 每日签到页。');
     browserNodeOpenURLNoWait(node, CHATFLOWS_CHECKIN_URL);
 
+    let sessionRefreshed = false;
     let loggedInThisRun = false;
+
+    const recoverAuth = (
+      reason: string,
+      reloginErrorMessage: string,
+    ):
+      | { kind: 'ready'; state: ChatFlowsCheckInState }
+      | { kind: 'login_required' }
+      | { kind: 'session_refreshed' } => {
+      runtimeLog('info', reason);
+      if (!sessionRefreshed) {
+        const first = performLoginAndOpenCheckIn(true);
+        if (first.refreshed) {
+          sessionRefreshed = true;
+          if (first.outcome.kind !== 'login_required') {
+            return first.outcome;
+          }
+          runtimeLog('info', 'ChatFlows 会话刷新后仍未登录，清理失效凭证并重新登录。');
+        } else {
+          loggedInThisRun = true;
+          if (first.outcome.kind === 'login_required') {
+            throw new Error(reloginErrorMessage);
+          }
+          return first.outcome;
+        }
+      }
+      loggedInThisRun = true;
+      const second = performLoginAndOpenCheckIn(false);
+      if (second.outcome.kind === 'login_required') {
+        throw new Error(reloginErrorMessage);
+      }
+      return second.outcome;
+    };
+
     let outcome = waitCheckInState(true);
     if (outcome.kind === 'session_refreshed') {
+      sessionRefreshed = true;
       runtimeLog('info', '识别到 ChatFlows 会话已刷新，重新打开每日签到页。');
       browserNodeOpenURLNoWait(node, CHATFLOWS_CHECKIN_URL);
       outcome = waitCheckInState(false);
     }
     if (outcome.kind === 'login_required') {
-      runtimeLog('info', '识别到 ChatFlows 未登录，开始使用账号密码登录。');
-      loggedInThisRun = true;
-      outcome = performLoginAndOpenCheckIn();
-      if (outcome.kind === 'login_required') {
-        throw new Error('ChatFlows 登录后仍停留在登录页');
-      }
+      outcome = recoverAuth('识别到 ChatFlows 未登录，检查会话并登录。', 'ChatFlows 登录后仍停留在登录页');
     }
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -2088,12 +2177,10 @@ export function chatflowsCheckIn(req: ExecuteNodeRequest): NodeOutcome {
       const after = waitCheckInState(false, true);
       if (after.kind === 'login_required') {
         if (!loggedInThisRun) {
-          runtimeLog('info', '识别到 ChatFlows 登录态已过期，重新使用账号密码登录并签到。');
-          loggedInThisRun = true;
-          outcome = performLoginAndOpenCheckIn();
-          if (outcome.kind === 'login_required') {
-            throw new Error('ChatFlows 重新登录后仍停留在登录页');
-          }
+          outcome = recoverAuth(
+            '识别到 ChatFlows 登录态已过期，刷新会话或重新登录后继续签到。',
+            'ChatFlows 重新登录后仍停留在登录页',
+          );
           continue;
         }
         throw new Error('ChatFlows 签到过程中登录态失效，回到了登录页');

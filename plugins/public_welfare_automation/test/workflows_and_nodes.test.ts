@@ -33,6 +33,9 @@ import {
   MODULE_SETTING_KEYRUO_PASSWORD,
   MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
   MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
+  MODULE_SETTING_LINUXDO_LOGIN_METHOD,
+  MODULE_SETTING_LINUXDO_PASSWORD,
+  MODULE_SETTING_LINUXDO_USERNAME,
   NODE_ANY_KEEPALIVE_DONE,
   NODE_BORING_CLOUD_COMPLETE,
   NODE_KEYRUO_COMPLETE,
@@ -58,6 +61,7 @@ import {
 } from '../src/nodes/keyruo.ts';
 import {
   chatflowsBadgeState,
+  classifyChatflowsLoginLanding,
   isChatflowsAuthExpiredMessage,
   cialloFirstBalanceAmount,
   parseChatflowsCheckInSnapshot,
@@ -73,7 +77,11 @@ import {
   turnstileFrameSnapshot,
   turnstilePhaseMessage,
 } from '../src/nodes/browser_helpers.ts';
-import { classifyLinuxDoOAuth, saveHcaptchaArtifact } from '../src/nodes/linuxdo_auth.ts';
+import {
+  authorizeLinuxDoOAuth,
+  classifyLinuxDoOAuth,
+  loginLinuxDo,
+} from '../src/nodes/linuxdo_auth.ts';
 import { handleSiteError } from '../src/runtime.ts';
 
 function toBase64(text: string): string {
@@ -492,6 +500,75 @@ describe('public_welfare_automation workflows and pure logic', () => {
     assert.equal(isChatflowsAuthExpiredMessage('请先登录'), true);
     assert.equal(isChatflowsAuthExpiredMessage('签到成功'), false);
 
+    const baseState = {
+      title: 'Dashboard - ChatflowsAI',
+      text: '',
+      ready: true,
+      readyState: 'complete',
+      loading: false,
+      pendingUrl: '',
+      lastNavigationError: '',
+      lastNavigationErrorUrl: '',
+    };
+    assert.equal(
+      classifyChatflowsLoginLanding(
+        { ...baseState, url: 'https://ai.chatflowsai.com/dashboard' },
+        () => false,
+        () => true,
+        true,
+      ),
+      'session_refreshed',
+    );
+    assert.equal(
+      classifyChatflowsLoginLanding(
+        { ...baseState, url: 'https://ai.chatflowsai.com/admin/dashboard' },
+        () => false,
+        () => true,
+        true,
+      ),
+      'session_refreshed',
+    );
+    assert.equal(
+      classifyChatflowsLoginLanding(
+        { ...baseState, url: 'https://ai.chatflowsai.com/dashboard' },
+        () => false,
+        () => true,
+        false,
+      ),
+      'pending',
+    );
+    assert.equal(
+      classifyChatflowsLoginLanding(
+        { ...baseState, url: 'https://ai.chatflowsai.com/login' },
+        () => true,
+        () => false,
+        true,
+      ),
+      'login_form',
+    );
+    assert.equal(
+      classifyChatflowsLoginLanding(
+        { ...baseState, url: 'https://ai.chatflowsai.com/dashboard', pendingUrl: 'https://ai.chatflowsai.com/login' },
+        () => false,
+        () => true,
+        true,
+      ),
+      'pending',
+    );
+    assert.throws(() =>
+      classifyChatflowsLoginLanding(
+        {
+          ...baseState,
+          url: 'about:neterror',
+          lastNavigationError: 'netReset',
+          lastNavigationErrorUrl: 'https://ai.chatflowsai.com/login',
+        },
+        () => false,
+        () => false,
+        true,
+      ),
+    );
+
     const snap = parseChatflowsCheckInSnapshot({
       url: 'https://ai.chatflowsai.com/checkin/',
       elements: [
@@ -536,46 +613,147 @@ describe('public_welfare_automation workflows and pure logic', () => {
     );
   });
 
-  it('encodes LinuxDo hCaptcha JSON artifacts as valid base64 without reading path', async () => {
-    const calls: Array<{ name: string; extension: string; payloadBase64: string }> = [];
-    const jpgBase64 = Buffer.from('fake-jpeg-bytes').toString('base64');
+  it('fills LinuxDo username and password before submitting and handles hCaptcha by plan mode vs manual signal', async () => {
+    const actions: Array<string> = [];
 
+    // 1. Password login fills username, then password, then clicks submit once (no VLM call).
     await withMockAm(
       {
-        'runtime.saveDebugArtifact': (params) => {
-          const p = params as { name: string; extension: string; payloadBase64: string };
-          calls.push(p);
-          return {
-            fileName: `${p.name}${p.extension}`,
-            scopeId: 'task_1_w1',
-            url: `/api/debug-artifacts/file?scopeId=task_1_w1&file=${p.name}${p.extension}`,
-          };
+        'browser.fill': (p) => {
+          const req = p as { selector?: string; value?: string };
+          actions.push(`fill:${req.selector}=${req.value}`);
+          return {};
+        },
+        'browser.click': (p) => {
+          const req = (p as { request?: { pattern?: string } }).request ?? {};
+          actions.push(`click:${req.pattern}`);
+          return { clicked: true };
         },
       },
       () => {
-        const ref = saveHcaptchaArtifact('linuxdo-hcaptcha-unsupported-round', {
-          round: 2,
-          challenge: { kind: 'canvas', imageBase64: jpgBase64 },
-          recognition: { action: 'unsupported' },
-          error: '未知题型：中文测试',
-        });
-        assert.equal(ref, 'linuxdo-hcaptcha-unsupported-round-2.json');
-        assert.equal(calls.length, 2);
+        loginLinuxDo(
+          {
+            handler: 'h',
+            task: {
+              config: {
+                runtime: { workflow: 'public_welfare_checkin' },
+                module: {
+                  [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                  [MODULE_SETTING_LINUXDO_USERNAME]: 'alice',
+                  [MODULE_SETTING_LINUXDO_PASSWORD]: 'secret-pass',
+                },
+              },
+            },
+          },
+          { id: 'node-1' },
+        );
+      },
+    );
+    assert.deepEqual(actions, [
+      'fill:#login-account-name=alice',
+      'fill:#login-account-password=secret-pass',
+      'click:^(登录|登陆|Log in|Sign in)$',
+    ]);
 
-        const jsonCall = calls[0];
-        assert.equal(jsonCall.name, 'linuxdo-hcaptcha-unsupported-round-2');
-        assert.equal(jsonCall.extension, '.json');
-        assert.equal(Buffer.from(jsonCall.payloadBase64, 'base64').toString('base64'), jsonCall.payloadBase64);
-        const decoded = JSON.parse(Buffer.from(jsonCall.payloadBase64, 'base64').toString('utf8'));
-        assert.deepEqual(decoded, {
-          captcha: { kind: 'canvas', imageBase64: jpgBase64 },
-          round: 2,
-          recognition: { action: 'unsupported' },
-          error: '未知题型：中文测试',
-        });
+    // 2. Plan mode enabled: hCaptcha throws immediately without waiting for manual signal.
+    let waitSignalCalls = 0;
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.getState': () => ({
+          url: 'https://linux.do/login',
+          title: 'LINUX DO',
+          text: '请完成人机验证',
+          ready: true,
+          readyState: 'complete',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.executeAction': () => ({ result: { present: true, checked: false, token: '' } }),
+        'browser.queryElements': () => ({ elements: [], url: 'https://linux.do/login' }),
+        'runtime.waitSignal': () => {
+          waitSignalCalls++;
+          return { signal: 'continue' };
+        },
+      },
+      () => {
+        assert.throws(
+          () =>
+            authorizeLinuxDoOAuth(
+              {
+                handler: 'h',
+                task: {
+                  config: {
+                    runtime: { workflow: 'public_welfare_checkin' },
+                    module: {
+                      [MODULE_SETTING_CHECKIN_PLAN_MODE]: true,
+                      [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                    },
+                  },
+                },
+              },
+              { id: 'node-1' },
+              {
+                targetName: 'AnyRouter',
+                openAuthorization: () => {},
+                authenticated: () => false,
+              },
+            ),
+          /LinuxDo 出现人机验证，需要人工处理，计划模式不等待人工处理/,
+        );
+        assert.equal(waitSignalCalls, 0);
+      },
+    );
 
-        assert.equal(calls[1].extension, '.jpg');
-        assert.equal(calls[1].payloadBase64, jpgBase64);
+    // 3. Plan mode disabled: hCaptcha waits for manual submit_information (continue) signal, then finishes.
+    let manualCompleted = false;
+    waitSignalCalls = 0;
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.getState': () => ({
+          url: manualCompleted ? 'https://anyrouter.top/profile' : 'https://linux.do/login',
+          title: manualCompleted ? 'AnyRouter' : 'LINUX DO',
+          text: manualCompleted ? '' : '请完成人机验证',
+          ready: true,
+          readyState: 'complete',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.executeAction': () => ({ result: { present: !manualCompleted, checked: false, token: '' } }),
+        'browser.queryElements': () => ({ elements: [], url: manualCompleted ? 'https://anyrouter.top/profile' : 'https://linux.do/login' }),
+        'runtime.waitSignal': () => {
+          waitSignalCalls++;
+          manualCompleted = true;
+          return { signal: 'continue' };
+        },
+      },
+      () => {
+        authorizeLinuxDoOAuth(
+          {
+            handler: 'h',
+            task: {
+              config: {
+                runtime: { workflow: 'public_welfare_checkin' },
+                module: {
+                  [MODULE_SETTING_CHECKIN_PLAN_MODE]: false,
+                  [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                },
+              },
+            },
+          },
+          { id: 'node-1' },
+          {
+            targetName: 'AnyRouter',
+            openAuthorization: () => {},
+            authenticated: (state) => state.url.includes('anyrouter.top/profile'),
+          },
+        );
+        assert.equal(waitSignalCalls, 1);
       },
     );
   });

@@ -820,7 +820,6 @@ export function modules(): ModuleDefinition[] {
           label: '公益站签到',
           runtimeRequirements: {
             browser: true,
-            hcaptchaSolver: true,
             protocol: true,
             proxy: true,
           },
