@@ -58,6 +58,7 @@ import {
 } from '../src/nodes/keyruo.ts';
 import {
   chatflowsBadgeState,
+  isChatflowsAuthExpiredMessage,
   cialloFirstBalanceAmount,
   parseChatflowsCheckInSnapshot,
   runAnyTimeLeadingZeroBits,
@@ -479,6 +480,9 @@ describe('public_welfare_automation workflows and pure logic', () => {
 
     assert.deepEqual(chatflowsBadgeState('可签到'), { checkedIn: false, canCheckIn: true, known: true });
     assert.deepEqual(chatflowsBadgeState('本轮已签到'), { checkedIn: true, canCheckIn: false, known: true });
+    assert.equal(isChatflowsAuthExpiredMessage('未登录或登录已过期'), true);
+    assert.equal(isChatflowsAuthExpiredMessage('请先登录'), true);
+    assert.equal(isChatflowsAuthExpiredMessage('签到成功'), false);
 
     const snap = parseChatflowsCheckInSnapshot({
       url: 'https://ai.chatflowsai.com/checkin/',
