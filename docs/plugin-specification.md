@@ -40,7 +40,7 @@
 - 单包体积与解压后总体积上限 **`64 MiB`**，文件总数上限 **`2048` 个**。
 - `manifest.assets` 声明的每个文件必须真实存在于包内；未声明的资产文件无法通过 `runtime.readAsset` 读取。
 
-### 2.3 宿主能力命名空间模型（27 个命名空间 / 252 项能力）
+### 2.3 宿主能力命名空间模型（27 个命名空间 / 260 项能力）
 
 - **21 个受控命名空间**（必须在 `manifest.capabilities` 中显式声明，否则调用返回 `CAPABILITY_DENIED`）：
   `http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
@@ -49,6 +49,7 @@
   - 方法：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
   - 注意：`am.log.*` 底层派发为 `runtime.log`，必须声明 `"runtime"`。
 - **`fs` 管理员专属限制**：`fs.mkdir` / `fs.writeFile` / `fs.appendFile` / `fs.stat` 仅允许**管理员全局插件**调用，普通用户与个人插件在网关层一律硬返 `FORBIDDEN`。涉及宿主机落盘的工作流必须同时标记 `adminOnly: true`。
+- **`browser.evalMainWorld` 来源门禁**：`browser.evalMainWorld` 以及通过 `browser.executeAction` 调用 `eval_main_world` 仅允许**管理员全局插件**或**官方仓库来源插件（`sourceKind == "official"`）**调用；普通用户上传或自定义 URL 安装的插件在网关/分发层一律硬返 `FORBIDDEN`。
 
 ---
 
@@ -103,7 +104,7 @@
 
 - **`TaskNodeRegistration.capabilities`（Runner 节点能力，仅限 11 项蛇形名称）**：
   `account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`。
-- **`manifest.capabilities`（Host 宿主能力命名空间，共 27 命名空间 / 252 项能力）**：
+- **`manifest.capabilities`（Host 宿主能力命名空间，共 27 命名空间 / 260 项能力）**：
   如 `http`、`controlNodes`、`totp`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` 等**仅能**写在 `manifest.capabilities` 中，严禁写入 `TaskNodeRegistration.capabilities`。
 
 ---

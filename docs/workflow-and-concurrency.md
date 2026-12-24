@@ -44,7 +44,7 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
 | **用途** | 声明工作流节点在任务运行期依赖的运行时能力 | 声明 `plugin.js` 运行时允许调用的 `am.<namespace>.*` 宿主 API |
 | **校验时机** | 插件加载时校验；**传入未收录标识会直接校验失败报错** | 每次 `am.<namespace>.*` 调用时校验，未声明返回 `CAPABILITY_DENIED` |
 | **规范写法** | 蛇形命名（`@am/compat` 的 `CAPABILITY.*`） | 驼峰命名（除全小写词外） |
-| **完整枚举（数量）** | **仅限以下 11 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 27 个命名空间（252 项能力）**：<br>• 21 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
+| **完整枚举（数量）** | **仅限以下 11 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 27 个命名空间（260 项能力）**：<br>• 21 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
 
 > **严禁混用提示**：
 > - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` **仅能**写在 `manifest.json` 的 `capabilities` 中，**绝不能**写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。

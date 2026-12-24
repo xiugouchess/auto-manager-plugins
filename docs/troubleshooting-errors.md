@@ -94,7 +94,7 @@
 | `EGRESS_PROXY_REQUIRED` / `EGRESS_PROXY_UNAVAILABLE` / `EGRESS_PROXY_ERROR` | 租户环境要求所有出站 HTTP 必须经由托管代理且当前无可用出口 | 确认账号/任务已绑定代理并在租户代理池中配置可用出口节点 |
 | `HOST_CALL_LIMIT` | 单次执行调用宿主机能力超过 `10,000` 次 | 检查 `while` / `waitUntil` 轮询循环是否缺少 `am.runtime.sleep({ ms })` 退避（允许 `0..600,000 ms`）或死循环无退出条件 |
 | `PAYLOAD_TOO_LARGE` | 单次能力 JSON 请求/响应超过 `16 MiB`，或 Blob 池总计超过 `64 MiB` | 下载大文件改用 `http.request({ responseMode: 'blob' })` + `blob.read` 分片；读取完毕后在 `finally` 中调用 `blob.delete` 释放配额 |
-| `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或管理员专属能力（如 `fs.*`、未授权的管理员 Resin） | 核对目标资源归属、插件 `audience`、工作流 `adminOnly` 与管理员权限 |
+| `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或受限能力（如仅管理员可用的 `fs.*`、仅管理员/官方来源插件可用的 `browser.evalMainWorld`、未授权的管理员 Resin） | 核对目标资源归属、插件 `sourceKind` / `audience`、工作流 `adminOnly` 与管理员权限 |
 | `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效、账号被其他任务占用）或插件注册表归属冲突（`RegistryConflictError`） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时记住 `expected` 省略与 `expected: null` 均匹配键不存在/已过期；加载期出现 `RegistryConflictError` 时排查全局唯一 ID 与 `accountFields` 归属 |
 | `PLUGIN_TASKS_RUNNING` | 覆盖上传、重载或卸载插件时仍有该插件的任务在运行（HTTP `409`） | 停止运行中任务后再更新，或仅在明确需要中止旧任务时传 `force=true` |
 | `PLUGIN_UPDATE_QUEUED` | 目标插件已在当前作用域更新队列中执行或排队时，触发了并发上传、URL 安装或重载（HTTP `409`） | 等待当前更新队列完成后重试，或查看队列状态避免并发覆盖 |
@@ -119,7 +119,7 @@
 
 ## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（27 个宿主命名空间，252 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
+- **区分 `manifest.capabilities`（27 个宿主命名空间，260 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
   - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 27 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 21 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **11 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。
