@@ -26,7 +26,6 @@ import {
   taskModuleConfig,
   taskProxyConfig,
 } from '../runtime.ts';
-import { isCanceledOrDeadline } from './browser_helpers.ts';
 
 const CASA_REQUEST_TIMEOUT_MS = 30_000;
 const CASA_USER_AGENT =
@@ -333,9 +332,6 @@ export function casaCheckIn(req: ExecuteNodeRequest): NodeOutcome {
     runCasaCheckIn(cfg.email, cfg.password, proxyBinding);
     return outcomeComplete();
   } catch (err) {
-    if (isCanceledOrDeadline(err)) {
-      throw err;
-    }
     const msg = err instanceof Error ? err.message : String(err);
     runtimeLog('error', `Casa 签到失败：${msg}`);
     return failedOutcome(err);

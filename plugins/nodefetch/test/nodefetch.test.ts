@@ -155,6 +155,14 @@ describe('node_fetch manifest, describe & config', () => {
   });
 });
 
+it('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const request = {} as Parameters<typeof runtime.taskExecutionID>[0];
+  assert.throws(() => runtime.taskExecutionID(request), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerID(request), /missing required task identity: workerId/);
+  assert.throws(() => runtime.parentTaskID(request), /missing required task identity: parentTaskId/);
+});
+
 describe('proxyscrape pure parsers, credential formatting & resin content', () => {
   it('derives deterministic password and extracts accountId/credentials/proxies', () => {
     const pw1 = proxyScrapePasswordForAccount({ pool: 'outlook', id: '1', email: 'A@b.com' });

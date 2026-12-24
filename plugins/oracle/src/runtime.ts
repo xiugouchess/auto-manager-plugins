@@ -60,15 +60,21 @@ export interface ProxyBinding {
 }
 
 export function taskWorkerId(task: TaskLike): string {
-  return String(task.runWorkerId ?? '').trim() || String(task.id ?? '').trim();
+  const id = String(task.runWorkerId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: runWorkerId');
+  return id;
 }
 
 export function parentTaskId(task: TaskLike): string {
-  return String(task.parentTaskId ?? '').trim() || String(task.id ?? '').trim();
+  const id = String(task.parentTaskId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: parentTaskId');
+  return id;
 }
 
 export function taskExecutionId(task: TaskLike): string {
-  return String(task.executionId ?? '').trim() || String(task.id ?? '').trim();
+  const id = String(task.executionId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: executionId');
+  return id;
 }
 
 export function errorMessageOf(err: unknown): string {

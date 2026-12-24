@@ -15,16 +15,6 @@ export interface ClientRule {
   prefixes: string[];
 }
 
-const LEGACY_DEFAULT_AGENTS = [
-  'codex-tui/0.144.6 (Mac OS 15.5.0; arm64) xterm-256color (codex-tui; 0.144.6)',
-  'claude-cli/2.1.215 (external, sdk-cli)',
-  'codex-tui/0.145.0 (Mac OS 15.5.0; arm64) xterm-256color (codex-tui; 0.145.0)',
-  'claude-cli/2.1.220 (external, sdk-cli)',
-  'codex-tui/0.152.1 (Mac OS 15.5.0; arm64) xterm-256color (codex-tui; 0.152.1)',
-  'codex-tui/0.153.4 (Mac OS 15.5.0; arm64) xterm-256color (codex-tui; 0.153.4)',
-  'claude-cli/2.1.236 (external, sdk-cli)',
-];
-
 const CLIENT_RULES: ClientRule[] = [
   {
     client: CLIENT_CLAUDE_CODE,
@@ -102,7 +92,7 @@ function isDefaultAgent(agent: string): boolean {
       return true;
     }
   }
-  return LEGACY_DEFAULT_AGENTS.includes(agent);
+  return false;
 }
 
 /**

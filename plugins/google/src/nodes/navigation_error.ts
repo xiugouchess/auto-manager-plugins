@@ -1,5 +1,4 @@
 import {
-  browserOpenURL,
   browserOpenURLNoWait,
   type BrowserActionResult,
   type BrowserState,
@@ -149,17 +148,9 @@ export function openGoogleURLWithNetworkProtocolRetry(
   try {
     return browserOpenURLNoWait(targetURL, node);
   } catch (err) {
-    // Fallback to openURL if openURLNoWait is unavailable, retrying once on transient nav error.
-    try {
-      return browserOpenURL(targetURL, node);
-    } catch (openErr) {
-      if (!isGoogleNetworkProtocolNavigationError(errorMessage(openErr))) {
-        throw openErr;
-      }
-      appendLog('info', `检测到浏览器网络协议错误（${String(targetURL).trim()}），正在自动刷新页面重试一次。`);
-      return browserOpenURL(targetURL, node);
-    }
-    void err;
+    if (!isGoogleNetworkProtocolNavigationError(errorMessage(err))) throw err;
+    appendLog('info', `检测到浏览器网络协议错误（${String(targetURL).trim()}），正在自动刷新页面重试一次。`);
+    return browserOpenURLNoWait(targetURL, node);
   }
 }
 

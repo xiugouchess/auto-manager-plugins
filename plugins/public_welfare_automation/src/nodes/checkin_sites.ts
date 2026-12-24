@@ -74,6 +74,7 @@ import {
   browserNodeQueryElements,
   browserNodeRemoveLocalStorage,
   browserNodeState,
+  type BrowserFollowContext,
   type BrowserElementSnapshot,
   type BrowserState,
   browserStateReadyForInteraction,
@@ -476,7 +477,7 @@ export function submitAnyRouterPasswordLogin(
 }
 
 function loginAnyRouterWithLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): void {
-  let source: ReturnType<typeof captureFollowContext> = null;
+  let source: BrowserFollowContext | null = null;
   const flow = {
     nodeId: req.nodeId,
     targetName: 'AnyRouter',

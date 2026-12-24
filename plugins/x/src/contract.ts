@@ -39,7 +39,6 @@ export const MODULE_SETTING_STATUS_FILTER_MODE = 'statusFilterMode';
 export const MODULE_SETTING_REGISTRATION_STATUS_FILTERS = 'registrationStatusFilters';
 export const MODULE_SETTING_RUN_MODE = 'runMode';
 export const MODULE_SETTING_PRIME_CLICK = 'primeClick';
-export const MODULE_SETTING_PROBE_MODE = 'probeMode';
 export const MODULE_SETTING_WORKBUDDY_HANDOFF = 'workBuddyHandoff';
 
 export const RUN_MODE_SINGLE = 'single';

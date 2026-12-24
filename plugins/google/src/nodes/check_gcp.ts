@@ -3,7 +3,7 @@ import {
   browserAddonsList,
   browserAddonsSetEnabled,
   browserClick,
-  browserExecuteAction,
+  browserClickAndFollow,
   browserGetNetworkState,
   browserGetState,
   browserQueryElements,
@@ -1024,27 +1024,17 @@ function openAndWaitGoogleCloudShellWithProxyFailover(task: RuntimeTask, node: C
 }
 
 function clickGoogleCloudShellVerify(node: ControlNode): void {
-  const topNode: ControlNode = { ...node, frameOrigin: undefined, frameSelector: undefined };
   const frameNode = googleCloudShellFrameNode(node);
   try {
-    const contextRes = browserExecuteAction('capture_follow_context', {}, 20_000, topNode) as
-      | { result?: Record<string, unknown> }
-      | Record<string, unknown>
-      | undefined;
-    const rawResult =
-      contextRes && typeof contextRes === 'object' && 'result' in contextRes && contextRes.result
-        ? (contextRes.result as Record<string, unknown>)
-        : ((contextRes ?? {}) as Record<string, unknown>);
-    const followParams: Record<string, unknown> = { ...rawResult, timeoutMs: 15_000 };
-    browserClick(
+    browserClickAndFollow(
       {
         selector: GOOGLE_CLOUD_SHELL_DIALOG_BUTTON_SELECTOR,
         pattern: GOOGLE_CLOUD_SHELL_VERIFY_PATTERN,
         method: 'human',
       },
+      15_000,
       frameNode,
     );
-    browserExecuteAction('wait_follow', followParams, 16_000, topNode);
   } catch (err) {
     throw new Error(`点击 Cloud Shell Verify 并跟随新页面失败: ${errorMessage(err)}`);
   }

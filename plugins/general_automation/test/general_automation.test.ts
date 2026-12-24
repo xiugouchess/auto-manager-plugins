@@ -368,6 +368,14 @@ describe('general_automation manifest, describe & config', () => {
     });
   });
 });
+
+it('task identity helpers require worker, execution, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const request = {} as Parameters<typeof runtime.taskWorkerID>[0];
+  assert.throws(() => runtime.taskWorkerID(request), /missing required task identity: workerId/);
+  assert.throws(() => runtime.taskExecutionID(request), /missing required task identity: executionId/);
+  assert.throws(() => runtime.parentTaskID(request), /missing required task identity: parentTaskId/);
+});
 describe('resin ipinfo parsers', () => {
   it('parses IPPure and ping0 samples accurately and rejects empty/anycast/challenge pages', () => {
     const ipPureText = [

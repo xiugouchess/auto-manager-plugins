@@ -84,7 +84,7 @@ if (found.state === 'ready') {
 - **站点数据清理边界**：全量清空整个档案在底座档案管理中执行；任务内按明确域名清理站点数据请使用 `browser.clearCookies` / `browser.removeLocalStorage` / `webSession.saveWithRemovedSites`（均受 `ownerScope` 租户隔离）。
 - **页面内上下文请求**：`browser.pageFetch({ node, request })` 与 `browser.fetchJSON({ node, request })` 直接在页面 JS 上下文发送 `fetch()`，自动携带页面的 TLS 指纹、Cookie 与同源头信息。
 - **内置验证码求解器**：
-  - `browser.solveTurnstile({ node, request })`：支持页面已有挂件（`mode: 'existing_page'`，含 `presentation: 'embedded' | 'popup'`）与预置挂件（`mode: 'prepared_widget'`，传 `siteKey` 与 `allowedOrigin`），通过 `clickMethod`（`'dom' | 'native' | 'human' | 'vnc'`）指定交互方式并按返回字段 `phase === 'token_ready'` 判断结果（完整参数与返回字段见 [网络、浏览器与会话 API](../api-reference/network-and-browser.md)）
+  - `browser.solveTurnstile({ node, request })`：支持页面已有挂件（`mode: 'existing_page'`，含 `presentation: 'embedded' | 'popup'`）与预置挂件（`mode: 'prepared_widget'`，传 `siteKey` 与 `allowedOrigin`），通过 `clickMethod`（`'dom' | 'native' | 'human' | 'vnc'`）指定交互方式；`embedded`/`popup` 成功返回 `phase === 'token_ready'`，`existing_page` + `embedded` 的整页拦截返回 `phase === 'page_ready'`，允许无挑战时返回 `phase === 'not_present'`，Cloudflare 封禁页 `#cf-error-details` 抛错（完整参数与返回字段见 [网络、浏览器与会话 API](../api-reference/network-and-browser.md)）
   - `browser.solveRecaptchaV2({ node, request, profile? })`：自动触发 reCAPTCHA v2 校验与图片九宫格交互
   - `browser.solveHcaptcha({ node, request })` / `browser.inspectHcaptcha({ node, request })`：驱动 hCaptcha 识别与刷新闭环
 - **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。

@@ -17,7 +17,6 @@ import {
   HANDLER_PERSIST_ACCOUNT,
   HANDLER_SUBMIT_EMAIL,
   MODULE_SETTING_PRIME_CLICK,
-  MODULE_SETTING_PROBE_MODE,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_RUN_MODE,
   MODULE_SETTING_STATUS_FILTER_MODE,
@@ -136,39 +135,37 @@ test('describe exports x module, taskType, accountFields, 12 nodes, and transiti
   assert.deepEqual(findTr(NODE_VERIFY_EMAIL_CODE, SIGNAL_PROFILE_REQUIRED)?.skipNodeIds, [NODE_BIRTHDAY]);
 });
 
-test('config normalization migrates legacy probeMode, normalizes switches, and preserves primeProxy', () => {
+test('config normalization normalizes run mode and switches, and preserves primeProxy', () => {
   const { plugin } = loadPluginForTest(xPlugin);
   const def = defaultConfig();
   validateConfig(def);
 
-  const legacyFalse = normalizeConfig({
+  const single = normalizeConfig({
     module: {
-      [MODULE_SETTING_PROBE_MODE]: 'false',
+      [MODULE_SETTING_RUN_MODE]: 'single',
       [MODULE_SETTING_REGISTRATION_STATUS_FILTERS]: [ACCOUNT_REGISTRATION_PENDING],
       [MODULE_SETTING_STATUS_FILTER_MODE]: 'include',
       [MODULE_SETTING_WORKBUDDY_HANDOFF]: 'false',
     },
   });
-  validateConfig(legacyFalse);
-  assert.equal((legacyFalse.module as Record<string, unknown>)[MODULE_SETTING_RUN_MODE], RUN_MODE_SINGLE);
-  assert.equal((legacyFalse.module as Record<string, unknown>)[MODULE_SETTING_WORKBUDDY_HANDOFF], false);
-  assert.equal((legacyFalse.module as Record<string, unknown>)[MODULE_SETTING_PROBE_MODE], undefined);
-  assert.equal((legacyFalse[PROXY_SCOPE_PRIME] as Record<string, unknown>).source, 'none');
+  validateConfig(single);
+  assert.equal((single.module as Record<string, unknown>)[MODULE_SETTING_RUN_MODE], RUN_MODE_SINGLE);
+  assert.equal((single.module as Record<string, unknown>)[MODULE_SETTING_WORKBUDDY_HANDOFF], false);
+  assert.equal((single[PROXY_SCOPE_PRIME] as Record<string, unknown>).source, 'none');
 
-  const legacyTrue = normalizeConfig({
+  const rotate = normalizeConfig({
     module: {
-      [MODULE_SETTING_PROBE_MODE]: 'true',
+      [MODULE_SETTING_RUN_MODE]: 'rotate',
       [MODULE_SETTING_PRIME_CLICK]: '1',
     },
   });
-  validateConfig(legacyTrue);
-  assert.equal((legacyTrue.module as Record<string, unknown>)[MODULE_SETTING_RUN_MODE], RUN_MODE_ROTATE);
-  assert.equal((legacyTrue.module as Record<string, unknown>)[MODULE_SETTING_PRIME_CLICK], true);
+  validateConfig(rotate);
+  assert.equal((rotate.module as Record<string, unknown>)[MODULE_SETTING_RUN_MODE], RUN_MODE_ROTATE);
+  assert.equal((rotate.module as Record<string, unknown>)[MODULE_SETTING_PRIME_CLICK], true);
 
   const explicitDual = normalizeConfig({
     module: {
       [MODULE_SETTING_RUN_MODE]: 'dual',
-      [MODULE_SETTING_PROBE_MODE]: true,
     },
     [PROXY_SCOPE_PRIME]: { source: 'resin', rotationInterval: 0 },
   });
@@ -253,6 +250,9 @@ test('page classifier, pool filter builder, and random credential generators pre
 
   const poolReq = xAccountPoolRequestForTask({
     id: 'task-x-1',
+    runWorkerId: 'worker-x-1',
+    parentTaskId: 'task-x-1',
+    executionId: 'exec-x-1',
     moduleId: TASK_TYPE_X,
     config: {
       account: { source: 'outlook', accountSelectionMode: 'auto', statusFilters: ['normal'] },
@@ -307,6 +307,9 @@ test('initialize skips already_registered accounts, and persist-account/complete
 
   const task = {
     id: 'task-x-already',
+    runWorkerId: 'worker-x-already',
+    parentTaskId: 'task-x-already',
+    executionId: 'task-x-already',
     moduleId: MODULE_X,
     config: defaultConfig(),
   };
@@ -584,4 +587,11 @@ test('executeNode forwards concurrent workerId/executionId/parentTaskId and avoi
   assert.equal(releasedTaskProxy, 0);
   assert.equal(releasedAccounts.length, 1);
   assert.equal((releasedAccounts[0] as { taskId?: string }).taskId, 'worker-x-2');
+});
+
+test('task identity helpers require all top-level task identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  assert.throws(() => runtime.taskWorkerId({}), /missing required task identity: runWorkerId/);
+  assert.throws(() => runtime.parentTaskId({}), /missing required task identity: parentTaskId/);
+  assert.throws(() => runtime.taskExecutionId({}), /missing required task identity: executionId/);
 });

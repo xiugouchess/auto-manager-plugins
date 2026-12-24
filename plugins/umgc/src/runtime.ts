@@ -1,5 +1,4 @@
 import {
-  isErrorCode,
   outcomeComplete,
   outcomeFailed,
   outcomeSignal,
@@ -345,10 +344,6 @@ export function umgcNodeHandler(
     try {
       outcome = execute(req, resources);
     } catch (err) {
-      if (isCanceledOrDeadline(err)) {
-        resources.flush();
-        throw err;
-      }
       failure = err instanceof Error ? err : new Error(String(err));
       outcome = failedOutcome(failure);
     }
@@ -399,25 +394,25 @@ export function taskProxyConfig(req: ExecuteNodeRequest): Record<string, unknown
 }
 
 export function taskWorkerId(req: ExecuteNodeRequest): string {
-  return (
-    String(req.workerId ?? '').trim() ||
-    String(req.task?.workerId ?? '').trim() ||
-    String(req.executionId ?? '').trim() ||
-    String(req.task?.executionId ?? '').trim() ||
-    String(req.task?.id ?? '').trim() ||
-    'umgc-worker'
-  );
+  const id = String(req.workerId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: workerId');
+  return id;
 }
 
 export function taskExecutionId(req: ExecuteNodeRequest): string {
-  return String(req.executionId ?? req.task?.executionId ?? req.task?.id ?? '').trim();
+  const id = String(req.executionId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: executionId');
+  return id;
 }
 
 export function parentTaskId(req: ExecuteNodeRequest): string {
-  return String(req.parentTaskId ?? req.task?.parentTaskId ?? req.task?.id ?? '').trim();
+  const id = String(req.parentTaskId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: parentTaskId');
+  return id;
 }
 
 export function taskLeaseId(req: ExecuteNodeRequest): string {
+  // Browser and proxy leases are isolated by task execution.
   return taskExecutionId(req);
 }
 
@@ -668,10 +663,6 @@ export function identityAccountValues(runState: UMGCApplyRuntimeState): Record<s
     [ACCOUNT_FIELD_BIRTHDATE]: String(runState.birthdate ?? ''),
     [ACCOUNT_FIELD_NATIONAL_ID]: String(runState.nationalId ?? ''),
   };
-}
-
-export function isCanceledOrDeadline(err: unknown): boolean {
-  return isErrorCode(err, 'CANCELED') || isErrorCode(err, 'DEADLINE_EXCEEDED');
 }
 
 // --- Browser Transition & DOM Helpers ---

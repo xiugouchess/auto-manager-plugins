@@ -477,6 +477,8 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         const task = {
           id: 't-course',
           executionId: 'e-course',
+          workerId: 'w-course',
+          parentTaskId: 't-course',
           moduleId: MODULE_UMGC,
           config: {
             runtime: { workflow: WORKFLOW_UMGC_SELECT_COURSE },
@@ -490,12 +492,13 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
             },
           },
         };
+        const request = { task, workerId: 'w-course', executionId: 'e-course', parentTaskId: 't-course' };
 
         // 1. Initialize & bind local QR -> TOTP secret
-        const initOut = umgcPlugin.executeNode?.({ handler: HANDLER_SELECT_COURSE_INITIALIZE, task });
+        const initOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE });
         assert.equal(initOut?.status, 'complete', initOut?.resultMessage);
 
-        const bindOut = umgcPlugin.executeNode?.({ handler: HANDLER_SETUP_AUTHENTICATOR, task });
+        const bindOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SETUP_AUTHENTICATOR });
         assert.equal(bindOut?.status, 'complete', bindOut?.resultMessage);
         assert.equal(bindOut?.signal, SIGNAL_PORTAL_READY);
         assert.equal(storedSecret, 'JBSWY3DPEHPK3PXP');
@@ -505,7 +508,7 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         const completeOut = umgcPlugin.executeNode?.({
           handler: HANDLER_SELECT_COURSE_COMPLETE,
           nodeId: NODE_COMPLETE,
-          task,
+          ...request,
         });
         assert.equal(completeOut?.resultCode, 'success');
 
@@ -513,8 +516,8 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         state.clear();
         filledValues.length = 0;
         currentPage = 'signin_otc';
-        assert.equal(umgcPlugin.executeNode?.({ handler: HANDLER_SELECT_COURSE_INITIALIZE, task })?.status, 'complete');
-        const signOut = umgcPlugin.executeNode?.({ handler: HANDLER_SIGN_IN, task });
+        assert.equal(umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE })?.status, 'complete');
+        const signOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SIGN_IN });
         assert.equal(signOut?.status, 'complete');
         assert.equal(signOut?.signal, SIGNAL_PORTAL_READY);
         assert.ok(filledValues.some((f) => f.selector === '#idTxtBx_SAOTCC_OTC' && f.value === '654321'));
@@ -523,8 +526,8 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         storedSecret = '';
         state.clear();
         currentPage = 'signin_otc';
-        assert.equal(umgcPlugin.executeNode?.({ handler: HANDLER_SELECT_COURSE_INITIALIZE, task })?.status, 'complete');
-        const missingOut = umgcPlugin.executeNode?.({ handler: HANDLER_SIGN_IN, task });
+        assert.equal(umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE })?.status, 'complete');
+        const missingOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SIGN_IN });
         assert.equal(missingOut?.status, 'failed');
         assert.match(String(missingOut?.resultMessage ?? ''), /totp_secret|TOTP/);
       },

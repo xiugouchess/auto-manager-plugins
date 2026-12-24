@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { describe, it } from 'node:test';
+import { AmError } from '@am/sdk';
 import { withMockAm } from '@am/sdk/testing';
 import {
   HANDLER_ANY_KEEPALIVE,
@@ -78,20 +79,15 @@ import {
   submitAnyRouterPasswordLogin,
 } from '../src/nodes/checkin_sites.ts';
 import {
-  DEFAULT_TURNSTILE_CLICK_METHOD,
-  classifyTurnstileFrameText,
-  isTurnstileInspectionRetryable,
   quotaCurrency,
-  solveFullPageTurnstileChallenge,
-  turnstileFrameSnapshot,
-  turnstilePhaseMessage,
+  turnstileResultOutcome,
 } from '../src/nodes/browser_helpers.ts';
 import {
   authorizeLinuxDoOAuth,
-  classifyLinuxDoOAuth,
+  isLinuxDoCaptchaText,
   loginLinuxDo,
 } from '../src/nodes/linuxdo_auth.ts';
-import { handleSiteError } from '../src/runtime.ts';
+import { handleSiteError, parentTaskId, taskExecutionId, taskWorkerId, waitSignalForContinue } from '../src/runtime.ts';
 
 function toBase64(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64');
@@ -460,13 +456,23 @@ describe('public_welfare_automation workflows and pure logic', () => {
           HANDLER_KEYRUO_PERSIST,
           HANDLER_KEYRUO_PUSH_SUB2API,
         ]) {
-          const res = publicWelfarePlugin.executeNode?.({ handler, nodeId: 'n', task });
+          const res = publicWelfarePlugin.executeNode?.({
+            handler,
+            nodeId: 'n',
+            task,
+            workerId: 'w-k',
+            executionId: 'e-k',
+            parentTaskId: 'p-k',
+          });
           assert.equal(res?.status, 'complete', `${handler} failed: ${res?.resultMessage}`);
         }
         const done = publicWelfarePlugin.executeNode?.({
           handler: HANDLER_KEYRUO_COMPLETE,
           nodeId: NODE_KEYRUO_COMPLETE,
           task,
+          workerId: 'w-k',
+          executionId: 'e-k',
+          parentTaskId: 'p-k',
         });
         assert.equal(done?.resultCode, 'success');
         assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_OPENAI_KEY && u.value === 'sk-keyruo-openai'));
@@ -483,12 +489,18 @@ describe('public_welfare_automation workflows and pure logic', () => {
           handler: HANDLER_KEYRUO_INITIALIZE,
           nodeId: 'keyruo-initialize',
           task: taskFailed,
+          workerId: 'w-k',
+          executionId: 'e-k',
+          parentTaskId: 'p-k',
         });
         assert.equal(initFailed?.status, 'complete');
         const doneFailed = publicWelfarePlugin.executeNode?.({
           handler: HANDLER_KEYRUO_COMPLETE,
           nodeId: NODE_KEYRUO_COMPLETE,
           task: taskFailed,
+          workerId: 'w-k',
+          executionId: 'e-k',
+          parentTaskId: 'p-k',
         });
         assert.equal(doneFailed?.resultCode, 'failure');
         assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_FAILED));
@@ -886,6 +898,8 @@ describe('public_welfare_automation workflows and pure logic', () => {
     const fieldValues = new Map<string, string>();
     await withMockAm(
       {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => ({ phase: 'rejected' }),
         'runtime.sleep': () => ({}),
         'browser.fill': (p) => {
           const req = p as { selector?: string; value?: string };
@@ -953,6 +967,11 @@ describe('public_welfare_automation workflows and pure logic', () => {
     let waitSignalCalls = 0;
     await withMockAm(
       {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => {
+          throw new AmError('CAPABILITY_UNAVAILABLE', 'browser.solveHcaptcha unavailable');
+        },
+        'browser.getHcaptchaToken': () => ({ present: true, checked: false, token: '' }),
         'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
         'browser.getState': () => ({
           url: 'https://linux.do/login',
@@ -965,7 +984,6 @@ describe('public_welfare_automation workflows and pure logic', () => {
           lastNavigationError: '',
           lastNavigationErrorUrl: '',
         }),
-        'browser.executeAction': () => ({ result: { present: true, checked: false, token: '' } }),
         'browser.queryElements': () => ({ elements: [], url: 'https://linux.do/login' }),
         'runtime.waitSignal': () => {
           waitSignalCalls++;
@@ -1006,6 +1024,11 @@ describe('public_welfare_automation workflows and pure logic', () => {
     waitSignalCalls = 0;
     await withMockAm(
       {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => {
+          throw new AmError('CAPABILITY_UNAVAILABLE', 'browser.solveHcaptcha unavailable');
+        },
+        'browser.getHcaptchaToken': () => ({ present: !manualCompleted, checked: false, token: '' }),
         'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
         'browser.getState': () => ({
           url: manualCompleted ? 'https://anyrouter.top/profile' : 'https://linux.do/login',
@@ -1018,7 +1041,6 @@ describe('public_welfare_automation workflows and pure logic', () => {
           lastNavigationError: '',
           lastNavigationErrorUrl: '',
         }),
-        'browser.executeAction': () => ({ result: { present: !manualCompleted, checked: false, token: '' } }),
         'browser.queryElements': () => ({ elements: [], url: manualCompleted ? 'https://anyrouter.top/profile' : 'https://linux.do/login' }),
         'runtime.waitSignal': () => {
           waitSignalCalls++;
@@ -1050,6 +1072,63 @@ describe('public_welfare_automation workflows and pure logic', () => {
         assert.equal(waitSignalCalls, 1);
       },
     );
+
+    let captchaPassed = false;
+    let solveHcaptchaCalls = 0;
+    waitSignalCalls = 0;
+    await withMockAm(
+      {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => {
+          solveHcaptchaCalls++;
+          captchaPassed = true;
+          return { phase: 'passed' };
+        },
+        'browser.getHcaptchaToken': () => ({ present: !captchaPassed, checked: false, token: '' }),
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.getState': () => ({
+          url: captchaPassed ? 'https://anyrouter.top/profile' : 'https://linux.do/login',
+          title: captchaPassed ? 'AnyRouter' : 'LINUX DO',
+          text: captchaPassed ? '' : '请完成人机验证',
+          ready: true,
+          readyState: 'complete',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.queryElements': () => ({ elements: [] }),
+        'runtime.waitSignal': () => {
+          waitSignalCalls++;
+          return { signal: 'continue' };
+        },
+      },
+      () => {
+        authorizeLinuxDoOAuth(
+          {
+            handler: 'h',
+            task: {
+              config: {
+                runtime: { workflow: 'public_welfare_checkin' },
+                module: {
+                  [MODULE_SETTING_CHECKIN_PLAN_MODE]: true,
+                  [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'password',
+                },
+              },
+            },
+          },
+          { id: 'node-1' },
+          {
+            targetName: 'AnyRouter',
+            openAuthorization: () => {},
+            authenticated: (state) => state.url.includes('anyrouter.top/profile'),
+          },
+        );
+      },
+    );
+    assert.equal(solveHcaptchaCalls, 1);
+    assert.equal(captchaPassed, true);
+    assert.equal(waitSignalCalls, 0);
   });
 
   it('waits for AnyRouter sign-in form, verifies username/password fill with Escape, and submits Sign in', async () => {
@@ -1147,6 +1226,9 @@ describe('public_welfare_automation workflows and pure logic', () => {
 
     await withMockAm(
       {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => ({ phase: 'rejected' }),
+        'browser.getHcaptchaToken': () => ({ present: submitCount > 0 && nowMs - submittedAtMs >= 1_400, checked: false, token: '' }),
         'runtime.now': () => ({ unixMs: nowMs }),
         'runtime.sleep': (p) => {
           const ms = Number((p as { ms?: number }).ms ?? 0);
@@ -1268,6 +1350,9 @@ describe('public_welfare_automation workflows and pure logic', () => {
     const refreshTimes: number[] = [];
     await withMockAm(
       {
+        'browser.solveTurnstile': () => ({ phase: 'not_present' }),
+        'browser.solveHcaptcha': () => ({ phase: 'rejected' }),
+        'browser.getHcaptchaToken': () => ({ present: false, checked: false, token: '' }),
         'runtime.now': () => ({ unixMs: nowMs }),
         'runtime.sleep': (p) => {
           const ms = Number((p as { ms?: number }).ms ?? 0);
@@ -1327,271 +1412,135 @@ describe('public_welfare_automation workflows and pure logic', () => {
     assert.ok(nowMs - 1_700_000_000_000 >= 90_000, 'expected full 45s wait after refresh before failing');
   });
 
-  it('classifies Turnstile frames, defaults click method to native, and completes full-page challenge via pageReady without token', async () => {
-    assert.equal(DEFAULT_TURNSTILE_CLICK_METHOD, 'native');
-    assert.equal(turnstilePhaseMessage('page_ready', 1), '验证后的页面已就绪。');
-    assert.equal(turnstilePhaseMessage('awaiting_transition', 2), '第2次点击已完成。');
-    assert.equal(isTurnstileInspectionRetryable(new Error('Execution context was destroyed')), true);
-    assert.equal(isTurnstileInspectionRetryable(new Error('Actor destroyed before query')), true);
-    assert.equal(isTurnstileInspectionRetryable(new Error('permission denied')), false);
-
-    assert.equal(classifyTurnstileFrameText('verify you are human', false).phase, 'ready');
-    assert.equal(classifyTurnstileFrameText('verifying...', false).phase, 'verifying');
-    assert.equal(classifyTurnstileFrameText('challenge failed', false).phase, 'rejected');
-    assert.equal(classifyTurnstileFrameText('expired', false).phase, 'expired');
-
-    const missingSnap = turnstileFrameSnapshot({ url: 'https://connect.linux.do/oauth2/authorize', frameCount: 0, frames: [] });
-    assert.equal(missingSnap.phase, 'not_present');
-
-    const invisibleSnap = turnstileFrameSnapshot({
-      url: 'https://connect.linux.do/oauth2/authorize',
-      frameCount: 1,
-      frames: [
-        {
-          url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/ov2/av0/rch',
-          readable: false,
-          text: '',
-          matchedSelectors: [],
-          viewportWidth: 1,
-          viewportHeight: 1,
-          targetFound: false,
-          targetSelector: '',
-        },
-      ],
+  it('enforces the host Turnstile result contract and recognizes only explicit hCaptcha text', async () => {
+    assert.deepEqual(turnstileResultOutcome({ phase: 'token_ready', token: 'token-1' }), {
+      passed: true,
+      absent: false,
+      token: 'token-1',
     });
-    assert.equal(invisibleSnap.invisible, true);
-    assert.equal(invisibleSnap.phase, 'unreadable');
-
-    const geomSnap = turnstileFrameSnapshot({
-      url: 'https://connect.linux.do/oauth2/authorize',
-      frameCount: 1,
-      frames: [
-        {
-          url: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/ov2/av0/rch',
-          readable: false,
-          text: '',
-          matchedSelectors: [],
-          viewportWidth: 300,
-          viewportHeight: 65,
-          targetFound: false,
-          targetSelector: '',
-        },
-      ],
+    assert.deepEqual(turnstileResultOutcome({ phase: 'page_ready' }), {
+      passed: true,
+      absent: false,
+      token: '',
     });
-    assert.equal(geomSnap.phase, 'ready');
-    assert.equal(geomSnap.geometryDerived, true);
-    assert.equal(geomSnap.invisible, false);
+    assert.deepEqual(turnstileResultOutcome({ phase: 'not_present' }, true), {
+      passed: false,
+      absent: true,
+      token: '',
+    });
+    assert.throws(() => turnstileResultOutcome({ phase: 'not_present' }), /turnstile phase=not_present/);
+    assert.throws(() => turnstileResultOutcome({ solved: true }), /turnstile verification failed/);
+    assert.throws(() => turnstileResultOutcome({ passed: true }), /turnstile verification failed/);
+    assert.throws(() => turnstileResultOutcome({ outcome: 'passed' }), /turnstile verification failed/);
 
-    // Full-page challenge: click native -> page reloads into LinuxDo OAuth authorize page
-    // with no cf-turnstile-response token and 0 CF frames -> returns page_ready immediately.
-    let nowMs = 1_700_000_000_000;
-    let clicks = 0;
-    let loadingReads = 0;
-    const clickMethods: string[] = [];
-    const phases: string[] = [];
+    assert.equal(isLinuxDoCaptchaText('verify you are human'), false);
+    assert.equal(isLinuxDoCaptchaText('人机验证'), false);
+    assert.equal(isLinuxDoCaptchaText('hCaptcha challenge'), true);
 
+    let turnstileCalls = 0;
     await withMockAm(
       {
-        'runtime.now': () => ({ unixMs: nowMs }),
-        'runtime.sleep': (p) => {
-          const ms = Number((p as { ms?: number }).ms ?? 0);
-          nowMs += ms;
-          return { sleptMs: ms };
-        },
-        'browser.getState': () => {
-          if (clicks > 0) {
-            loadingReads++;
-            return {
-              url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-              title: 'LINUX DO Connect',
-              readyState: loadingReads === 1 ? 'loading' : 'complete',
-              pendingUrl: '',
-              lastNavigationError: '',
-              lastNavigationErrorUrl: '',
-              text: '允许',
-            };
-          }
-          return {
-            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-            title: 'Just a moment...',
-            readyState: 'complete',
-            pendingUrl: '',
-            lastNavigationError: '',
-            lastNavigationErrorUrl: '',
-            text: '',
-          };
-        },
-        'browser.frames.inspect': () => {
-          if (clicks > 0) {
-            return { url: 'https://connect.linux.do/oauth2/authorize?client_id=test', frameCount: 0, frames: [] };
-          }
-          return {
-            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-            frameCount: 1,
-            frames: [
-              {
-                url: 'https://challenges.cloudflare.com/turnstile',
-                readable: true,
-                text: 'Verify you are human',
-                matchedSelectors: ['input[type="checkbox"]'],
-                viewportWidth: 300,
-                viewportHeight: 65,
-                targetFound: true,
-                targetSelector: 'input[type="checkbox"]',
-              },
-            ],
-          };
-        },
-        'browser.frames.click': (p) => {
-          const req = (p as { request?: { method?: string } }).request ?? {};
-          clickMethods.push(String(req.method ?? ''));
-          clicks++;
-          return { clicked: true, frameCount: 1 };
-        },
-      },
-      () => {
-        const res = solveFullPageTurnstileChallenge(
-          { id: 'node-1' },
-          {
-            clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
-            timeoutMs: 10_000,
-            pollIntervalMs: 100,
-            transitionMs: 1000,
-            pageReady: (state) => state.title === 'LINUX DO Connect',
-            observe: (obs) => phases.push(obs.phase),
-          },
-        );
-        assert.equal(res.phase, 'page_ready');
-        assert.equal(res.clickAttempts, 1);
-        assert.equal(res.effectiveClickAttempts, 1);
-        assert.deepEqual(clickMethods, ['native']);
-        assert.ok(phases.includes('page_ready'));
-      },
-    );
-
-    // Exhausted clicks must fail loudly (not silently succeed), and auto-pass without clicks succeeds on pageReady.
-    nowMs = 1_700_000_000_000;
-    let exhaustedClicks = 0;
-    await withMockAm(
-      {
-        'runtime.now': () => ({ unixMs: nowMs }),
-        'runtime.sleep': (p) => {
-          const ms = Number((p as { ms?: number }).ms ?? 0);
-          nowMs += ms;
-          return { sleptMs: ms };
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.solveTurnstile': (payload) => {
+          turnstileCalls++;
+          const request = (payload as { request?: Record<string, unknown> }).request ?? {};
+          assert.equal(request.mode, 'existing_page');
+          assert.equal(request.allowNotPresent, true);
+          return { phase: 'page_ready' };
         },
         'browser.getState': () => ({
-          url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-          title: 'Just a moment...',
+          url: 'https://anyrouter.top/profile',
+          title: 'AnyRouter',
+          text: '',
           readyState: 'complete',
           pendingUrl: '',
           lastNavigationError: '',
           lastNavigationErrorUrl: '',
-          text: '',
         }),
-        'browser.frames.inspect': () => ({
-          url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-          frameCount: 1,
-          frames: [
-            {
-              url: 'https://challenges.cloudflare.com/turnstile',
-              readable: true,
-              text: 'Verify you are human',
-              matchedSelectors: ['input[type="checkbox"]'],
-              viewportWidth: 300,
-              viewportHeight: 65,
-              targetFound: true,
-              targetSelector: 'input[type="checkbox"]',
-            },
-          ],
-        }),
-        'browser.frames.click': () => {
-          exhaustedClicks++;
-          return { clicked: true, frameCount: 1 };
-        },
       },
       () => {
-        assert.throws(
-          () =>
-            solveFullPageTurnstileChallenge(
-              { id: 'node-1' },
-              {
-                maxClicks: 2,
-                timeoutMs: 30_000,
-                pollIntervalMs: 100,
-                transitionMs: 300,
-                pageReady: () => false,
-              },
-            ),
-          /Turnstile input did not change challenge state.*clicks=2/,
+        authorizeLinuxDoOAuth(
+          {
+            handler: 'h',
+            task: { config: { runtime: { workflow: 'public_welfare_checkin' }, module: { [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'manual' } } },
+          },
+          { id: 'node-1' },
+          {
+            targetName: 'AnyRouter',
+            openAuthorization: () => {},
+            authenticated: () => true,
+          },
         );
-        assert.equal(exhaustedClicks, 2);
       },
     );
+    assert.equal(turnstileCalls, 1);
 
-    // classifyLinuxDoOAuth: authorization page with visible Allow button is classified as 'authorization'
-    // even if a challenge script tag lingers, whereas a 'Just a moment...' title is always 'cloudflare'.
+    let allowClicked = false;
+    turnstileCalls = 0;
     await withMockAm(
       {
         'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
-        'browser.executeAction': () => ({ result: { present: false, checked: false, token: '' } }),
-        'browser.queryElements': (p) => {
-          const q = (p as { query?: { selector?: string; pattern?: string } }).query ?? {};
-          const sel = String(q.selector ?? '');
-          if (sel.includes('chl_page')) {
-            return { elements: [{ tag: 'script' }], url: 'https://connect.linux.do/oauth2/authorize' };
-          }
-          if (q.pattern && sel.includes('button')) {
-            return { elements: [{ tag: 'button', text: '允许', enabled: true, visible: true }], url: 'https://connect.linux.do/oauth2/authorize' };
-          }
-          return { elements: [], url: 'https://connect.linux.do/oauth2/authorize' };
+        'browser.solveTurnstile': () => {
+          turnstileCalls++;
+          return { phase: turnstileCalls === 1 ? 'not_present' : 'page_ready' };
+        },
+        'browser.getState': () => ({
+          url: allowClicked ? 'https://anyrouter.top/profile' : 'https://connect.linux.do/oauth2/authorize',
+          title: allowClicked ? 'AnyRouter' : 'LINUX DO Connect',
+          text: allowClicked ? '' : '授权应用访问',
+          readyState: 'complete',
+          pendingUrl: '',
+          lastNavigationError: '',
+          lastNavigationErrorUrl: '',
+        }),
+        'browser.getHcaptchaToken': () => ({ present: false, checked: false, token: '' }),
+        'browser.queryElements': (payload) => {
+          const query = (payload as { query?: { pattern?: string } }).query ?? {};
+          return query.pattern ? { elements: [{ visible: true, enabled: true }] } : { elements: [] };
+        },
+        'browser.click': () => {
+          allowClicked = true;
+          return { clicked: true };
         },
       },
       () => {
-        const authObs = classifyLinuxDoOAuth(
+        authorizeLinuxDoOAuth(
+          {
+            handler: 'h',
+            task: { config: { runtime: { workflow: 'public_welfare_checkin' }, module: { [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: 'manual' } } },
+          },
           { id: 'node-1' },
           {
             targetName: 'AnyRouter',
             openAuthorization: () => {},
-            authenticated: () => false,
-          },
-          1_700_000_000_000,
-          {
-            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-            title: 'LINUX DO Connect',
-            text: '授权应用访问',
-            ready: true,
-            readyState: 'complete',
-            loading: false,
-            pendingUrl: '',
-            lastNavigationError: '',
-            lastNavigationErrorUrl: '',
+            authenticated: (state) => state.url.includes('anyrouter.top/profile'),
           },
         );
-        assert.equal(authObs.page, 'authorization');
-
-        const cfObs = classifyLinuxDoOAuth(
-          { id: 'node-1' },
-          {
-            targetName: 'AnyRouter',
-            openAuthorization: () => {},
-            authenticated: () => false,
-          },
-          1_700_000_000_000,
-          {
-            url: 'https://connect.linux.do/oauth2/authorize?client_id=test',
-            title: 'Just a moment...',
-            text: '',
-            ready: true,
-            readyState: 'complete',
-            loading: false,
-            pendingUrl: '',
-            lastNavigationError: '',
-            lastNavigationErrorUrl: '',
-          },
-        );
-        assert.equal(cfObs.page, 'cloudflare');
       },
     );
+    assert.equal(turnstileCalls, 2);
+    assert.equal(allowClicked, true);
+  });
+
+  it('requires structured wait signals and explicit task identity fields', async () => {
+    await withMockAm({ 'runtime.waitSignal': () => ({ signal: 'continue' }) }, () => {
+      assert.equal(waitSignalForContinue(), 'continue');
+    });
+    await withMockAm({ 'runtime.waitSignal': () => ({ signal: '  ' }) }, () => {
+      assert.throws(() => waitSignalForContinue(), /runtime.waitSignal returned invalid signal payload/);
+    });
+    await withMockAm({ 'runtime.waitSignal': () => 'continue' }, () => {
+      assert.throws(() => waitSignalForContinue(), /runtime.waitSignal returned invalid signal payload/);
+    });
+
+    const req = { workerId: 'worker-1', executionId: 'execution-1', parentTaskId: 'parent-1' } as never;
+    assert.equal(taskWorkerId(req), 'worker-1');
+    assert.equal(taskExecutionId(req), 'execution-1');
+    assert.equal(parentTaskId(req), 'parent-1');
+    assert.throws(() => taskWorkerId({} as never), /missing required task identity: workerId/);
+    assert.throws(() => taskWorkerId({ workerId: 12 } as never), /missing required task identity: workerId/);
+    assert.throws(() => taskExecutionId({} as never), /missing required task identity: executionId/);
+    assert.throws(() => taskExecutionId({ executionId: 12 } as never), /missing required task identity: executionId/);
+    assert.throws(() => parentTaskId({} as never), /missing required task identity: parentTaskId/);
   });
 });

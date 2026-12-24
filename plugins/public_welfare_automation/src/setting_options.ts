@@ -1,4 +1,3 @@
-import { isErrorCode } from '@am/sdk';
 import {
   getString,
   httpRequest,
@@ -159,9 +158,6 @@ function anyKeepAliveModelOptions(taskConfig: TaskConfig): SettingOption[] {
         timeoutMs: 30_000,
       });
     } catch (err) {
-      if (isErrorCode(err, 'CANCELED') || isErrorCode(err, 'DEADLINE_EXCEEDED')) {
-        throw err;
-      }
       throw new Error(`同步上游模型失败: ${err instanceof Error ? err.message : String(err)}`);
     }
 

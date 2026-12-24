@@ -323,7 +323,7 @@ describe('public_welfare_automation manifest, describe & config', () => {
       },
     }) as { requirements: { browser?: boolean; hcaptchaSolver?: boolean }; handled: boolean };
     assert.equal(reqCheckIn.requirements.browser, true);
-    assert.ok(!reqCheckIn.requirements.hcaptchaSolver);
+    assert.equal(reqCheckIn.requirements.hcaptchaSolver, true);
 
     const normalizedCasa = (
       publicWelfarePlugin.normalizeConfig?.({

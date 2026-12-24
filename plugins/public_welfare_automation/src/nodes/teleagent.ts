@@ -35,6 +35,7 @@ import {
   taskHasExceptionBeforeNode,
   taskHasFailureBeforeNode,
   taskModuleConfig,
+  parentTaskId,
   taskWebSessionPersistenceMode,
 } from '../runtime.ts';
 import {
@@ -322,7 +323,7 @@ export function teleAgentKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
   // Try protocol first when task-scoped saved login state exists
   const persistenceMode = taskWebSessionPersistenceMode(req, 'task');
   if (persistenceMode === 'task') {
-    const taskId = String(req.task?.parentTaskId ?? '').trim() || String(req.task?.id ?? '').trim();
+    const taskId = parentTaskId(req);
     const sessionKey = taskWebSessionKey('public_welfare_automation', taskId);
     let client: ProtocolClientHandle | null = null;
     try {

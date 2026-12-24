@@ -853,6 +853,7 @@ export function modules(): ModuleDefinition[] {
             browser: true,
             protocol: true,
             proxy: true,
+            hcaptchaSolver: true,
           },
           settingsSchema: publicWelfareCheckInSettingsSchema(),
         },

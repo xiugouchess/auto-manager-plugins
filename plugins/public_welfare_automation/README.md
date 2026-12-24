@@ -104,7 +104,7 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 
 - 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`platformApi`、`persistentData`、`webSession`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
 - 动态能力需求（`runtimeRequirements`）：`keyruo_registration` 依据 `account.accountSelectionMode === "generate"` 及 `keyruoSub2APIEnabled` 动态开启/关闭 `accountPool` 与 `platformAccount`。
-- 浏览器依赖：签到站点 Cloudflare Turnstile 挑战走浏览器原生点击完成页面验证；LinuxDo 登录人机验证（hCaptcha）与 TeleAgent 滑块在计划模式下直接报站点异常，非计划模式下等待人工处理并提交继续。
+- 浏览器依赖：签到站点与 LinuxDo OAuth 使用宿主机 `browser.solveTurnstile` 完成 Turnstile 验证；LinuxDo 登录页优先调用 `browser.solveHcaptcha` 处理 hCaptcha，无法自动通过时在非计划模式下等待人工处理并提交继续。
 
 ### 3. 测试与构建验证
 

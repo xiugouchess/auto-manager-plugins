@@ -2,6 +2,7 @@ import type { NodeOutcome, NodeRequest } from '@am/sdk';
 type NodeHandler = (req: NodeRequest) => NodeOutcome;
 import {
   browserClick,
+  browserClickAndFollow,
   browserExecuteAction,
   browserFill,
   browserGetHTML,
@@ -1134,19 +1135,9 @@ export function openFamilyJoinLinkFromGmail(
 
   const detectedManager = trimmedManager || extractFamilyManagerEmailFromGmail(node, memberEmail);
 
-  const topNode: ControlNode = { ...node, frameOrigin: undefined, frameSelector: undefined };
   let followed = false;
   try {
-    const ctxRes = browserExecuteAction('capture_follow_context', {}, 20_000, topNode) as
-      | { result?: Record<string, unknown> }
-      | Record<string, unknown>
-      | undefined;
-    const raw =
-      ctxRes && typeof ctxRes === 'object' && 'result' in ctxRes && ctxRes.result
-        ? (ctxRes.result as Record<string, unknown>)
-        : ((ctxRes ?? {}) as Record<string, unknown>);
-    browserClick({ selector: inviteCTASelector, method: 'human' }, node);
-    browserExecuteAction('wait_follow', { ...raw, timeoutMs: 15_000 }, 16_000, topNode);
+    browserClickAndFollow({ selector: inviteCTASelector, method: 'human' }, 15_000, node);
     followed = true;
   } catch {
     followed = false;

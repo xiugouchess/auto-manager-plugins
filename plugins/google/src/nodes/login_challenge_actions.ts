@@ -1086,8 +1086,28 @@ export function waitGoogleLoginURLChange(node: ControlNode, previousURL: string)
 }
 
 export function waitGoogleManualContinue(): { value?: string; [key: string]: unknown } {
-  const res = am.runtime.waitSignal({ signal: RUNTIME_SIGNAL_CONTINUE }) as Record<string, unknown>;
-  return (res ?? {}) as { value?: string; [key: string]: unknown };
+  const res = am.runtime.waitSignal({});
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('runtime.waitSignal returned invalid payload');
+  }
+  const payload = res as Record<string, unknown>;
+  const signal = typeof payload.signal === 'string' ? payload.signal.trim() : '';
+  if (!signal) throw new Error('runtime.waitSignal returned invalid signal');
+  if (signal !== RUNTIME_SIGNAL_CONTINUE) {
+    throw new Error(`runtime.waitSignal returned unexpected signal: ${signal}`);
+  }
+  const actionId = typeof payload.actionId === 'string' ? payload.actionId : '';
+  const nodeId = typeof payload.nodeId === 'string' ? payload.nodeId : undefined;
+  if (typeof payload.submittedAt !== 'number' || !Number.isFinite(payload.submittedAt)) {
+    throw new Error('runtime.waitSignal returned invalid submittedAt');
+  }
+  return {
+    actionId,
+    signal,
+    ...(payload.value !== undefined ? { value: String(payload.value) } : {}),
+    ...(nodeId ? { nodeId } : {}),
+    submittedAt: payload.submittedAt,
+  };
 }
 
 export { GOOGLE_ACTIVE_SPINNER_SELECTOR, probeGoogleLoginPage };

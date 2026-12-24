@@ -331,6 +331,7 @@ test('protocol_registration workflow runs initialize -> browser complete -> auth
     moduleId: 'grok',
     executionId: 'task_g1',
     workerId: 'task_g1',
+    parentTaskId: 'task_g1',
     config: {
       runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
       account: { source: 'outlook', emailCodeTimeoutSeconds: 30 },
@@ -410,8 +411,11 @@ test('turnstile diagnostic workflow parses live sitekey and reports telemetry', 
     }),
     'protocol.close': () => ({ closed: true }),
     'browser.openURL': () => ({}),
-    'browser.executeAction': () => ({
-      result: { agentSource: 'local', agentTransport: 'stdio', browserName: 'Camoufox' },
+    'browser.getEnvironmentDiagnostics': () => ({
+      agentSource: 'local',
+      agentTransport: 'stdio',
+      browserName: 'Camoufox',
+      webdriver: false,
     }),
     'browser.solveTurnstile': () => ({
       ok: true,
@@ -429,6 +433,9 @@ test('turnstile diagnostic workflow parses live sitekey and reports telemetry', 
   const task = {
     id: 'task_diag',
     moduleId: 'grok',
+    executionId: 'exec_diag',
+    workerId: 'worker_diag',
+    parentTaskId: 'task_diag',
     config: {
       runtime: { workflow: WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC },
       proxy: { source: 'none' },
@@ -460,4 +467,12 @@ test('turnstile diagnostic workflow parses live sitekey and reports telemetry', 
     });
     assert.equal(doneOut.resultCode, 'success');
   });
+});
+
+test('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const task = { id: 'task' } as Parameters<typeof runtime.taskExecutionId>[0];
+  assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
+  assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });

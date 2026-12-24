@@ -240,6 +240,9 @@ test('email extraction, browser classifiers, and protocol parsers work accuratel
 test('registration_new accountPoolRequest applies status and executionRange filters', () => {
   const tokenReq = buildRegistrationNewAccountPoolRequest({
     id: 't1',
+    executionId: 'e1',
+    workerId: 'w1',
+    parentTaskId: 't1',
     moduleId: 'mirasim',
     config: {
       runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_TOKEN },
@@ -257,6 +260,9 @@ test('registration_new accountPoolRequest applies status and executionRange filt
 
   const ownReq = buildRegistrationNewAccountPoolRequest({
     id: 't2',
+    executionId: 'e2',
+    workerId: 'w2',
+    parentTaskId: 't2',
     moduleId: 'mirasim',
     config: {
       runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_OWN_INVITE_CODE },
@@ -404,6 +410,12 @@ test('registration_new full authorization flow completes end-to-end with protoco
 
   const task = {
     id: 'task_m1',
+    executionId: 'exec_m1',
+    workerId: 'worker_m1',
+    parentTaskId: 'task_m1',
+    runGeneration: 1,
+    runIndex: 0,
+    batchAccount: {},
     moduleId: 'mirasim',
     config: {
       runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION },
@@ -484,4 +496,26 @@ test('registration_new full authorization flow completes end-to-end with protoco
     assert.ok(pluginWrites.some((w) => w.values[ACCOUNT_FIELD_ACCESS_TOKEN] === 'at_new'));
   });
   assert.equal(MIRASIM_REGISTRATION_FAILED, 'failed');
+});
+
+test('cookieValue propagates snapshot errors and reads only lowercase cookie fields', () => {
+  const client = new MirasimProtocolClient('protocol-test', {
+    cookies: { 'https://mirasim.ai': [{ name: 'msim_at', value: 'cached' }] },
+  });
+  withMockAm({ 'protocol.snapshot': () => { throw new Error('snapshot failed'); } }, () => {
+    assert.throws(() => client.cookieValue('https://mirasim.ai', 'msim_at'), /snapshot failed/);
+  });
+  withMockAm({
+    'protocol.snapshot': () => ({ cookies: { 'https://mirasim.ai': [{ Name: 'msim_at', Value: 'legacy' }] } }),
+  }, () => {
+    assert.equal(client.cookieValue('https://mirasim.ai', 'msim_at'), '');
+  });
+});
+
+test('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const task = { id: 'task' } as Parameters<typeof runtime.taskExecutionId>[0];
+  assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
+  assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });

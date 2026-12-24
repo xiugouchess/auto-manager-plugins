@@ -3,6 +3,7 @@ import {
   type ControlNode,
   base64ToBytes,
   bytesToUtf8,
+  browserGetEnvironmentDiagnostics,
   proxyReleaseLease,
   proxyReleaseTask,
   runtimeNow,
@@ -75,17 +76,7 @@ function diagnosticProxyMetadata(
 }
 
 function readEnvironmentDiagnostics(node: ControlNode): Record<string, unknown> {
-  const res = am.browser.executeAction({
-    node,
-    commandType: 'get_environment_diagnostics',
-    params: {},
-    waitMs: 5000,
-  }) as Record<string, unknown>;
-  const diag =
-    res && typeof res === 'object' && res.result && typeof res.result === 'object'
-      ? (res.result as Record<string, unknown>)
-      : (res ?? {});
-  return diag;
+  return browserGetEnvironmentDiagnostics(node) as Record<string, unknown>;
 }
 
 function decodeProtocolBody(resp: Record<string, unknown>): string {

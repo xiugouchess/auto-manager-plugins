@@ -1,4 +1,4 @@
-import { runtimeLog, runtimeNow } from '@am/compat';
+import { browserSolveHcaptcha, runtimeLog, runtimeNow } from '@am/compat';
 import {
   LINUXDO_LOGIN_DISABLED,
   LINUXDO_LOGIN_MANUAL,
@@ -26,9 +26,9 @@ import {
   getHcaptchaTokenState,
   pageHost,
   runBrowserTransition,
-  solveFullPageTurnstileChallenge,
+  solveTurnstileChallenge,
   stateOnPage,
-  turnstilePhaseMessage,
+  turnstileResultOutcome,
   waitManualLoginOrFailForNode,
 } from './browser_helpers.ts';
 
@@ -59,7 +59,6 @@ export interface LinuxDoOAuthFlow {
 type LinuxDoOAuthPage =
   | 'unknown'
   | 'authenticated'
-  | 'cloudflare'
   | 'captcha'
   | 'login'
   | 'login_pending'
@@ -108,43 +107,22 @@ export function linuxDoPasswordCredentials(values: Record<string, unknown> | und
   return { username, password };
 }
 
-function isLinuxDoCaptchaText(value: string): boolean {
+export function isLinuxDoCaptchaText(value: string): boolean {
   const text = value.toLowerCase();
   return (
-    text.includes('人机验证') ||
-    text.includes('human verification') ||
-    text.includes('verify you are human') ||
     text.includes('hcaptcha') ||
     text.includes('h-captcha') ||
     text.includes('验证成功。正在等待 connect.linux.do 响应')
   );
 }
 
-function isLinuxDoCloudflareTitle(title: string): boolean {
-  const lower = title.toLowerCase();
-  return lower.includes('just a moment') || lower.includes('请稍候');
-}
-
-export function isLinuxDoCloudflarePage(node: ControlNodeRef, state: BrowserState): boolean {
-  if (isLinuxDoCloudflareTitle(state.title)) {
-    return true;
-  }
-  const snap = browserNodeQueryElements(node, {
-    selector: 'script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/chl_page/"]',
-    max: 1,
-  });
-  return snap.elements.length > 0;
-}
-
 function isLinuxDoCaptchaPage(node: ControlNodeRef, state: BrowserState): boolean {
   const tokenState = getHcaptchaTokenState(node);
-  if (tokenState) {
-    if (tokenState.token !== '' || tokenState.checked) {
-      return false;
-    }
-    if (tokenState.present) {
-      return true;
-    }
+  if (tokenState.token !== '' || tokenState.checked) {
+    return false;
+  }
+  if (tokenState.present) {
+    return true;
   }
   if (isLinuxDoCaptchaText(state.text)) {
     return true;
@@ -251,10 +229,6 @@ export function classifyLinuxDoOAuth(
     return current;
   }
   checkLinuxDoSessionError(node, state);
-  if (isLinuxDoCloudflareTitle(state.title)) {
-    current.page = 'cloudflare';
-    return current;
-  }
   if (isLinuxDoCaptchaPage(node, state)) {
     current.page = 'captcha';
     return current;
@@ -264,19 +238,11 @@ export function classifyLinuxDoOAuth(
     return current;
   }
   if (isLinuxDoLoginURL(state.url) && !linuxDoLoginFormPresent(node)) {
-    if (isLinuxDoCloudflarePage(node, state)) {
-      current.page = 'cloudflare';
-      return current;
-    }
     current.page = 'login_pending';
     return current;
   }
   if (hasLinuxDoAuthorizationButton(node)) {
     current.page = 'authorization';
-    return current;
-  }
-  if (isLinuxDoCloudflarePage(node, state)) {
-    current.page = 'cloudflare';
     return current;
   }
   return current;
@@ -331,32 +297,18 @@ export function loginLinuxDo(req: ExecuteNodeRequest, node: ControlNodeRef): voi
   throw new Error(`不支持的 LinuxDo 登录方式:${method}`);
 }
 
-function completeLinuxDoCloudflare(
-  node: ControlNodeRef,
-  flow: LinuxDoOAuthFlow,
-  startedAtMs: number,
-): void {
-  runtimeLog('info', '识别到 LinuxDo Cloudflare 挑战页，正在完成安全验证。');
-  try {
-    solveFullPageTurnstileChallenge(node, {
-      clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
-      pageReady: (state) => {
-        const current = classifyLinuxDoOAuth(node, flow, startedAtMs, state);
-        stalledError(flow, current);
-        if (current.page === 'login_pending') {
-          return false;
-        }
-        return current.page !== 'unknown' && current.page !== 'cloudflare';
-      },
-      observe: (obs) => {
-        runtimeLog('info', `LinuxDo Cloudflare 状态：${turnstilePhaseMessage(obs.phase, obs.attempt)}`);
-      },
-    });
-  } catch (err) {
-    throw new Error(
-      `LinuxDo Cloudflare 验证失败: ${err instanceof Error ? err.message : String(err)}`,
-    );
+function solveLinuxDoTurnstileIfPresent(node: ControlNodeRef): boolean {
+  const result = solveTurnstileChallenge(node, {
+    mode: 'existing_page',
+    allowNotPresent: true,
+    clickMethod: DEFAULT_TURNSTILE_CLICK_METHOD,
+  });
+  const outcome = turnstileResultOutcome(result, true);
+  if (outcome.passed) {
+    runtimeLog('info', 'LinuxDo Turnstile 验证已通过。');
+    return true;
   }
+  return false;
 }
 
 export function authorizeLinuxDoOAuth(
@@ -371,6 +323,7 @@ export function authorizeLinuxDoOAuth(
     throw new Error(`${targetName} 需要 LinuxDo 授权，但 LinuxDo 登录方式为关闭`);
   }
   flow.openAuthorization();
+  solveLinuxDoTurnstileIfPresent(node);
 
   const startedAtMs = runtimeNow().unixMs;
   let loginPageRefreshed = false;
@@ -393,6 +346,7 @@ export function authorizeLinuxDoOAuth(
         loginPageRefreshed = true;
         runtimeLog('info', 'LinuxDo 登录页未渲染登录框，刷新一次。');
         browserNodeOpenURL(node, transition.observation.state.url);
+        solveLinuxDoTurnstileIfPresent(node);
         continue;
       }
       throw new Error('LinuxDo OAuth 登录后仍未跳转');
@@ -401,15 +355,31 @@ export function authorizeLinuxDoOAuth(
     switch (current.page) {
       case 'authenticated':
         return;
-      case 'cloudflare':
-        completeLinuxDoCloudflare(node, flow, startedAtMs);
-        break;
-      case 'captcha':
+      case 'captcha': {
+        try {
+          const result = browserSolveHcaptcha(
+            { pageMode: 'current_page', allowNotPresent: true },
+            node,
+          );
+          const phase = String(result.phase ?? '');
+          if (phase === 'passed' || phase === 'not_present' || phase === 'page_changed') {
+            runtimeLog('info', `LinuxDo hCaptcha 状态：${phase}。`);
+            break;
+          }
+          runtimeLog('warn', `LinuxDo hCaptcha 需要人工处理，当前状态：${phase || 'unknown'}。`);
+        } catch (err) {
+          runtimeLog(
+            'warn',
+            `LinuxDo hCaptcha 自动处理失败，转为人工处理：${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
         waitLinuxDoManualAction(req, node, 'LinuxDo 出现人机验证，需要人工处理');
         break;
+      }
       case 'login':
         loginLinuxDo(req, node);
         if (loginMethod === LINUXDO_LOGIN_PASSWORD) {
+          solveLinuxDoTurnstileIfPresent(node);
           const postLoginTransition = runBrowserTransition<LinuxDoOAuthObservation>(
             {},
             null,
@@ -440,6 +410,7 @@ export function authorizeLinuxDoOAuth(
                 pattern: LINUXDO_AUTHORIZATION_PATTERN,
                 method: BROWSER_CLICK_DOM,
               });
+              solveLinuxDoTurnstileIfPresent(node);
             }
           },
           () => classifyLinuxDoOAuth(node, flow, startedAtMs, browserNodeState(node)),
@@ -447,7 +418,6 @@ export function authorizeLinuxDoOAuth(
             stalledError(flow, obs);
             if (
               obs.page === 'authenticated' ||
-              obs.page === 'cloudflare' ||
               obs.page === 'captcha' ||
               obs.page === 'login' ||
               obs.page === 'login_pending'

@@ -451,17 +451,42 @@ function intakeWaitPageReady(node: ControlNode): BrowserState {
   return last;
 }
 
-function intakeWaitForLogin(node: ControlNode): void {
-  const deadline = nowUnixMs() + 30_000;
+function intakeWaitForLogin(node: ControlNode, beforeSubmitUrl: string): void {
+  let deadline = nowUnixMs() + 30_000;
+  let turnstileChecked = false;
   while (nowUnixMs() < deadline) {
     const state = browserGetState(node);
     if (intakeSiteLoggedIn(state)) return;
-    if (String(state.title ?? '').toLowerCase().includes('moment')) {
-      throw new Error('站点登录后再次出现 Cloudflare 验证');
+    const loginFormVisible = browserQueryElements({ selector: '#console-login-username', visibleOnly: true, max: 1 }, node).length > 0;
+    const submitted = !loginFormVisible || String(state.url ?? '').trim() !== beforeSubmitUrl;
+    if (submitted && !turnstileChecked) {
+      turnstileChecked = true;
+      if (solveIntakeTurnstileIfPresent(node)) {
+        deadline = nowUnixMs() + 30_000;
+        continue;
+      }
     }
     runtimeSleep(500);
   }
   throw new Error('等待站点登录完成超时');
+}
+
+function solveIntakeTurnstileIfPresent(node: ControlNode): boolean {
+  const result = browserSolveTurnstile(
+    {
+      mode: 'existing_page',
+      presentation: 'embedded',
+      allowNotPresent: true,
+      clickMethod: 'native',
+      timeoutMs: 120_000,
+    },
+    node,
+  );
+  const phase = String(result.phase ?? '');
+  if (phase !== 'page_ready' && phase !== 'token_ready' && phase !== 'not_present') {
+    throw new Error(`站点 Turnstile 验证未完成：phase=${phase}`);
+  }
+  return phase !== 'not_present';
 }
 
 function intakeSaveSiteSnapshot(siteAccountId: string, snapshot: Record<string, unknown>): void {
@@ -498,26 +523,7 @@ function intakeLoginSiteOnNode(siteId: string, node: ControlNode, passwordRaw: s
       intakeSaveLoginSnapshot(site.id, node);
       return;
     }
-    const lowerTitle = String(state.title ?? '').toLowerCase();
-    if (
-      lowerTitle.includes('moment') ||
-      String(state.text ?? '').toLowerCase().includes('verify you are human') ||
-      String(state.text ?? '').includes('验证您是真人')
-    ) {
-      const result = browserSolveTurnstile(
-        {
-          mode: 'existing_page',
-          presentation: 'embedded',
-          clickMethod: 'native',
-          timeoutMs: 120_000,
-        },
-        node,
-      );
-      const phase = String(result.phase ?? '');
-      const classification = String(result.classification ?? '');
-      if (phase !== 'token_ready' && phase !== 'page_ready') {
-        throw new Error(`站点 Cloudflare 验证未完成：phase=${phase} classification=${classification}`);
-      }
+    if (solveIntakeTurnstileIfPresent(node)) {
       runtimeSleep(700);
       continue;
     }
@@ -526,8 +532,9 @@ function intakeLoginSiteOnNode(siteId: string, node: ControlNode, passwordRaw: s
       if (!password.trim()) throw new Error('站点配置缺少登录口令，请编辑该站点账号补充');
       browserFill('#console-login-username', site.username, node);
       browserFill('#console-login-password', password, node);
+      const beforeSubmitUrl = String(browserGetState(node).url ?? '').trim();
       browserSubmitForm({ selector: 'form', method: 'native' }, node);
-      intakeWaitForLogin(node);
+      intakeWaitForLogin(node, beforeSubmitUrl);
       intakeSaveLoginSnapshot(site.id, node);
       return;
     }

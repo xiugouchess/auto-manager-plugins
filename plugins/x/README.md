@@ -68,7 +68,7 @@ X 插件提供面向 `x.com` 网页端的自动化邮箱注册工作流，支持
 
 | 设置块 | 配置键 | 标签 | 控件类型 | 默认值与说明 |
 | --- | --- | --- | --- | --- |
-| 运行模式（`run_mode`） | `module.runMode` | 运行模式 | `select` | `single`（单代理，默认）、`rotate`（轮询代理）、`dual`（双代理） |
+| 运行模式（`run_mode`） | `module.runMode` | 运行模式 | `select` | 唯一运行模式设置；`single`（单代理，默认）、`rotate`（轮询代理）、`dual`（双代理） |
 | 运行模式（`run_mode`） | `module.primeClick` | 预热时也点击 | `switch` | 默认 `true`；仅 `runMode === "dual"` 时显示 |
 | 运行模式（`run_mode`） | `module.workBuddyHandoff` | 接 WorkBuddy | `switch` | 默认 `false`；开启时注册进入首页后保留账号现场并以待接号失败提示停止本轮 |
 | 账号（`account`） | `account.source` | 账号来源 | `select` | 默认 `outlook`，支持 8 个邮箱池与 `manual` |

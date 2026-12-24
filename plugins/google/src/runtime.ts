@@ -496,23 +496,21 @@ export function taskModuleConfig(task: RuntimeTask): Record<string, unknown> {
 }
 
 export function taskExecutionId(task: RuntimeTask, req?: NodeRequest): string {
-  const reqExec = typeof req?.executionId === 'string' ? req.executionId.trim() : '';
-  if (reqExec) return reqExec;
-  const exec = String(task.executionId ?? '').trim();
-  if (exec) return exec;
-  return String(task.id ?? '').trim();
+  const exec = String(req?.executionId ?? task.executionId ?? '').trim();
+  if (!exec) throw new Error('missing required task identity: executionId');
+  return exec;
 }
 
-export function parentTaskId(task: RuntimeTask): string {
-  const parent = String(task.parentTaskId ?? '').trim();
-  return parent || String(task.id ?? '').trim();
+export function parentTaskId(task: RuntimeTask, req?: NodeRequest): string {
+  const parent = String(req?.parentTaskId ?? task.parentTaskId ?? '').trim();
+  if (!parent) throw new Error('missing required task identity: parentTaskId');
+  return parent;
 }
 
 export function taskWorkerId(task: RuntimeTask, req?: NodeRequest): string {
-  const w = typeof req?.workerId === 'string' ? req.workerId.trim() : '';
-  if (w) return w;
-  const runW = String(task.runWorkerId ?? '').trim();
-  return runW || String(task.id ?? '').trim();
+  const worker = String(req?.workerId ?? task.runWorkerId ?? task.workerId ?? '').trim();
+  if (!worker) throw new Error('missing required task identity: workerId');
+  return worker;
 }
 
 export function taskWorkerIndex(task: RuntimeTask): number {
@@ -520,11 +518,8 @@ export function taskWorkerIndex(task: RuntimeTask): number {
 }
 
 export function taskLeaseId(task: RuntimeTask, req?: NodeRequest): string {
-  const w = taskWorkerId(task, req);
-  if (w) return w;
-  const e = taskExecutionId(task, req);
-  if (e) return e;
-  return String(task.id ?? '').trim();
+  // Browser and proxy leases are isolated by concurrent worker identity.
+  return taskWorkerId(task, req);
 }
 
 export function nodeOrder(nodes: TaskNodeItem[] | undefined, nodeId: string): number {

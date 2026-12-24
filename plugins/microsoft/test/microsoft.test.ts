@@ -173,6 +173,14 @@ describe('microsoft plugin describe & config', () => {
   });
 });
 
+it('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const request = {} as Parameters<typeof runtime.taskExecutionID>[0];
+  assert.throws(() => runtime.taskExecutionID(request), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerID(request), /missing required task identity: workerId/);
+  assert.throws(() => runtime.parentTaskID(request), /missing required task identity: parentTaskId/);
+});
+
 describe('outlook OAuth URL, callback parsing, HTTP exchange & persistence', () => {
   it('constructs exact Microsoft consumers authorize URL', () => {
     const authUrl = buildMicrosoftAuthorizationURL({ clientId: '9e5f94bc-e8a4-4e73-b8be-63364c29d753' });

@@ -444,6 +444,8 @@ describe('umgc manifest, describe, config & pure utilities', () => {
         const task = {
           id: 't-up',
           executionId: 'e-up',
+          workerId: 'w-up',
+          parentTaskId: 't-up',
           moduleId: MODULE_UMGC,
           config: {
             runtime: { workflow: WORKFLOW_UMGC_UPDATE_STATUS },
@@ -454,11 +456,12 @@ describe('umgc manifest, describe, config & pure utilities', () => {
             },
           },
         };
-        const initOut = umgcPlugin.executeNode?.({ handler: HANDLER_UPDATE_STATUS_INITIALIZE, task });
+        const request = { handler: HANDLER_UPDATE_STATUS_INITIALIZE, task, workerId: 'w-up', executionId: 'e-up', parentTaskId: 't-up' };
+        const initOut = umgcPlugin.executeNode?.(request);
         assert.equal(initOut?.status, 'complete');
-        const scanOut = umgcPlugin.executeNode?.({ handler: HANDLER_PROCESS_WELCOME_MAIL, task });
+        const scanOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_PROCESS_WELCOME_MAIL });
         assert.equal(scanOut?.status, 'complete');
-        const doneOut = umgcPlugin.executeNode?.({ handler: HANDLER_UPDATE_STATUS_COMPLETE, task });
+        const doneOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_UPDATE_STATUS_COMPLETE });
         assert.equal(doneOut?.resultCode, 'success');
         assert.equal(savedStudents.length, 1);
         assert.equal(savedStudents[0].applyEmail, 'apply@outlook.com');
@@ -512,5 +515,13 @@ describe('umgc manifest, describe, config & pure utilities', () => {
       },
     );
     assert.deepEqual(releasedSerial, ['w-serial']);
+  });
+
+  it('requires top-level worker, execution, and parent task identities', async () => {
+    const runtime = await import('../src/runtime.ts');
+    const request = {} as Parameters<typeof runtime.taskWorkerId>[0];
+    assert.throws(() => runtime.taskWorkerId(request), /missing required task identity: workerId/);
+    assert.throws(() => runtime.taskExecutionId(request), /missing required task identity: executionId/);
+    assert.throws(() => runtime.parentTaskId(request), /missing required task identity: parentTaskId/);
   });
 });

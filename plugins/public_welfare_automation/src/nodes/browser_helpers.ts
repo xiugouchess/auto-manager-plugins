@@ -1,16 +1,17 @@
-import { getErrorCode, isErrorCode } from '@am/sdk';
 import {
   browserClearCookies,
+  browserCaptureFollowContext,
+  browserClickAndFollow,
   browserClick,
   browserExecuteAction,
   browserFetchJSON,
-  browserFramesClick,
-  browserFramesInspect,
+  browserGetHcaptchaToken,
   browserGetHTML,
   browserGetState,
   browserOpenURL,
   browserOpenURLNoWait,
   browserRemoveLocalStorage,
+  browserRestoreFollowContext,
   browserSolveTurnstile,
   runtimeLog,
   runtimeNow,
@@ -81,9 +82,7 @@ export interface BrowserElementLocation {
 
 export interface BrowserFollowContext {
   sourceTabId: string;
-  sourceContextIds?: unknown[];
   beforeUrl: string;
-  beforeIds?: unknown[];
 }
 
 export interface BrowserActionResult {
@@ -459,26 +458,11 @@ function executeActionResult(
   return (res?.result && typeof res.result === 'object' ? res.result : (res as Record<string, unknown>)) ?? {};
 }
 
-export function captureFollowContext(node: ControlNodeRef): BrowserFollowContext | null {
-  try {
-    const topNode: ControlNodeRef = { ...node };
-    delete (topNode as Record<string, unknown>).frameOrigin;
-    delete (topNode as Record<string, unknown>).frameSelector;
-    const res = executeActionResult(topNode, 'capture_follow_context', {});
-    const sourceTabId = String(res.sourceTabId ?? '').trim();
-    const beforeUrl = String(res.beforeUrl ?? '').trim();
-    if (!sourceTabId || !beforeUrl) {
-      return null;
-    }
-    return {
-      sourceTabId,
-      sourceContextIds: Array.isArray(res.sourceContextIds) ? res.sourceContextIds : undefined,
-      beforeUrl,
-      beforeIds: Array.isArray(res.beforeIds) ? res.beforeIds : undefined,
-    };
-  } catch {
-    return null;
-  }
+export function captureFollowContext(node: ControlNodeRef): BrowserFollowContext {
+  const topNode: ControlNodeRef = { ...node };
+  delete (topNode as Record<string, unknown>).frameOrigin;
+  delete (topNode as Record<string, unknown>).frameSelector;
+  return browserCaptureFollowContext(topNode);
 }
 
 export function restoreFollowContext(
@@ -488,11 +472,7 @@ export function restoreFollowContext(
   const topNode: ControlNodeRef = { ...node };
   delete (topNode as Record<string, unknown>).frameOrigin;
   delete (topNode as Record<string, unknown>).frameSelector;
-  return executeActionResult(topNode, 'restore_follow_context', {
-    sourceTabId: source.sourceTabId,
-    beforeUrl: source.beforeUrl,
-    timeoutMs: 30_000,
-  }) as unknown as BrowserActionResult;
+  return browserRestoreFollowContext(source, topNode) as BrowserActionResult;
 }
 
 export function clickAndFollowWithin(
@@ -500,22 +480,7 @@ export function clickAndFollowWithin(
   req: { selector?: string; pattern?: string; method?: string },
   timeoutMs: number,
 ): BrowserActionResult {
-  const topNode: ControlNodeRef = { ...node };
-  delete (topNode as Record<string, unknown>).frameOrigin;
-  delete (topNode as Record<string, unknown>).frameSelector;
-  const ctxRes = executeActionResult(topNode, 'capture_follow_context', {});
-  const followParams: Record<string, unknown> = {
-    ...ctxRes,
-    timeoutMs: timeoutMs > 0 ? timeoutMs : 30_000,
-  };
-  browserNodeClick(node, req);
-  const res = executeActionResult(topNode, 'wait_follow', followParams, (timeoutMs > 0 ? timeoutMs : 30_000) + 1000);
-  return {
-    ok: Boolean(res.ok),
-    url: String(res.url ?? ''),
-    followedContext: Boolean(res.followedContext),
-    message: typeof res.message === 'string' ? res.message : undefined,
-  };
+  return browserClickAndFollow(req, timeoutMs > 0 ? timeoutMs : 30_000, node) as BrowserActionResult;
 }
 
 export function clickAndFollowBrowserTransition(
@@ -742,667 +707,17 @@ export function solveTurnstileChallenge(
   return browserSolveTurnstile(request, node);
 }
 
-const TURNSTILE_FRAME_HOST = 'challenges.cloudflare.com';
-const TURNSTILE_TARGET_SELECTORS = ['input[type="checkbox"]', '[role="checkbox"]'];
-const TURNSTILE_RESPONSE_SELECTOR =
-  'input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"], input[id^="cf-chl-widget-"][id$="_response"]';
-const TURNSTILE_INTERACTIVE_MIN_SIZE = 50;
-const TURNSTILE_CHECKBOX_OFFSET_X = 22;
-const TURNSTILE_POLL_MS = 500;
-const TURNSTILE_VERIFYING_POLL_MS = 1000;
-const TURNSTILE_INVISIBLE_POLL_MS = 250;
-const TURNSTILE_TRANSITION_MS = 5000;
-const TURNSTILE_GEOMETRY_VERIFY_GRACE_MS = 12_000;
-const TURNSTILE_DEFAULT_MAX_CLICKS = 3;
-const TURNSTILE_DEFAULT_TIMEOUT_MS = 180_000;
-
-export type TurnstilePhase =
-  | 'not_present'
-  | 'loading'
-  | 'ready'
-  | 'awaiting_transition'
-  | 'verifying'
-  | 'token_ready'
-  | 'page_ready'
-  | 'rejected'
-  | 'expired'
-  | 'reset'
-  | 'unreadable';
-
-export interface TurnstileFrameInfo {
-  url: string;
-  readable: boolean;
-  text: string;
-  matchedSelectors: string[];
-  viewportWidth: number;
-  viewportHeight: number;
-  targetFound: boolean;
-  targetSelector: string;
-}
-
-export interface TurnstileFrameInspection {
-  url: string;
-  frameCount: number;
-  frames: TurnstileFrameInfo[];
-}
-
-export interface TurnstileFrameSnapshot {
-  url: string;
-  phase: TurnstilePhase;
-  evidence: string;
-  frameCount: number;
-  signature: string;
-  generation: number;
-  geometryDerived: boolean;
-  invisible: boolean;
-  widestFrameWidth: number;
-  widestFrameHeight: number;
-}
-
-export interface TurnstileObservation {
-  phase: TurnstilePhase;
-  evidence: string;
-  attempt: number;
-  generation: number;
-}
-
-export interface FullPageTurnstileOptions {
-  clickMethod?: string;
-  timeoutMs?: number;
-  maxClicks?: number;
-  pollIntervalMs?: number;
-  verifyingPollIntervalMs?: number;
-  invisiblePollIntervalMs?: number;
-  transitionMs?: number;
-  geometryVerifyGraceMs?: number;
-  pageReady: (state: BrowserState) => boolean;
-  observe?: (observation: TurnstileObservation) => void;
-}
-
-export interface FullPageTurnstileResult {
-  url: string;
-  phase: TurnstilePhase;
-  clickAttempts: number;
-  effectiveClickAttempts: number;
-  generations: number;
-  rejectedCount: number;
-}
-
-function containsTurnstileMarker(text: string, markers: readonly string[]): boolean {
-  for (const marker of markers) {
-    if (text.includes(marker)) return true;
-  }
-  return false;
-}
-
-export function classifyTurnstileFrameText(
-  text: string,
-  targetFound: boolean,
-): { phase: TurnstilePhase | ''; evidence: string; rank: number } {
-  if (
-    containsTurnstileMarker(text, [
-      'verification failed',
-      'challenge failed',
-      'troubleshoot',
-      '验证失败',
-      '验证遭到拒绝',
-    ])
-  ) {
-    return { phase: 'rejected', evidence: 'frame_rejected', rank: 5 };
-  }
-  if (containsTurnstileMarker(text, ['expired', 'timeout', '已过期', '超时'])) {
-    return { phase: 'expired', evidence: 'frame_expired', rank: 4 };
-  }
-  if (containsTurnstileMarker(text, ['verifying', 'checking', '正在验证', '验证中'])) {
-    return { phase: 'verifying', evidence: 'frame_verifying', rank: 3 };
-  }
-  if (containsTurnstileMarker(text, ['success', 'verified', '验证成功', '已验证'])) {
-    return { phase: 'verifying', evidence: 'frame_verified_waiting_token', rank: 2 };
-  }
-  if (
-    targetFound ||
-    containsTurnstileMarker(text, [
-      'verify you are human',
-      'confirm you are human',
-      '验证您是真人',
-      '人机验证',
-      'try again',
-    ])
-  ) {
-    return { phase: 'ready', evidence: 'frame_interactive', rank: 1 };
-  }
-  return { phase: '', evidence: '', rank: 0 };
-}
-
-export function turnstileFrameSnapshot(inspection: TurnstileFrameInspection): TurnstileFrameSnapshot {
-  const snapshot: TurnstileFrameSnapshot = {
-    url: String(inspection.url ?? '').trim(),
-    phase: 'not_present',
-    evidence: 'frame_missing',
-    frameCount: Number(inspection.frameCount ?? 0),
-    signature: '',
-    generation: 0,
-    geometryDerived: false,
-    invisible: false,
-    widestFrameWidth: 0,
-    widestFrameHeight: 0,
-  };
-  if (snapshot.frameCount <= 0) {
-    return snapshot;
-  }
-
-  const urls: string[] = [];
-  let bestRank = 0;
-  let readable = false;
-  let geometryReady = false;
-  let interactiveSized = false;
-  let widestFrameWidth = 0;
-  let widestFrameHeight = 0;
-
-  for (const frame of inspection.frames) {
-    const rawURL = String(frame.url ?? '').trim();
-    const width = Number(frame.viewportWidth ?? 0);
-    const height = Number(frame.viewportHeight ?? 0);
-    if (rawURL !== '') {
-      urls.push(`${rawURL}@${width}x${height}`);
-    }
-    const frameInteractive =
-      Boolean(frame.targetFound) ||
-      (width >= TURNSTILE_INTERACTIVE_MIN_SIZE && height >= TURNSTILE_INTERACTIVE_MIN_SIZE);
-    if (width > widestFrameWidth) {
-      widestFrameWidth = width;
-      widestFrameHeight = height;
-    }
-    if (frameInteractive) {
-      interactiveSized = true;
-    }
-    if (
-      frameInteractive &&
-      (Boolean(frame.targetFound) ||
-        (width >= 250 && width <= 400 && height >= 50 && height <= 140))
-    ) {
-      geometryReady = true;
-    }
-    if (!frame.readable) {
-      continue;
-    }
-    readable = true;
-    const normalizedText = String(frame.text ?? '')
-      .trim()
-      .split(/\s+/)
-      .join(' ')
-      .toLowerCase();
-    const matched =
-      (Array.isArray(frame.matchedSelectors) && frame.matchedSelectors.length > 0) ||
-      Boolean(frame.targetFound);
-    const classified = classifyTurnstileFrameText(normalizedText, matched);
-    if (classified.rank > bestRank && classified.phase) {
-      snapshot.phase = classified.phase;
-      snapshot.evidence = classified.evidence;
-      bestRank = classified.rank;
-    }
-  }
-
-  urls.sort();
-  snapshot.signature = urls.join('|');
-  snapshot.invisible = !interactiveSized;
-  snapshot.widestFrameWidth = widestFrameWidth;
-  snapshot.widestFrameHeight = widestFrameHeight;
-
-  if (bestRank > 0) {
-    return snapshot;
-  }
-  if (geometryReady) {
-    snapshot.phase = 'ready';
-    snapshot.evidence = 'frame_geometry';
-    snapshot.geometryDerived = true;
-  } else if (readable) {
-    snapshot.phase = 'loading';
-    snapshot.evidence = 'frame_loading';
-  } else {
-    snapshot.phase = 'unreadable';
-    snapshot.evidence = 'frame_unreadable';
-  }
-  return snapshot;
-}
-
-export function isTurnstileInspectionRetryable(err: unknown): boolean {
-  if (!err) return false;
-  const text = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  if (text.includes('actor') && text.includes('destroyed before query')) {
-    return true;
-  }
-  for (const fragment of [
-    'no such context',
-    'no such frame',
-    'no such document',
-    'execution context was destroyed',
-    'aborted due to page.navigate',
-    'message handler threw uncatchable exception',
-  ]) {
-    if (text.includes(fragment)) return true;
-  }
-  return false;
-}
-
-export function turnstilePhaseMessage(phase: TurnstilePhase | string, attempt = 0): string {
-  switch (phase) {
-    case 'not_present':
-      return '验证框未出现。';
-    case 'loading':
-    case 'unreadable':
-      return '验证框正在加载。';
-    case 'ready':
-    case 'reset':
-      return '验证框等待点击。';
-    case 'awaiting_transition':
-      return `第${attempt}次点击已完成。`;
-    case 'verifying':
-      return '正在验证。';
-    case 'token_ready':
-      return '验证已通过。';
-    case 'page_ready':
-      return '验证后的页面已就绪。';
-    case 'rejected':
-      return '验证被拒绝。';
-    case 'expired':
-      return '验证已过期。';
-    default:
-      return '验证状态已更新。';
-  }
-}
-
-function inspectTurnstileFrames(node: ControlNodeRef): TurnstileFrameInspection {
-  const raw = browserFramesInspect(
-    {
-      hostname: TURNSTILE_FRAME_HOST,
-      includeSubdomains: true,
-      selectors: TURNSTILE_TARGET_SELECTORS,
-      maxTextLength: 4000,
-    },
-    node,
-  ) as {
-    url?: string;
-    frameCount?: number;
-    frames?: Array<Record<string, unknown>>;
-  } | null;
-  const rawFrames = Array.isArray(raw?.frames) ? raw.frames : [];
-  const frames: TurnstileFrameInfo[] = rawFrames.map((frame) => ({
-    url: String(frame?.url ?? ''),
-    readable: Boolean(frame?.readable),
-    text: String(frame?.text ?? ''),
-    matchedSelectors: Array.isArray(frame?.matchedSelectors)
-      ? frame.matchedSelectors.map((s) => String(s ?? '')).filter(Boolean)
-      : [],
-    viewportWidth: Number(frame?.viewportWidth ?? 0),
-    viewportHeight: Number(frame?.viewportHeight ?? 0),
-    targetFound: Boolean(frame?.targetFound),
-    targetSelector: String(frame?.targetSelector ?? ''),
-  }));
-  return {
-    url: String(raw?.url ?? ''),
-    frameCount: Number(raw?.frameCount ?? frames.length),
-    frames,
-  };
-}
-
-/**
- * Completes a full-page Cloudflare Turnstile interstitial where passing reloads
- * the page into the destination document (so no `cf-turnstile-response` token
- * exists afterward). Mirrors host `CompleteTurnstile` with `PageReady`.
- */
-export function solveFullPageTurnstileChallenge(
-  node: ControlNodeRef,
-  options: FullPageTurnstileOptions,
-): FullPageTurnstileResult {
-  const clickMethod = options.clickMethod || DEFAULT_TURNSTILE_CLICK_METHOD;
-  const timeoutMs =
-    options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TURNSTILE_DEFAULT_TIMEOUT_MS;
-  const maxClicks =
-    options.maxClicks && options.maxClicks > 0 ? options.maxClicks : TURNSTILE_DEFAULT_MAX_CLICKS;
-  const pollMs =
-    options.pollIntervalMs && options.pollIntervalMs > 0
-      ? options.pollIntervalMs
-      : TURNSTILE_POLL_MS;
-  const verifyingPollMs =
-    options.verifyingPollIntervalMs && options.verifyingPollIntervalMs > 0
-      ? options.verifyingPollIntervalMs
-      : TURNSTILE_VERIFYING_POLL_MS;
-  const invisiblePollMs =
-    options.invisiblePollIntervalMs && options.invisiblePollIntervalMs > 0
-      ? options.invisiblePollIntervalMs
-      : TURNSTILE_INVISIBLE_POLL_MS;
-  const transitionMs =
-    options.transitionMs && options.transitionMs > 0
-      ? options.transitionMs
-      : TURNSTILE_TRANSITION_MS;
-  const geometryVerifyGraceMs =
-    options.geometryVerifyGraceMs !== undefined && options.geometryVerifyGraceMs >= 0
-      ? options.geometryVerifyGraceMs
-      : TURNSTILE_GEOMETRY_VERIFY_GRACE_MS;
-
-  const startedAt = runtimeNow().unixMs;
-  const deadline = startedAt + timeoutMs;
-
-  let lastObs: TurnstileObservation | null = null;
-  let lastSignature = '';
-  let lastPhase: TurnstilePhase = 'not_present';
-  let lastURL = '';
-  let generation = 0;
-  let clickAttempts = 0;
-  let effectiveClicks = 0;
-  let rejectedCount = 0;
-  let lastRejectedGen = 0;
-  let lastClickAt = 0;
-  let transientInspections = 0;
-
-  const emit = (obs: TurnstileObservation) => {
-    if (
-      lastObs &&
-      lastObs.phase === obs.phase &&
-      lastObs.evidence === obs.evidence &&
-      lastObs.attempt === obs.attempt &&
-      lastObs.generation === obs.generation
-    ) {
-      return;
-    }
-    lastObs = obs;
-    options.observe?.(obs);
-  };
-
-  const sleepCapped = (durationMs: number, limitMs: number): void => {
-    const remaining = limitMs - runtimeNow().unixMs;
-    if (remaining <= 0) return;
-    const waitMs = Math.min(durationMs, remaining);
-    if (waitMs > 0) {
-      runtimeSleep(waitMs);
-    }
-  };
-
-  const takeSnapshot = (): TurnstileFrameSnapshot => {
-    const state = browserNodeState(node);
-    if (state.url.trim() !== '') {
-      lastURL = state.url.trim();
-    }
-    if (
-      state.lastNavigationError !== '' ||
-      state.pendingUrl !== '' ||
-      !browserStateReadyForInteraction(state)
-    ) {
-      lastPhase = 'loading';
-      emit({
-        phase: 'loading',
-        evidence: 'page_loading',
-        attempt: clickAttempts,
-        generation,
-      });
-      return {
-        url: state.url,
-        phase: 'loading',
-        evidence: 'page_loading',
-        frameCount: 0,
-        signature: '',
-        generation,
-        geometryDerived: false,
-        invisible: false,
-        widestFrameWidth: 0,
-        widestFrameHeight: 0,
-      };
-    }
-    if (options.pageReady(state)) {
-      lastPhase = 'page_ready';
-      emit({
-        phase: 'page_ready',
-        evidence: 'destination_page',
-        attempt: clickAttempts,
-        generation,
-      });
-      return {
-        url: state.url,
-        phase: 'page_ready',
-        evidence: 'destination_page',
-        frameCount: 0,
-        signature: '',
-        generation,
-        geometryDerived: false,
-        invisible: false,
-        widestFrameWidth: 0,
-        widestFrameHeight: 0,
-      };
-    }
-
-    const previousPhase = lastPhase;
-    const inspection = inspectTurnstileFrames(node);
-    const snap = turnstileFrameSnapshot(inspection);
-    if (
-      snap.phase === 'not_present' &&
-      (previousPhase === 'rejected' || previousPhase === 'expired')
-    ) {
-      snap.phase = previousPhase;
-      snap.evidence = 'frame_missing_after_failure';
-    }
-    if (snap.url !== '') {
-      lastURL = snap.url;
-    } else {
-      snap.url = lastURL;
-    }
-    if (snap.signature !== '') {
-      if (lastSignature === '') {
-        generation = 1;
-      } else if (snap.signature !== lastSignature) {
-        generation++;
-      } else if (
-        snap.phase === 'ready' &&
-        (lastPhase === 'verifying' || lastPhase === 'rejected' || lastPhase === 'expired')
-      ) {
-        generation++;
-        snap.phase = 'reset';
-        snap.evidence = 'lifecycle_reset';
-      }
-      lastSignature = snap.signature;
-    }
-    snap.generation = generation;
-    if (snap.phase === 'rejected' && (lastPhase !== 'rejected' || lastRejectedGen !== snap.generation)) {
-      rejectedCount++;
-      lastRejectedGen = snap.generation;
-    }
-    lastPhase = snap.phase;
-    emit({
-      phase: snap.phase,
-      evidence: snap.evidence,
-      attempt: clickAttempts,
-      generation: snap.generation,
-    });
-    return snap;
-  };
-
-  while (runtimeNow().unixMs < deadline) {
-    let snap: TurnstileFrameSnapshot;
-    try {
-      snap = takeSnapshot();
-    } catch (err) {
-      if (isTurnstileInspectionRetryable(err) && transientInspections < 3) {
-        transientInspections++;
-        emit({
-          phase: 'loading',
-          evidence: `inspection_retry_${transientInspections}`,
-          attempt: clickAttempts,
-          generation,
-        });
-        sleepCapped(pollMs, deadline);
-        continue;
-      }
-      throw err;
-    }
-    transientInspections = 0;
-
-    if (snap.phase === 'page_ready') {
-      return {
-        url: snap.url || lastURL,
-        phase: 'page_ready',
-        clickAttempts,
-        effectiveClickAttempts: effectiveClicks,
-        generations: generation,
-        rejectedCount,
-      };
-    }
-
-    if (snap.phase === 'ready' || snap.phase === 'reset') {
-      if (snap.invisible) {
-        emit({
-          phase: snap.phase,
-          evidence: 'invisible_challenge_waiting',
-          attempt: clickAttempts,
-          generation: snap.generation,
-        });
-        sleepCapped(invisiblePollMs, deadline);
-        continue;
-      }
-      if (
-        snap.geometryDerived &&
-        clickAttempts > 0 &&
-        lastClickAt > 0 &&
-        runtimeNow().unixMs - lastClickAt < geometryVerifyGraceMs
-      ) {
-        sleepCapped(verifyingPollMs, deadline);
-        continue;
-      }
-      if (clickAttempts >= maxClicks) {
-        const prefix =
-          rejectedCount > 0
-            ? 'Turnstile challenge was rejected repeatedly'
-            : 'Turnstile input did not change challenge state';
-        throw new Error(
-          `${prefix}: method=${clickMethod} generations=${generation} clicks=${clickAttempts} effective=${effectiveClicks} rejected=${rejectedCount}`,
-        );
-      }
-
-      let clickRes: Record<string, unknown>;
-      try {
-        clickRes = browserFramesClick(
-          {
-            hostname: TURNSTILE_FRAME_HOST,
-            includeSubdomains: true,
-            selectors: TURNSTILE_TARGET_SELECTORS,
-            method: clickMethod,
-            fallbackX: 30,
-            fallbackY: 32,
-            allowFallback: true,
-            fallbackMinWidth: 250,
-            fallbackMaxWidth: 400,
-            fallbackMinHeight: 50,
-            fallbackMaxHeight: 140,
-            screenAnchor: TURNSTILE_RESPONSE_SELECTOR,
-            screenOffsetX: TURNSTILE_CHECKBOX_OFFSET_X,
-            screenCenterY: true,
-          },
-          node,
-        );
-      } catch (err) {
-        if (isTurnstileInspectionRetryable(err)) {
-          // Clicking right as the challenge reloads/submits can destroy the frame mid-flight;
-          // re-check on the next tick so a passing reload is observed cleanly.
-          sleepCapped(pollMs, deadline);
-          continue;
-        }
-        throw new Error(
-          `Turnstile ${clickMethod} click failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      if (!clickRes?.clicked) {
-        emit({
-          phase: snap.phase,
-          evidence: `input_target_missing:frame_count=${Number(clickRes?.frameCount ?? 0)}`,
-          attempt: clickAttempts,
-          generation: snap.generation,
-        });
-        sleepCapped(pollMs, deadline);
-        continue;
-      }
-
-      lastClickAt = runtimeNow().unixMs;
-      clickAttempts++;
-      emit({
-        phase: 'awaiting_transition',
-        evidence: 'input_completed',
-        attempt: clickAttempts,
-        generation,
-      });
-
-      const transitionDeadline = Math.min(deadline, runtimeNow().unixMs + transitionMs);
-      while (runtimeNow().unixMs < transitionDeadline) {
-        sleepCapped(pollMs, transitionDeadline);
-        let next: TurnstileFrameSnapshot;
-        try {
-          next = takeSnapshot();
-        } catch (err) {
-          if (isTurnstileInspectionRetryable(err)) {
-            if (runtimeNow().unixMs >= transitionDeadline) break;
-            continue;
-          }
-          throw err;
-        }
-        if (next.phase === 'page_ready') {
-          effectiveClicks++;
-          return {
-            url: next.url || lastURL,
-            phase: 'page_ready',
-            clickAttempts,
-            effectiveClickAttempts: effectiveClicks,
-            generations: generation,
-            rejectedCount,
-          };
-        }
-        if (
-          next.phase === 'verifying' ||
-          next.phase === 'rejected' ||
-          next.phase === 'expired' ||
-          next.phase === 'reset' ||
-          next.generation > snap.generation
-        ) {
-          effectiveClicks++;
-          break;
-        }
-        if (runtimeNow().unixMs >= transitionDeadline) {
-          break;
-        }
-      }
-      continue;
-    }
-
-    if (snap.phase === 'rejected' || snap.phase === 'expired') {
-      throw new Error(`Turnstile challenge failed: phase=${snap.phase} clicks=${clickAttempts}`);
-    }
-
-    sleepCapped(snap.phase === 'verifying' ? verifyingPollMs : pollMs, deadline);
-  }
-
-  throw new Error(
-    `Turnstile timeout: method=${clickMethod} phase=${lastPhase} generations=${generation} clicks=${clickAttempts} effective=${effectiveClicks} rejected=${rejectedCount}`,
-  );
-}
-
 export function turnstileResultOutcome(
   result: Record<string, unknown>,
-  allowTimeout = false,
-): { passed: boolean; token: string } {
-  const phase = String(result?.phase ?? '').trim().toLowerCase();
-  const outcome = String(result?.outcome ?? '').trim().toLowerCase();
-  const token = String(result?.token ?? '').trim();
-  const solved =
-    phase === 'token_ready' ||
-    phase === 'page_ready' ||
-    phase === 'not_present' ||
-    Boolean(result?.solved) ||
-    Boolean(result?.passed) ||
-    outcome === 'solved' ||
-    outcome === 'passed' ||
-    token.length > 0;
-  if (solved) {
-    return { passed: true, token };
+  allowNotPresent = false,
+): { passed: boolean; absent: boolean; token: string } {
+  const phase = String(result?.phase ?? '');
+  const token = String(result?.token ?? '');
+  if (phase === 'token_ready' || phase === 'page_ready') {
+    return { passed: true, absent: false, token };
   }
-  if (allowTimeout && (outcome === 'timeout' || phase === 'expired')) {
-    return { passed: false, token };
+  if (phase === 'not_present' && allowNotPresent) {
+    return { passed: false, absent: true, token: '' };
   }
   const msg =
     String(result?.message ?? '').trim() ||
@@ -1412,17 +727,13 @@ export function turnstileResultOutcome(
 
 export function getHcaptchaTokenState(
   node: ControlNodeRef,
-): { present: boolean; checked: boolean; token: string } | null {
-  try {
-    const res = executeActionResult(node, 'get_hcaptcha_token', {});
-    return {
-      present: Boolean(res.present),
-      checked: Boolean(res.checked),
-      token: String(res.token ?? ''),
-    };
-  } catch {
-    return null;
-  }
+): { present: boolean; checked: boolean; token: string } {
+  const res = browserGetHcaptchaToken(node);
+  return {
+    present: Boolean(res.present),
+    checked: Boolean(res.checked),
+    token: String(res.token ?? ''),
+  };
 }
 
 export function quotaCurrency(quotaInput: unknown, quotaPerUnitInput: unknown): string {
@@ -1442,8 +753,4 @@ export function quotaCurrency(quotaInput: unknown, quotaPerUnitInput: unknown): 
   }
   const val = quotaNum / unitNum;
   return `$${val.toFixed(2)}`;
-}
-
-export function isCanceledOrDeadline(err: unknown): boolean {
-  return isErrorCode(err, 'CANCELED') || isErrorCode(err, 'DEADLINE_EXCEEDED') || getErrorCode(err) === 'CANCELED';
 }

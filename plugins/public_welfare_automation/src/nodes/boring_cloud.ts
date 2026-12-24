@@ -29,7 +29,6 @@ import {
   taskModuleConfig,
   taskProxyConfig,
 } from '../runtime.ts';
-import { isCanceledOrDeadline } from './browser_helpers.ts';
 
 const BORING_CLOUD_PROBE_TIMEOUT_MS = 15_000;
 const BORING_CLOUD_RESTART_TIMEOUT_MS = 60_000;
@@ -265,9 +264,6 @@ export function boringCloudCheck(req: ExecuteNodeRequest): NodeOutcome {
     }
     return outcomeComplete();
   } catch (err) {
-    if (isCanceledOrDeadline(err)) {
-      throw err;
-    }
     const msg = err instanceof Error ? err.message : String(err);
     runtimeLog('error', `无聊云检测失败：${msg}`);
     return failedOutcome(err);

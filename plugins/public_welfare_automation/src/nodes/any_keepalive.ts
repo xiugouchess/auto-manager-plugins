@@ -40,7 +40,6 @@ import {
   taskModuleConfig,
   taskProxyConfig,
 } from '../runtime.ts';
-import { isCanceledOrDeadline } from './browser_helpers.ts';
 import {
   type AnyKeepAliveClientAdapter,
   type AnyKeepAliveClientProfile,
@@ -459,16 +458,6 @@ export function anyKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
         }
         break;
       } catch (err) {
-        if (isCanceledOrDeadline(err)) {
-          if (cfg.tryUntilSuccess) {
-            appendProgressLog(
-              ANY_KEEPALIVE_PROGRESS_SLOT,
-              'error',
-              `第${attempts}次保活失败：${err instanceof Error ? err.message : String(err)}。`,
-            );
-          }
-          throw err;
-        }
         const respStatus = (err as { responseStatus?: string }).responseStatus ?? '';
         if (!cfg.tryUntilSuccess) {
           if (respStatus !== '') {
@@ -500,9 +489,6 @@ export function anyKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
     }
     return outcomeComplete();
   } catch (err) {
-    if (isCanceledOrDeadline(err)) {
-      throw err;
-    }
     return failedOutcome(err);
   }
 }

@@ -16,7 +16,6 @@ import {
   ACCOUNT_FIELD_REGISTRATION_STATUS,
   ACCOUNT_SELECTION_GENERATE,
   ACCOUNT_SOURCE_MANUAL,
-  MODULE_SETTING_PROBE_MODE,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_RUN_MODE,
   MODULE_SETTING_STATUS_FILTER_MODE,
@@ -56,9 +55,6 @@ export function runModeFromConfig(task: { config?: Record<string, unknown> }): s
   const mode = normalizeRunModeValue(mod[MODULE_SETTING_RUN_MODE]);
   if (mode) {
     return mode;
-  }
-  if (mod[MODULE_SETTING_PROBE_MODE] === true) {
-    return RUN_MODE_ROTATE;
   }
   return RUN_MODE_SINGLE;
 }
@@ -126,15 +122,21 @@ export class XHumanVerificationError extends AmError {
 }
 
 export function taskWorkerId(task: TaskLike): string {
-  return String(task.runWorkerId ?? '').trim() || String(task.id ?? '').trim();
+  const workerId = String(task.runWorkerId ?? '').trim();
+  if (!workerId) throw new Error('missing required task identity: runWorkerId');
+  return workerId;
 }
 
 export function parentTaskId(task: TaskLike): string {
-  return String(task.parentTaskId ?? '').trim() || String(task.id ?? '').trim();
+  const id = String(task.parentTaskId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: parentTaskId');
+  return id;
 }
 
 export function taskExecutionId(task: TaskLike): string {
-  return String(task.executionId ?? '').trim() || String(task.id ?? '').trim();
+  const id = String(task.executionId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: executionId');
+  return id;
 }
 
 export function errorMessageOf(err: unknown): string {
@@ -474,4 +476,4 @@ export function waitForCondition(
   }
 }
 
-export { MODULE_SETTING_PROBE_MODE, MODULE_SETTING_RUN_MODE, RUN_MODE_ROTATE, RUN_MODE_SINGLE };
+export { MODULE_SETTING_RUN_MODE, RUN_MODE_ROTATE, RUN_MODE_SINGLE };

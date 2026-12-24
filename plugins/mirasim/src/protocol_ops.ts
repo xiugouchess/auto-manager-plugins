@@ -140,19 +140,13 @@ export class MirasimProtocolClient {
   }
 
   cookieValue(rawURL: string, name: string): string {
-    try {
-      const snap = am.protocol.snapshot({ handle: this.handle }) as Record<string, unknown>;
-      if (snap && typeof snap === 'object') {
-        this.currentSnapshot = snap;
-      }
-    } catch {
-      // Fallback to cached snapshot if snapshot fails
-    }
+    const snap = am.protocol.snapshot({ handle: this.handle }) as Record<string, unknown>;
+    this.currentSnapshot = snap;
     const origin = normalizeOrigin(rawURL);
     const cookiesMap = (this.currentSnapshot.cookies ?? {}) as Record<string, ProtocolCookie[]>;
     const list = Array.isArray(cookiesMap[origin]) ? cookiesMap[origin] : [];
-    const hit = list.find((c) => strField(c, 'name', 'Name') === name);
-    return hit ? strField(hit, 'value', 'Value') : '';
+    const hit = list.find((c) => c.name === name);
+    return hit ? hit.value : '';
   }
 
   snapshot(): Record<string, unknown> {

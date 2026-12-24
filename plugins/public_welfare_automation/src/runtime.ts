@@ -12,7 +12,6 @@ import {
   controlNodesInitProtocol,
   controlNodesReleaseBrowser,
   NODE_RESULT,
-  NODE_SIGNAL,
   proxyReleaseLease,
   proxyReleaseTask,
   proxyReportResult,
@@ -151,29 +150,25 @@ export class RuntimeResourceStore {
 }
 
 export function taskWorkerId(req: ExecuteNodeRequest): string {
-  const task = req.task;
-  return (
-    String(req.workerId ?? '').trim() ||
-    String(task?.workerId ?? '').trim() ||
-    String(req.executionId ?? '').trim() ||
-    String(task?.executionId ?? '').trim() ||
-    String(task?.id ?? '').trim()
-  );
+  const workerId = typeof req.workerId === 'string' ? req.workerId.trim() : '';
+  if (workerId === '') throw new Error('missing required task identity: workerId');
+  return workerId;
 }
 
 export function taskExecutionId(req: ExecuteNodeRequest): string {
-  return (
-    String(req.executionId ?? '').trim() ||
-    String(req.task?.executionId ?? '').trim() ||
-    String(req.task?.id ?? '').trim()
-  );
+  const executionId = typeof req.executionId === 'string' ? req.executionId.trim() : '';
+  if (executionId === '') throw new Error('missing required task identity: executionId');
+  return executionId;
 }
 
 export function parentTaskId(req: ExecuteNodeRequest): string {
-  return String(req.task?.parentTaskId ?? '').trim() || String(req.task?.id ?? '').trim();
+  const id = typeof req.parentTaskId === 'string' ? req.parentTaskId.trim() : '';
+  if (id === '') throw new Error('missing required task identity: parentTaskId');
+  return id;
 }
 
 export function taskLeaseId(req: ExecuteNodeRequest): string {
+  // Browser and proxy leases are isolated per concurrent worker.
   return taskWorkerId(req);
 }
 
@@ -206,7 +201,7 @@ export function resolveProxyForTask(
     return { enabled: false };
   }
   const workerId = taskWorkerId(req);
-  const pId = parentTaskId(req) || workerId;
+  const pId = parentTaskId(req);
   const request = buildProxyRequest({
     taskId: workerId,
     parentTaskId: pId,
@@ -442,13 +437,10 @@ export function saveTaskOutcome(
 
 export function waitSignalForContinue(): string {
   const raw = runtimeWaitSignal() as unknown;
-  if (typeof raw === 'string') {
-    return raw;
-  }
-  if (isPlainRecord(raw) && typeof raw.signal === 'string') {
+  if (isPlainRecord(raw) && typeof raw.signal === 'string' && raw.signal.trim() !== '') {
     return raw.signal;
   }
-  return NODE_SIGNAL.DEFAULT;
+  throw new Error('runtime.waitSignal returned invalid signal payload');
 }
 
 export function checkBrowserState(node: ControlNodeRef) {

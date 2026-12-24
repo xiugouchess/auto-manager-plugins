@@ -1,11 +1,12 @@
 import {
   browserClick,
-  browserExecuteAction,
+  browserClickAndFollow,
   browserFill,
   browserQueryElements,
   findGoogleByEmail,
   proxyResolveBrowser,
   runtimeSetRunProxy,
+  type BrowserClickRequest,
   type BrowserElement,
   type ControlNode,
 } from '@am/compat';
@@ -473,18 +474,8 @@ function waitPaymentsSettingsRoute(node: ControlNode): string {
 }
 
 function clickWithFollow(node: ControlNode, clickReq: Record<string, unknown>, timeoutMs = 15_000): boolean {
-  const topNode: ControlNode = { ...node, frameOrigin: undefined, frameSelector: undefined };
   try {
-    const ctxRes = browserExecuteAction('capture_follow_context', {}, 20_000, topNode) as
-      | { result?: Record<string, unknown> }
-      | Record<string, unknown>
-      | undefined;
-    const raw =
-      ctxRes && typeof ctxRes === 'object' && 'result' in ctxRes && ctxRes.result
-        ? (ctxRes.result as Record<string, unknown>)
-        : ((ctxRes ?? {}) as Record<string, unknown>);
-    browserClick(clickReq, node);
-    browserExecuteAction('wait_follow', { ...raw, timeoutMs }, timeoutMs + 1000, topNode);
+    browserClickAndFollow(clickReq as BrowserClickRequest, timeoutMs, node);
     return true;
   } catch {
     return false;

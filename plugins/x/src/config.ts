@@ -58,7 +58,6 @@ import {
   HANDLER_SUBMIT_EMAIL,
   HANDLER_VERIFY_EMAIL_CODE,
   MODULE_SETTING_PRIME_CLICK,
-  MODULE_SETTING_PROBE_MODE,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_RUN_MODE,
   MODULE_SETTING_STATUS_FILTER_MODE,
@@ -619,16 +618,11 @@ export function normalizeBoolValue(value: unknown, fallback = false): boolean {
 }
 
 export function normalizeRunMode(values: Record<string, unknown>): string {
-  const rawProbe = values[MODULE_SETTING_PROBE_MODE];
-  const legacyRotate =
-    (typeof rawProbe === 'boolean' && rawProbe) ||
-    (typeof rawProbe === 'string' && normalizeBoolValue(rawProbe));
-
   const rawRunMode = values[MODULE_SETTING_RUN_MODE];
   if (typeof rawRunMode === 'string') {
     const lower = rawRunMode.trim().toLowerCase();
     if (lower === RUN_MODE_SINGLE) {
-      return legacyRotate ? RUN_MODE_ROTATE : RUN_MODE_SINGLE;
+      return RUN_MODE_SINGLE;
     }
     if (lower === RUN_MODE_ROTATE) {
       return RUN_MODE_ROTATE;
@@ -637,7 +631,7 @@ export function normalizeRunMode(values: Record<string, unknown>): string {
       return RUN_MODE_DUAL;
     }
   }
-  return legacyRotate ? RUN_MODE_ROTATE : RUN_MODE_SINGLE;
+  return RUN_MODE_SINGLE;
 }
 
 function normalizeStatusFilterValues(value: unknown): unknown {

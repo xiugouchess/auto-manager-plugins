@@ -137,7 +137,7 @@
     submittedAt: number;
   }
   ```
-- **说明**：阻塞等待宿主机人工操作或控制信号，直至收到信号或执行上下文取消。配合工作流 `runtimeActions`（须填写非空 `signal`）接收运行期提交的信号与可选输入值；任务取消或超时时宿主机中断等待并抛出取消错误。
+- **说明**：阻塞等待宿主机人工操作或控制信号，直至收到信号。配合工作流 `runtimeActions`（须填写非空 `signal`）接收运行期提交的信号与可选输入值。任务取消或超时时宿主机通过 `vm.Interrupt` 中断执行，JavaScript `try/catch` 不可捕获，后续宿主调用均拒绝执行，插件无需检测取消错误码。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.stateGet`

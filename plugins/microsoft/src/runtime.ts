@@ -215,29 +215,26 @@ export function appendProgressLog(slot: string, level: 'info' | 'warn' | 'error'
 }
 
 export function taskExecutionID(req: NodeRequest): string {
-  const t = asTaskObj(req);
   const exec = typeof req.executionId === 'string' ? req.executionId.trim() : '';
-  if (exec) return exec;
-  const tExec = typeof t.executionId === 'string' ? t.executionId.trim() : '';
-  if (tExec) return tExec;
-  return String(t.id ?? '').trim();
+  if (!exec) throw new Error('missing required task identity: executionId');
+  return exec;
 }
 
 export function parentTaskID(req: NodeRequest): string {
-  const t = asTaskObj(req);
-  const p = typeof t.parentTaskId === 'string' ? t.parentTaskId.trim() : '';
-  if (p) return p;
-  return String(t.id ?? '').trim();
+  const p = typeof req.parentTaskId === 'string' ? req.parentTaskId.trim() : '';
+  if (!p) throw new Error('missing required task identity: parentTaskId');
+  return p;
 }
 
 export function taskWorkerID(req: NodeRequest): string {
   const w = typeof req.workerId === 'string' ? req.workerId.trim() : '';
-  if (w) return w;
-  return taskExecutionID(req);
+  if (!w) throw new Error('missing required task identity: workerId');
+  return w;
 }
 
 export function taskLeaseID(req: NodeRequest): string {
-  return taskExecutionID(req) || parentTaskID(req);
+  // Browser and proxy leases are isolated by task execution.
+  return taskExecutionID(req);
 }
 
 export function failedOutcome(err: unknown): NodeOutcome {

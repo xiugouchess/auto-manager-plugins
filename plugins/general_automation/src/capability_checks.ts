@@ -4,7 +4,7 @@ import {
   browserClearCookies,
   browserClick,
   browserClickPoint,
-  browserExecuteAction,
+  browserClickAndFollow,
   browserExportWebSession,
   browserFetchJSON,
   browserFill,
@@ -35,6 +35,7 @@ import {
   runtimeSleep,
   webSessionLoad,
   type ControlNode,
+  type BrowserClickRequest,
 } from '@am/compat';
 import {
   STATE_PERSISTENCE_MODE,
@@ -164,30 +165,7 @@ function createCheckerContext(node: ControlNode) {
   };
 
   const clickAndFollowWithin = (clickReq: Record<string, unknown>, timeoutMs: number): Record<string, unknown> => {
-    const topNode: ControlNode = { ...node };
-    delete (topNode as Record<string, unknown>).frameOrigin;
-    delete (topNode as Record<string, unknown>).frameSelector;
-    const capRes = browserExecuteAction('capture_follow_context', {}, 60_000, topNode) as Record<
-      string,
-      unknown
-    >;
-    const clickRes = browserClick(clickReq, node) as unknown as Record<string, unknown>;
-    const ctxParams =
-      capRes && typeof capRes.result === 'object' && capRes.result !== null
-        ? { ...(capRes.result as Record<string, unknown>), timeoutMs }
-        : { timeoutMs };
-    const followRes = browserExecuteAction(
-      'wait_follow',
-      ctxParams,
-      timeoutMs + 5000,
-      topNode,
-    ) as Record<string, unknown>;
-    return {
-      ...clickRes,
-      ...(followRes && typeof followRes.result === 'object' && followRes.result !== null
-        ? (followRes.result as Record<string, unknown>)
-        : followRes),
-    };
+    return browserClickAndFollow(clickReq as BrowserClickRequest, timeoutMs, node) as unknown as Record<string, unknown>;
   };
 
   const clearWebSession = (): void => {
@@ -243,7 +221,7 @@ function buildCapabilityChecks(c: CheckerCtx): Array<{ name: string; run: () => 
     run: () => {
       const diag = getBrowserEnvironmentDiagnostics(c.node);
       const userAgent = String(diag.userAgent ?? '').trim();
-      const webDriver = Boolean(diag.webDriver);
+      const webDriver = Boolean(diag.webdriver);
       const webglVersion = String(diag.webglVersion ?? '');
       if (webDriver || !userAgent) {
         throw new Error(`环境异常：webdriver=${webDriver} userAgent=${JSON.stringify(userAgent)}`);

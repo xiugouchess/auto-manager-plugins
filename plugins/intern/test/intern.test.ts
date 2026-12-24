@@ -344,6 +344,7 @@ test('initialize, register quota_blocked, activation, persist, and complete life
     moduleId: 'intern',
     executionId: 'task_1',
     workerId: 'task_1',
+    parentTaskId: 'task_1',
     config: {
       runtime: { workflow: 'registration' },
       module: {
@@ -419,6 +420,9 @@ test('initialize jumps to open-login when account status is pending_login', asyn
         task: {
           id: 'task_2',
           moduleId: 'intern',
+          executionId: 'task_2',
+          workerId: 'task_2',
+          parentTaskId: 'task_2',
           config: {
             module: {
               statusFilterMode: 'include',
@@ -596,4 +600,12 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
   });
 
   assert.equal(INTERN_REGISTRATION_FAILED, 'failed');
+});
+
+test('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const task = { id: 'task' } as Parameters<typeof runtime.taskExecutionId>[0];
+  assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
+  assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });

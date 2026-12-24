@@ -248,6 +248,9 @@ test('initialize validation, secret redaction wrapper, and complete cleanup exec
 
   const task = {
     id: 'task-oracle-1',
+    runWorkerId: 'worker-oracle-1',
+    executionId: 'exec-oracle-1',
+    parentTaskId: 'task-oracle-1',
     moduleId: TASK_TYPE_ORACLE,
     config: {
       account: { source: 'outlook' },
@@ -395,4 +398,12 @@ test('executeNode forwards top-level workerId and batchAccount', async () => {
 
   assert.equal(releasedAccounts.length, 1);
   assert.equal((releasedAccounts[0] as { taskId?: string }).taskId, 'worker-ora-2');
+});
+
+test('task identity helpers require execution, worker, and parent identities', async () => {
+  const runtime = await import('../src/runtime.ts');
+  const task = {} as Parameters<typeof runtime.taskExecutionId>[0];
+  assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
+  assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: runWorkerId/);
+  assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });

@@ -27,16 +27,27 @@ export interface TaskNodeSnapshot {
 
 export interface TaskDescriptor {
   id: string;
+  parentTaskId?: string;
   moduleId?: string;
   executionId?: string;
   workerId?: string;
+  runGeneration?: number;
   runIndex?: number;
+  batchAccount?: unknown;
   nodes?: TaskNodeSnapshot[];
   config?: Partial<TaskConfig> & Record<string, unknown>;
 }
 
 export function taskOf(req: NodeRequest): TaskDescriptor {
-  return (req.task ?? {}) as TaskDescriptor;
+  return {
+    ...(req.task ?? {}),
+    ...(req.parentTaskId !== undefined ? { parentTaskId: req.parentTaskId } : {}),
+    ...(req.executionId !== undefined ? { executionId: req.executionId } : {}),
+    ...(req.workerId !== undefined ? { workerId: req.workerId } : {}),
+    ...(req.runGeneration !== undefined ? { runGeneration: req.runGeneration } : {}),
+    ...(req.runIndex !== undefined ? { runIndex: req.runIndex } : {}),
+    ...(req.batchAccount !== undefined ? { batchAccount: req.batchAccount } : {}),
+  } as TaskDescriptor;
 }
 import {
   ACCOUNT_FIELD_PROXY_IDENTITY,
@@ -281,20 +292,25 @@ export function clearRuntimeState(): void {
 
 export function taskExecutionId(task: TaskDescriptor): string {
   const execId = String(task.executionId ?? '').trim();
-  return execId || String(task.id ?? '').trim();
+  if (!execId) throw new Error('missing required task identity: executionId');
+  return execId;
 }
 
 export function taskLeaseId(task: TaskDescriptor): string {
+  // Browser and proxy leases are isolated by task execution.
   return taskExecutionId(task);
 }
 
 export function taskWorkerId(task: TaskDescriptor): string {
   const workerId = String(task.workerId ?? '').trim();
-  return workerId || String(task.id ?? '').trim();
+  if (!workerId) throw new Error('missing required task identity: workerId');
+  return workerId;
 }
 
 export function parentTaskId(task: TaskDescriptor): string {
-  return String(task.id ?? '').trim();
+  const id = String(task.parentTaskId ?? '').trim();
+  if (!id) throw new Error('missing required task identity: parentTaskId');
+  return id;
 }
 
 export function grokModuleString(task: TaskDescriptor, key: string): string {
