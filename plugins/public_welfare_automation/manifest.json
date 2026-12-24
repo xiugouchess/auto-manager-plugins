@@ -15,7 +15,6 @@
     "accountPool",
     "proxy",
     "webSession",
-    "platformApi",
     "persistentData",
     "runtime"
   ],

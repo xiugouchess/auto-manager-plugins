@@ -18,7 +18,6 @@
     "sms",
     "totp",
     "webSession",
-    "platformApi",
     "runtime",
     "state"
   ],

@@ -87,6 +87,8 @@ import {
   MODULE_SETTING_HOTARU_PASSWORD,
   MODULE_SETTING_HOTARU_USERNAME,
   MODULE_SETTING_KEYRUO_PASSWORD,
+  MODULE_SETTING_KEYRUO_SUB2API_URL,
+  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
   MODULE_SETTING_KEYRUO_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
   MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
@@ -744,21 +746,19 @@ function keyruoRegistrationSettingsSchema(): TaskSettingSection[] {
     ],
   };
   const sub2APIURL = settingsField({
-    key: 'authPlatform.url',
+    key: `module.${MODULE_SETTING_KEYRUO_SUB2API_URL}`,
     label: '平台地址',
     flowLabel: 'Sub2API平台地址',
     controlType: SETTING_CONTROL.INPUT,
-    capability: CAPABILITY.PLATFORM_API,
     width: 'wide',
     placeholder: 'https://sub2api.example.com',
     visibility: sub2APIFieldsVisibility,
   });
   const sub2APIAdminKey = settingsField({
-    key: 'authPlatform.adminKey',
+    key: `module.${MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY}`,
     label: '管理员密钥',
     flowLabel: 'Sub2API管理员密钥',
     controlType: SETTING_CONTROL.SECRET,
-    capability: CAPABILITY.PLATFORM_API,
     width: 'medium',
     visibility: sub2APIFieldsVisibility,
   });
@@ -768,11 +768,10 @@ function keyruoRegistrationSettingsSchema(): TaskSettingSection[] {
     flowLabel: 'Sub2API代理池',
     controlType: SETTING_CONTROL.SELECT,
     optionsSource: KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE,
-    capability: CAPABILITY.PLATFORM_API,
-    width: 'medium',
+    width: '142px',
     placeholder: '不使用代理',
     visibility: sub2APIFieldsVisibility,
-    meta: { searchable: true },
+    meta: { searchable: true, optionsDependsOn: [`module.${MODULE_SETTING_KEYRUO_SUB2API_URL}`, `module.${MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY}`] },
   });
   return [
     settingsSection({
@@ -927,9 +926,6 @@ export function defaultConfig(): TaskConfig {
       groupFilters: [],
       emailCodeTimeoutSeconds: DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
     },
-    authPlatform: {
-      platform: PLATFORM_SUB2API,
-    },
     proxy: {
       source: 'none',
       rotationInterval: 1,
@@ -956,6 +952,8 @@ export function defaultConfig(): TaskConfig {
       [MODULE_SETTING_KEYRUO_REGISTRATION_STATUS_FILTERS]: [KEYRUO_REGISTRATION_PENDING],
       [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: false,
       [MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]: '',
+      [MODULE_SETTING_KEYRUO_SUB2API_URL]: '',
+      [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: '',
       [MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN]: '',
       [MODULE_SETTING_BORING_CLOUD_PANEL_URL]: BORING_CLOUD_DEFAULT_PANEL_URL,
       [MODULE_SETTING_BORING_CLOUD_ACCESS_HASH]: '',
@@ -1146,6 +1144,8 @@ function normalizeKeyruoModuleConfig(input: Record<string, unknown>): Record<str
     [MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]: normalizeSingleLineText(
       input[MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID],
     ),
+    [MODULE_SETTING_KEYRUO_SUB2API_URL]: normalizeSingleLineText(input[MODULE_SETTING_KEYRUO_SUB2API_URL]).replace(/\/+$/, ''),
+    [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: normalizeSingleLineText(input[MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]),
   };
 }
 
@@ -1368,17 +1368,6 @@ function normalizeKeyruoAccountSettings(raw: Record<string, unknown> | undefined
   return account;
 }
 
-function normalizeKeyruoAuthPlatformSettings(
-  raw: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const platform = raw ? { ...raw } : {};
-  platform.platform = PLATFORM_SUB2API;
-  platform.url =
-    typeof platform.url === 'string' ? platform.url.trim().replace(/\/+$/, '') : '';
-  platform.adminKey = typeof platform.adminKey === 'string' ? platform.adminKey.trim() : '';
-  return platform;
-}
-
 export function normalizeConfig(rawConfig: TaskConfig): TaskConfig {
   const runtimeRaw = isPlainRecord(rawConfig?.runtime) ? { ...rawConfig.runtime } : {};
   const workflow =
@@ -1409,9 +1398,6 @@ export function normalizeConfig(rawConfig: TaskConfig): TaskConfig {
     case WORKFLOW_KEYRUO_REGISTRATION:
       out.account = normalizeKeyruoAccountSettings(
         isPlainRecord(rawConfig?.account) ? rawConfig.account : undefined,
-      );
-      out.authPlatform = normalizeKeyruoAuthPlatformSettings(
-        isPlainRecord(rawConfig?.authPlatform) ? rawConfig.authPlatform : undefined,
       );
       out.module = normalizeKeyruoModuleConfig(moduleRaw);
       break;
@@ -1445,18 +1431,19 @@ export function validateConfig(rawConfig: TaskConfig): void {
   if (source !== ACCOUNT_SOURCE_MANUAL && !keyruoAccountPools().includes(source)) {
     throw new Error(`Keyruo注册当前仅支持 Google 账号池或手动填写，不支持来源: ${source}`);
   }
-  const authPlatform = isPlainRecord(rawConfig.authPlatform) ? rawConfig.authPlatform : {};
-  const platform = typeof authPlatform.platform === 'string' ? authPlatform.platform.trim() : '';
-  if (platform !== '' && platform !== PLATFORM_SUB2API) {
-    throw new Error(`Keyruo注册当前仅支持 Sub2API 平台，不支持: ${platform}`);
-  }
   const moduleCfg = isPlainRecord(rawConfig.module) ? rawConfig.module : {};
+  const sub2APIURL = normalizeSingleLineText(moduleCfg[MODULE_SETTING_KEYRUO_SUB2API_URL]);
+  const sub2APIAdminKey = normalizeSingleLineText(moduleCfg[MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]);
   validateKeyruoRegistrationStatusFilters(moduleCfg);
   const proxyID = normalizeSingleLineText(moduleCfg[MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]);
   if (proxyID !== '') {
     if (!/^\d+$/.test(proxyID) || Number.parseInt(proxyID, 10) <= 0) {
       throw new Error(`Sub2API 代理池 ID 无效: ${proxyID}`);
     }
+  }
+  if (normalizeBoolValue(moduleCfg[MODULE_SETTING_KEYRUO_SUB2API_ENABLED]) || normalizeAccountSelectionMode(account.accountSelectionMode) === ACCOUNT_SELECTION_GENERATE) {
+    if (!sub2APIURL) throw new Error('Keyruo Sub2API 平台地址为空');
+    if (!sub2APIAdminKey) throw new Error('Keyruo Sub2API 管理员密钥为空');
   }
 }
 
@@ -1498,13 +1485,9 @@ export function runtimeRequirements(
     const account = isPlainRecord(config.account) ? config.account : {};
     const generated =
       normalizeAccountSelectionMode(account.accountSelectionMode) === ACCOUNT_SELECTION_GENERATE;
-    const moduleCfg = isPlainRecord(config.module) ? config.module : {};
-    const sub2APIEnabled =
-      generated || normalizeBoolValue(moduleCfg[MODULE_SETTING_KEYRUO_SUB2API_ENABLED]);
     return {
       requirements: {
         accountPool: !generated,
-        platformAccount: sub2APIEnabled,
         protocol: true,
         proxy: true,
       },

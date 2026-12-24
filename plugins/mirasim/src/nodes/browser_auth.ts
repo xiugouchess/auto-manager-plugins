@@ -2,8 +2,6 @@ import type { NodeOutcome, NodeRequest } from '@am/sdk';
 import {
   type ControlNode,
   getString,
-  platformMirasimLoginFinish,
-  platformMirasimLoginStart,
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeNow,
@@ -13,6 +11,7 @@ import {
   runtimeSleep,
   setAccountPluginData,
 } from '@am/compat';
+import { finishMirasimLogin, startMirasimLogin } from '../platform_client.ts';
 import {
   ACCOUNT_FIELD_ACCESS_TOKEN,
   ACCOUNT_FIELD_AUTHORIZATION_STATUS,
@@ -833,7 +832,7 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     };
     let start: Record<string, unknown>;
     try {
-      start = platformMirasimLoginStart(platformConfig, proxyURL, state.accountEmail ?? '');
+      start = startMirasimLogin(platformConfig, proxyURL, state.accountEmail ?? '');
     } catch (err) {
       throw new Error(`获取 Mirasim 授权地址失败: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -852,7 +851,7 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     const cb = mirasimAppSigninCallback(loopback, code, cbState);
     let result: Record<string, unknown>;
     try {
-      result = platformMirasimLoginFinish(platformConfig, flowId, cb);
+      result = finishMirasimLogin(platformConfig, flowId, cb);
     } catch (err) {
       throw new Error(`授权平台完成 Mirasim 登录失败: ${err instanceof Error ? err.message : String(err)}`);
     }

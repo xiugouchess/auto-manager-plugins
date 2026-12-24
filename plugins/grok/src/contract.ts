@@ -72,3 +72,6 @@ export const RUNTIME_STATE_LAST_SNAPSHOT = 'grok.runtime.lastSnapshot';
 
 export const PLATFORM_CODEX2API = 'codex2api';
 export const PLATFORM_SUB2API = 'sub2api';
+export const MODULE_SETTING_AUTH_PLATFORM = 'authPlatform';
+export const MODULE_SETTING_AUTH_PLATFORM_URL = 'authPlatformUrl';
+export const MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY = 'authPlatformAdminKey';

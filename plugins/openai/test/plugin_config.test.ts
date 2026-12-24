@@ -91,8 +91,14 @@ test('openai describe exposes module, all 7 workflows without webSession require
 
 test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues, and runtimeRequirements', () => {
   const def = openaiPlugin.defaultConfig!({}) as Record<string, unknown>;
-  assert.equal((def.runtime as Record<string, unknown>).workflow, WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION);
-  assert.equal((def.runtime as Record<string, unknown>).executionRange, OPENAI_EXECUTION_RANGE_FULL);
+  assert.equal(
+    (def.runtime as Record<string, unknown>).workflow,
+    WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION,
+  );
+  assert.equal(
+    (def.runtime as Record<string, unknown>).executionRange,
+    OPENAI_EXECUTION_RANGE_FULL,
+  );
 
   // PayPal / link operations config normalization preserves linkAttemptCount validation semantics
   const normalizedPayPal = openaiPlugin.normalizeConfig!({
@@ -103,7 +109,11 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
       },
       account: {
         source: 'outlook',
-        manualAccountEmails: ['User1@example.com', 'user1@example.com', '  user2@example.com  '],
+        manualAccountEmails: [
+          'User1@example.com',
+          'user1@example.com',
+          '  user2@example.com  ',
+        ],
       },
       module: {
         [OPENAI_AT_LINK_SETTING_PROXY_MODE]: 'ROTATE',
@@ -115,14 +125,21 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
   }) as Record<string, unknown>;
 
   const modPayPal = normalizedPayPal.module as Record<string, unknown>;
-  assert.equal(modPayPal[OPENAI_AT_LINK_SETTING_PROXY_MODE], OPENAI_AT_LINK_PROXY_MODE_ROTATE);
+  assert.equal(
+    modPayPal[OPENAI_AT_LINK_SETTING_PROXY_MODE],
+    OPENAI_AT_LINK_PROXY_MODE_ROTATE,
+  );
   assert.equal(modPayPal[OPENAI_AT_LINK_SETTING_ATTEMPTS], 3);
   assert.equal(modPayPal[OPENAI_PAYPAL_SETTING_PAYMENT_ENABLED], true);
-  assert.deepEqual((normalizedPayPal.account as Record<string, unknown>).manualAccountEmails, [
-    'User1@example.com',
-    'user2@example.com',
-  ]);
-  assert.equal((normalizedPayPal[OPENAI_AT_LINK_PROXY_SCOPE] as Record<string, unknown>).source, 'manual');
+  assert.deepEqual(
+    (normalizedPayPal.account as Record<string, unknown>).manualAccountEmails,
+    ['User1@example.com', 'user2@example.com'],
+  );
+  assert.equal(
+    (normalizedPayPal[OPENAI_AT_LINK_PROXY_SCOPE] as Record<string, unknown>)
+      .source,
+    'manual',
+  );
 
   // Validation accepts valid AT operation without authPlatform for short_link / paypal
   openaiPlugin.validateConfig!({ config: normalizedPayPal });
@@ -136,13 +153,13 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
             workflow: WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION,
             executionRange: OPENAI_EXECUTION_RANGE_REGISTRATION_ONLY,
           },
-          authPlatform: { platform: 'codex2api' },
           module: {
             statusFilterMode: 'include',
             loginMode: OPENAI_LOGIN_MODE_SSO,
             ssoLoginMethod: 'password',
             workspaceMode: 'direct_confirm',
             workspaceOnError: 'direct_confirm',
+            authPlatform: 'codex2api',
           },
         },
       }),
@@ -158,17 +175,15 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
             workflow: WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION,
             executionRange: OPENAI_EXECUTION_RANGE_AUTHORIZATION_ONLY,
           },
-          authPlatform: {
-            platform: 'codex2api',
-            authSuccessActions: ['move_group'],
-            authSuccessGroupIds: [],
-          },
           module: {
             statusFilterMode: 'include',
             loginMode: 'email',
             ssoLoginMethod: 'password',
             workspaceMode: 'direct_confirm',
             workspaceOnError: 'direct_confirm',
+            authPlatform: 'codex2api',
+            authPlatformAuthSuccessActions: ['move_group'],
+            authPlatformAuthSuccessGroupIds: [],
           },
         },
       }),
@@ -189,8 +204,14 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
       },
     },
   }) as Record<string, unknown>;
-  assert.equal((deactNorm.account as Record<string, unknown>).accountSelectionMode, 'auto');
-  assert.equal((deactNorm.account as Record<string, unknown>).manualAccounts, undefined);
+  assert.equal(
+    (deactNorm.account as Record<string, unknown>).accountSelectionMode,
+    'auto',
+  );
+  assert.equal(
+    (deactNorm.account as Record<string, unknown>).manualAccounts,
+    undefined,
+  );
 
   // settingConfigValues exposes module.*, account.source, account.accountSelectionMode
   const svLogin = openaiPlugin.settingConfigValues!({
@@ -206,40 +227,49 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
   }) as { values: string[]; handled?: boolean };
   assert.equal(svOther.handled, false);
 
-  // runtimeRequirements adjusts browser/platformApi per execution range for at_operations
+  // runtimeRequirements adjusts browser and protocol requirements per execution range for at_operations
   const reqShortLink = openaiPlugin.runtimeRequirements!({
     config: {
-      runtime: { workflow: WORKFLOW_OPENAI_AT_OPERATIONS, executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK },
+      runtime: {
+        workflow: WORKFLOW_OPENAI_AT_OPERATIONS,
+        executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK,
+      },
       module: { [OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED]: true },
-      [OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE]: { source: 'resin', enabled: true },
+      [OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE]: {
+        source: 'resin',
+        enabled: true,
+      },
     },
   }) as { handled: boolean; requirements: Record<string, unknown> };
   assert.equal(reqShortLink.handled, true);
-  assert.equal(reqShortLink.requirements.platformAccount, false);
   assert.equal(reqShortLink.requirements.sms, false);
   assert.equal(reqShortLink.requirements.proxy, true);
   assert.equal(reqShortLink.requirements.protocol, true);
 
   const reqTeam = openaiPlugin.runtimeRequirements!({
     config: {
-      runtime: { workflow: WORKFLOW_OPENAI_AT_OPERATIONS, executionRange: OPENAI_EXECUTION_RANGE_TEAM_AUTHORIZATION },
+      runtime: {
+        workflow: WORKFLOW_OPENAI_AT_OPERATIONS,
+        executionRange: OPENAI_EXECUTION_RANGE_TEAM_AUTHORIZATION,
+      },
       module: {},
     },
   }) as { handled: boolean; requirements: Record<string, unknown> };
   assert.equal(reqTeam.handled, true);
-  assert.equal(reqTeam.requirements.platformAccount, true);
   assert.equal(reqTeam.requirements.protocol, true);
 
   const reqBrowserShort = openaiPlugin.runtimeRequirements!({
     config: {
-      runtime: { workflow: WORKFLOW_OPENAI_AT_OPERATIONS_BROWSER, executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK },
+      runtime: {
+        workflow: WORKFLOW_OPENAI_AT_OPERATIONS_BROWSER,
+        executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK,
+      },
       module: {},
     },
   }) as { handled: boolean; requirements: Record<string, unknown> };
   assert.equal(reqBrowserShort.handled, true);
   assert.equal(reqBrowserShort.requirements.browser, true);
   assert.equal(reqBrowserShort.requirements.protocol, true);
-  assert.equal(reqBrowserShort.requirements.platformAccount, false);
 });
 
 test('openai mergeAccountField merges workspace JSON maps and falls back cleanly for scalar fields', () => {
@@ -284,7 +314,8 @@ test('openai resetTaskState clears non-empty deactivationCheckStatus only when e
           pluginData: {
             openai: {
               [ACCOUNT_FIELD_DEACTIVATION_CHECK_STATUS]: 'normal',
-              [ACCOUNT_FIELD_AUTHORIZATION_STATUS]: ACCOUNT_AUTHORIZATION_AUTHORIZED,
+              [ACCOUNT_FIELD_AUTHORIZATION_STATUS]:
+                ACCOUNT_AUTHORIZATION_AUTHORIZED,
               [ACCOUNT_FIELD_PHONE_BINDING_STATUS]: 'unbound',
             },
           },
@@ -336,4 +367,38 @@ test('openai resetTaskState clears non-empty deactivationCheckStatus only when e
     },
   );
   assert.equal(OPENAI_AT_LINK_PROXY_MODE_FIXED, 'fixed');
+});
+import {
+  cleanPlatformAbnormalAccountsSettingsSchema,
+  normalizeConfig,
+} from '../src/config.ts';
+
+test('clean platform schema and normalization preserve base fields and option dependencies', () => {
+  const clean = cleanPlatformAbnormalAccountsSettingsSchema()[0] as any;
+  const workflows = openaiPlugin.describe().modules![0].workflows as any[]; const auth = workflows.find((w: any) => w.id === 'registration_authorization');
+  assert.equal(clean.block, undefined);
+  assert.equal(auth?.block, undefined);
+  const keys = clean.items.map((item: any) => item.key);
+  assert.deepEqual(keys, ['module.authPlatform', 'module.authPlatformUrl', 'module.authPlatformAdminKey']);
+  const normalized = normalizeConfig({ runtime: { workflow: WORKFLOW_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS }, module: { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com/', authPlatformAdminKey: 'k1' } }) as any;
+  assert.deepEqual(normalized.module, { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com', authPlatformAdminKey: 'k1' });
+  const reg = normalizeConfig({ runtime: { workflow: WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION }, module: { authPlatform: 'codex2api' } }) as any;
+  assert.deepEqual(reg.module.authPlatformAccountStatusFilters, ['abnormal']);
+  const explicit = normalizeConfig({ runtime: { workflow: WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION }, module: { authPlatform: 'codex2api', authPlatformAccountStatusFilters: [] } }) as any;
+  assert.deepEqual(explicit.module.authPlatformAccountStatusFilters, []);
+  openaiPlugin.validateConfig!({ runtime: { workflow: WORKFLOW_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS }, module: { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com', authPlatformAdminKey: 'k1' } });
+  const groupItems = (workflows.flatMap((w: any) => (w.settingsSchema ?? []).flatMap((s: any) => s.items ?? [])) as any[]).filter((i) => i.optionsSource === 'openaiAuthPlatformAccountGroup');
+  assert.ok(groupItems.length >= 3);
+  for (const item of groupItems) { assert.equal(item.width, '142px'); assert.equal(item.meta?.width, undefined); assert.deepEqual(item.meta?.optionsDependsOn, ['module.authPlatform', 'module.authPlatformUrl', 'module.authPlatformAdminKey']); }
+});
+
+test('settingOptions validates and sorts authorization platform groups', async () => {
+  await withMockAm(baseHandlers({ 'http.request': () => ({ status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ groups: [{ id: 2, name: 'B', sort_order: 1 }, { id: 1, name: 'A', sort_order: 1 }, { id: 3, name: 'A', sort_order: 0 }] })).toString('base64') }) }), async () => {
+    const result = openaiPlugin.settingOptions!({ item: { optionsSource: 'openaiAuthPlatformAccountGroup' }, config: { module: { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com', authPlatformAdminKey: 'k1' } } }) as any;
+    assert.equal(result.handled, true);
+    assert.deepEqual(result.options, [{ value: '3', label: 'A' }, { value: '1', label: 'A' }, { value: '2', label: 'B' }]);
+  });
+  await withMockAm(baseHandlers({ 'http.request': () => ({ status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ groups: [] })).toString('base64') }) }), async () => {
+    assert.throws(() => openaiPlugin.settingOptions!({ item: { optionsSource: 'openaiAuthPlatformAccountGroup' }, config: { module: { authPlatform: 'codex2api', authPlatformUrl: '' , authPlatformAdminKey: '' } } }));
+  });
 });

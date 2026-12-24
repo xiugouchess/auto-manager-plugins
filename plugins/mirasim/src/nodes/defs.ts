@@ -60,7 +60,6 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
         CAPABILITY.ACCOUNT_POOL,
         CAPABILITY.PROXY,
         CAPABILITY.BROWSER,
-        CAPABILITY.PLATFORM_API,
       ],
       observations: [
         observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding', 'mirasim_login']),
@@ -115,7 +114,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       name: '纯协议授权',
       group: 'Mirasim',
       handler: HANDLER_FINISH_PLATFORM_LOGIN,
-      capabilities: [CAPABILITY.BROWSER, CAPABILITY.PROTOCOL, CAPABILITY.PLATFORM_API],
+      capabilities: [CAPABILITY.BROWSER, CAPABILITY.PROTOCOL],
       observations: [
         observation(OBSERVATION_SOURCE.REMOTE_API, ['mirasim_login']),
         observation(OBSERVATION_SOURCE.BROWSER_STATE, ['mirasim_signin']),
@@ -216,7 +215,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       name: '纯协议授权',
       group: 'Mirasim',
       handler: HANDLER_REGISTRATION_NEW_AUTHORIZE,
-      capabilities: [CAPABILITY.PROTOCOL, CAPABILITY.PLATFORM_API],
+      capabilities: [CAPABILITY.PROTOCOL],
       observations: [
         observation(OBSERVATION_SOURCE.REMOTE_API, ['mirasim_login', 'mirasim_auth']),
         observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['mirasim_registration_new_runtime']),

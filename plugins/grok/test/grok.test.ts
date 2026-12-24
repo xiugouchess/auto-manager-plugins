@@ -41,6 +41,7 @@ import { extractGrokCode, grokMailMatches, grokMailSender } from '../src/email.t
 import { grokExtractTurnstileSiteKey, grokLoadTurnstileSiteKey } from '../src/signup_context.ts';
 import { grokAccountPoolRequestForTask } from '../src/nodes/account_request.ts';
 import { grokSignupNavigationFailure, grokSignupPageReady, grokSnapshotSSO } from '../src/nodes/browser_flow.ts';
+import { authorizeGrokSSO } from '../src/platform_client.ts';
 
 function baseRuntimeHandlers(extra: MockHandlers = {}): MockHandlers {
   const stateMap = new Map<string, string>();
@@ -97,15 +98,19 @@ test('grok config normalize, validate, and settingConfigValues match strict cont
     module: 'grok',
     config: {
       runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
-      authPlatform: { platform: ' CODEX2API ', url: ' https://auth.example.com ', adminKey: ' key1 ' },
       module: {
+        authPlatform: ' CODEX2API ',
+        authPlatformUrl: ' https://auth.example.com ',
+        authPlatformAdminKey: ' key1 ',
         verificationTimeoutSeconds: '120',
         statusFilterMode: ' EXCLUDE ',
         registrationStatusFilters: [' NO_MAIL ', 'FAILED'],
       },
     },
   }) as Record<string, unknown>;
-  assert.equal((norm.authPlatform as Record<string, unknown>).platform, 'codex2api');
+  assert.equal((norm.module as Record<string, unknown>).authPlatform, 'codex2api');
+  assert.equal((norm.module as Record<string, unknown>).authPlatformUrl, 'https://auth.example.com');
+  assert.equal((norm.module as Record<string, unknown>).authPlatformAdminKey, 'key1');
   assert.equal((norm.module as Record<string, unknown>).verificationTimeoutSeconds, 120);
   assert.equal((norm.module as Record<string, unknown>).statusFilterMode, 'exclude');
   assert.deepEqual((norm.module as Record<string, unknown>).registrationStatusFilters, [
@@ -113,6 +118,12 @@ test('grok config normalize, validate, and settingConfigValues match strict cont
     ACCOUNT_REGISTRATION_FAILED,
   ]);
   grokPlugin.validateConfig!({ module: 'grok', config: norm });
+
+  const defaultModuleNorm = grokPlugin.normalizeConfig!({
+    module: 'grok',
+    config: { runtime: { workflow: WORKFLOW_GROK_REGISTRATION } },
+  }) as Record<string, unknown>;
+  assert.equal((defaultModuleNorm.module as Record<string, unknown>).authPlatform, 'codex2api');
 
   const diagNorm = grokPlugin.normalizeConfig!({
     module: 'grok',
@@ -128,7 +139,7 @@ test('grok config normalize, validate, and settingConfigValues match strict cont
   assert.throws(() =>
     grokPlugin.validateConfig!({
       module: 'grok',
-      config: { authPlatform: { platform: 'invalid' }, module: {} },
+      config: { module: { authPlatform: 'invalid' } },
     }),
   );
   assert.throws(() =>
@@ -161,6 +172,21 @@ test('email matching supports direct xAI sender and iCloud relay aliases', () =>
   assert.equal(grokMailMatches(msg, 1_700_000_000_000), true);
   assert.equal(extractGrokCode(msg), 'A1B2C3');
   assert.equal(grokMailMatches(msg, 1_700_000_020_000), false);
+});
+
+test('Grok Sub2API authorization uses the Sub2API SSO endpoint and response envelope', async () => {
+  await withMockAm({
+    'http.request': (params) => {
+      const request = params as { url?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number };
+      assert.equal(request.url, 'https://auth.example.com/api/v1/admin/grok/sso-to-oauth');
+      assert.equal(request.headers?.['x-api-key'], 'admin-key');
+      assert.equal(request.timeoutMs, 180000);
+      assert.deepEqual(JSON.parse(request.body ?? '{}'), { sso_tokens: ['sso-token'] });
+      return { status: 200, headers: {}, finalUrl: request.url ?? '', bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: { created: [{ email: 'USER@example.com', account: { id: 52 } }], failed: [] } })).toString('base64') };
+    },
+  }, () => {
+    assert.deepEqual(authorizeGrokSSO({ platform: 'sub2api', url: 'https://auth.example.com', adminKey: 'admin-key' }, { sso: ' sso-token ' }), { accountId: 52, email: 'user@example.com' });
+  });
 });
 
 test('signup context extracts Turnstile sitekey from inline HTML and Next.js chunks', async () => {
@@ -323,7 +349,14 @@ test('protocol_registration workflow runs initialize -> browser complete -> auth
         timestamp: 1_700_000_001_000,
       },
     ],
-    'platformApi.authorizeGrokSSO': () => ({ accountId: 42 }),
+    'http.request': (params) => {
+      const request = params as { url?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number };
+      assert.equal(request.url, 'https://auth.example.com/api/admin/accounts/grok/sso/import');
+      assert.equal(request.headers?.['X-Admin-Key'], 'admin_1');
+      assert.equal(request.timeoutMs, 180000);
+      assert.deepEqual(JSON.parse(request.body ?? '{}'), { tokens: 'sso_new_cookie' });
+      return { status: 200, headers: {}, finalUrl: request.url ?? '', bodyBase64: Buffer.from(JSON.stringify({ total: 1, imported: 1, failed: 0, items: [{ id: 42, email: 'user@example.com', ok: true }] })).toString('base64') };
+    },
   });
 
   const task = {
@@ -336,11 +369,13 @@ test('protocol_registration workflow runs initialize -> browser complete -> auth
       runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
       account: { source: 'outlook', emailCodeTimeoutSeconds: 30 },
       proxy: { source: 'resin' },
-      authPlatform: { platform: 'codex2api', url: 'https://auth.example.com', adminKey: 'admin_1' },
       module: {
-        verificationTimeoutSeconds: 30,
-        statusFilterMode: 'include',
+        authPlatform: 'codex2api',
+        authPlatformUrl: 'https://auth.example.com',
+        authPlatformAdminKey: 'admin_1',
         registrationStatusFilters: [ACCOUNT_REGISTRATION_PENDING],
+        statusFilterMode: 'include',
+        verificationTimeoutSeconds: 30,
       },
     },
   };

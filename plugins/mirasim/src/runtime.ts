@@ -432,11 +432,11 @@ export function taskPlatformConfig(task: TaskDescriptor): {
   url: string;
   adminKey: string;
 } {
-  const ap = (task.config?.authPlatform ?? {}) as Record<string, unknown>;
+  const ap = (task.config?.module ?? {}) as Record<string, unknown>;
   return {
     platform: PLATFORM_CODEX2API,
-    url: String(ap.url ?? '').trim(),
-    adminKey: String(ap.adminKey ?? '').trim(),
+    url: String(ap.authPlatformUrl ?? '').trim(),
+    adminKey: String(ap.authPlatformAdminKey ?? '').trim(),
   };
 }
 

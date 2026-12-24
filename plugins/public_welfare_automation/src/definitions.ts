@@ -333,7 +333,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       NODE_KEYRUO_PUSH_SUB2API,
       '推送到Sub2API',
       HANDLER_KEYRUO_PUSH_SUB2API,
-      [CAPABILITY.PLATFORM_API],
+      [],
       [observation(OBSERVATION_SOURCE.REMOTE_API, ['sub2api_admin'])],
       failureDataContract(),
     ),

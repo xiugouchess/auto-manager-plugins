@@ -38,12 +38,6 @@ import {
   accountPoolOutlookAliasCount,
   accountPoolMarkOutlookAliasRoundCompleted,
   accountPoolOutlookRecoveryEmail,
-  platformBatchCreateAPIKeyAccounts,
-  platformBulkSetAccountsSchedulable,
-  platformFindAccountByEmail,
-  platformFindAbnormalAccountByEmail,
-  platformFindAbnormalCleanupCandidate,
-  platformDeleteAccountsByEmail,
   fsMkdir,
   fsWriteFile,
 } from '../src/index.ts';
@@ -321,30 +315,13 @@ test('new browser wrappers and frame target/lifecycle IDs preserve wire contract
   assert.deepEqual((byCap.get('browser.frames.click')?.request as Record<string, unknown>).excludedTargetIds, ['t-2']);
 });
 
-test('new accountPool and platformApi wrappers preserve wire contracts', () => {
-  const config = { platform: 'sub2api', url: 'https://api.example.com', adminKey: 'secret' };
-  const account = {
-    id: 42,
-    email: 'user@example.com',
-    chatgptAccountId: 'cg-1',
-    status: 'active',
-    errorMessage: '',
-    atOnly: false,
-    groupIds: [1],
-    createdAt: '2026-01-01T00:00:00Z',
-  };
+test('accountPool specialized helpers preserve wire contracts', () => {
   const mock = createMockAm({
     'accountPool.incrementOAuthClientAuthorizedCount': () => null,
     'accountPool.outlookAliasParentCandidates': () => ({ ids: ['p-1', 'p-2'] }),
     'accountPool.outlookAliasCount': () => ({ count: 3 }),
     'accountPool.markOutlookAliasRoundCompleted': () => null,
     'accountPool.outlookRecoveryEmail': () => ({ recoveryEmail: 'rec@example.com' }),
-    'platformApi.batchCreateAPIKeyAccounts': () => [{ id: 101, name: 'k1', platform: 'openai' }],
-    'platformApi.bulkSetAccountsSchedulable': () => null,
-    'platformApi.findAccountByEmail': () => ({ account, found: true }),
-    'platformApi.findAbnormalAccountByEmail': () => ({ account, found: true }),
-    'platformApi.findAbnormalCleanupCandidate': () => ({ account, reason: 'banned', found: true }),
-    'platformApi.deleteAccountsByEmail': () => [account],
   });
   const restore = mock.install();
   try {
@@ -353,27 +330,31 @@ test('new accountPool and platformApi wrappers preserve wire contracts', () => {
     assert.deepEqual(accountPoolOutlookAliasCount('outlook-1'), { count: 3 });
     accountPoolMarkOutlookAliasRoundCompleted('outlook-1', 1700001000);
     assert.deepEqual(accountPoolOutlookRecoveryEmail('outlook-1'), { recoveryEmail: 'rec@example.com' });
-
-    const created = platformBatchCreateAPIKeyAccounts(config, [{ name: 'k1', platform: 'openai', baseUrl: 'https://x.test', apiKey: 'sk-1' }]);
-    assert.deepEqual(created, [{ id: 101, name: 'k1', platform: 'openai' }]);
-    platformBulkSetAccountsSchedulable(config, [1, 2], false);
-    assert.equal(platformFindAccountByEmail(config, 'user@example.com').found, true);
-    assert.equal(platformFindAbnormalAccountByEmail(config, 'user@example.com').found, true);
-    assert.equal(platformFindAbnormalCleanupCandidate(config, 'user@example.com').reason, 'banned');
-    assert.equal(platformDeleteAccountsByEmail(config, 'user@example.com').length, 1);
   } finally {
     restore();
   }
 
-  const byCap = new Map(mock.calls.map((c) => [c.cap, c.params]));
+  const byCap = new Map(mock.calls.map((call) => [call.cap, call.params]));
   assert.deepEqual(byCap.get('accountPool.incrementOAuthClientAuthorizedCount'), { clientId: 'client-1' });
   assert.deepEqual(byCap.get('accountPool.outlookAliasParentCandidates'), { maxAliasCount: 5, generatedBefore: 1700000000 });
   assert.deepEqual(byCap.get('accountPool.outlookAliasCount'), { accountId: 'outlook-1' });
   assert.deepEqual(byCap.get('accountPool.markOutlookAliasRoundCompleted'), { accountId: 'outlook-1', generatedAt: 1700001000 });
   assert.deepEqual(byCap.get('accountPool.outlookRecoveryEmail'), { accountId: 'outlook-1' });
-  assert.deepEqual(byCap.get('platformApi.bulkSetAccountsSchedulable'), { config, accountIds: [1, 2], schedulable: false });
-  assert.deepEqual(byCap.get('platformApi.findAccountByEmail'), { config, email: 'user@example.com' });
-  assert.deepEqual(byCap.get('platformApi.findAbnormalAccountByEmail'), { config, email: 'user@example.com' });
-  assert.deepEqual(byCap.get('platformApi.findAbnormalCleanupCandidate'), { config, email: 'user@example.com' });
-  assert.deepEqual(byCap.get('platformApi.deleteAccountsByEmail'), { config, email: 'user@example.com' });
+});
+
+test('mock capability surface matches the host wire contract', () => {
+  const mock = createMockAm();
+  const namespaces = Object.keys(mock.am).filter((name) => name !== 'call' && name !== 'register' && name !== 'log');
+  const countMethods = (value: unknown): number => {
+    if (typeof value === 'function') return 1;
+    if (!value || typeof value !== 'object') return 0;
+    return Object.values(value).reduce<number>((count, child) => count + countMethods(child), 0);
+  };
+  const capabilityCount = namespaces.reduce((count, namespace) => {
+    const methods = mock.am[namespace as keyof typeof mock.am];
+    return count + countMethods(methods);
+  }, 0);
+  assert.equal(namespaces.length, 26);
+  assert.equal(capabilityCount, 236);
+  assert.equal('accountPool' in mock.am, true);
 });

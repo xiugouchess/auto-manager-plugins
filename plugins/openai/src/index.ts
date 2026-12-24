@@ -4,7 +4,7 @@ import {
   type NodeRequest,
   type PluginDefinition,
   registerPlugin,
-} from '@am/sdk';
+} from "@am/sdk";
 import {
   accountPluginFieldDefinitions,
   defaultConfig,
@@ -15,9 +15,15 @@ import {
   settingConfigValues,
   taskTypes,
   validateConfig,
-} from './config.ts';
-import { executeNodeHandler, nodeDefinitions, resetOpenAITaskState } from './nodes/index.ts';
-import { workflows } from './workflows.ts';
+} from "./config.ts";
+import {
+  executeNodeHandler,
+  nodeDefinitions,
+  resetOpenAITaskState,
+} from "./nodes/index.ts";
+import { workflows } from "./workflows.ts";
+import { listAccountGroups } from "./platform_client.ts";
+import { authPlatformConfigForTask } from "./runtime.ts";
 
 const openaiPlugin: PluginDefinition = {
   describe(): DescribeResponse {
@@ -28,9 +34,9 @@ const openaiPlugin: PluginDefinition = {
       nodes: nodeDefinitions(),
       accountFields: accountPluginFieldDefinitions(),
       metadata: {
-        id: 'openai',
-        name: 'OpenAI',
-        version: '1.0.0',
+        id: "openai",
+        name: "OpenAI",
+        version: "1.0.0",
       },
     };
   },
@@ -40,25 +46,60 @@ const openaiPlugin: PluginDefinition = {
   },
 
   normalizeConfig(req) {
-    const raw = (req && typeof req === 'object' && 'config' in req ? (req as { config?: unknown }).config : req) as unknown;
+    const raw = (
+      req && typeof req === "object" && "config" in req
+        ? (req as { config?: unknown }).config
+        : req
+    ) as unknown;
     return normalizeConfig(raw);
   },
 
   validateConfig(req) {
-    const raw = (req && typeof req === 'object' && 'config' in req ? (req as { config?: unknown }).config : req) as unknown;
+    const raw = (
+      req && typeof req === "object" && "config" in req
+        ? (req as { config?: unknown }).config
+        : req
+    ) as unknown;
     validateConfig(raw);
   },
 
   settingConfigValues(req) {
     const r = (req ?? {}) as { config?: unknown; key?: string };
-    const res = settingConfigValues(r.config, r.key ?? '');
+    const res = settingConfigValues(r.config, r.key ?? "");
     return { values: res.values, handled: res.ok };
   },
 
+  settingOptions(req: any) {
+    const item = req?.item ?? req;
+    if (item?.optionsSource !== "openaiAuthPlatformAccountGroup")
+      return { options: [], handled: false };
+    const config = req?.config ?? {};
+    const groups = listAccountGroups(authPlatformConfigForTask(config));
+    return {
+      options: groups.map((group) => {
+        if (group.id <= 0)
+          throw new Error("auth platform account group id is invalid");
+        const name = String(group.name ?? "").trim();
+        if (!name)
+          throw new Error(
+            `auth platform account group ${group.id} name is empty`,
+          );
+        return { value: String(group.id), label: name };
+      }),
+      handled: true,
+    };
+  },
+
   runtimeRequirements(req) {
-    const raw = (req && typeof req === 'object' && 'config' in req ? (req as { config?: unknown }).config : req) as unknown;
+    const raw = (
+      req && typeof req === "object" && "config" in req
+        ? (req as { config?: unknown }).config
+        : req
+    ) as unknown;
     const reqs = runtimeRequirementsForConfig(raw);
-    return reqs ? { requirements: reqs, handled: true } : { requirements: {}, handled: false };
+    return reqs
+      ? { requirements: reqs, handled: true }
+      : { requirements: {}, handled: false };
   },
 
   mergeAccountField(req) {

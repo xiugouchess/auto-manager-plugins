@@ -1,8 +1,7 @@
+import { generateOAuthAuthURL, exchangeOAuthCallback } from '../platform_client.ts';
 import type { NodeOutcome } from '@am/sdk';
 import {
   type MailMessage,
-  platformExchangeOAuthCallback,
-  platformGenerateOAuthAuthURL,
   base64ToBytes,
   base64UrlDecode,
   bytesToBase64,
@@ -98,7 +97,7 @@ import {
   outcomeFromRegistrationLoginAction,
   outcomeFromRoutedAction,
   persistChatGPTSessionAccountData,
-  platformApiConfigForTask,
+  authPlatformConfigForTask,
   recordOAuthAuthorizationSuccess,
   registrationFailureOutcome,
   registrationRetryRequired,
@@ -3613,9 +3612,9 @@ export function executeProtocolRefreshOAuthURL(rt: OpenAIRuntimeSession): NodeOu
   try {
     const client = rt.requireProtocolClient();
     rt.appendLog('info', '获取授权平台 OAuth 地址。');
-    const platformConfig = platformApiConfigForTask(rt.task);
-    const authRes = platformGenerateOAuthAuthURL(platformConfig as unknown as Record<string, unknown>);
-    const rawAuthUrl = firstStr(authRes.authUrl, authRes.url);
+    const platformConfig = authPlatformConfigForTask(rt.task);
+    const authRes = generateOAuthAuthURL(platformConfig);
+    const rawAuthUrl = firstStr(authRes.authUrl);
     const parsed = new URL(rawAuthUrl);
     if (!parsed.protocol || !parsed.host) throw new Error('OAuth 地址无效');
     const authUrl = parsed.toString();
@@ -3939,11 +3938,11 @@ export function executeProtocolPlatformCallbackVerification(rt: OpenAIRuntimeSes
 
     const email = runtimeAccountEmail(rt);
     const sessionId = getOAuthSessionId(rt);
-    const platformConfig = platformApiConfigForTask(rt.task);
+    const platformConfig = authPlatformConfigForTask(rt.task);
     const workspaceMode = workspaceModeForTask(rt.task);
     let resp: Record<string, unknown>;
     try {
-      resp = platformExchangeOAuthCallback(platformConfig as unknown as Record<string, unknown>, {
+      resp = exchangeOAuthCallback(platformConfig, {
         callbackUrl,
         sessionId,
         expectedState: getOAuthState(rt),

@@ -37,6 +37,8 @@ import {
   MODULE_SETTING_CIALLO_LOGIN_METHOD,
   MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
   MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
+  MODULE_SETTING_KEYRUO_SUB2API_URL,
+  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
   MODULE_SETTING_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_LINUXDO_PASSWORD,
   MODULE_SETTING_LINUXDO_USERNAME,
@@ -95,7 +97,6 @@ describe('public_welfare_automation manifest, describe & config', () => {
       'proxy',
       'protocol',
       'accountPool',
-      'platformApi',
       'persistentData',
       'webSession',
       'runtime',
@@ -220,8 +221,7 @@ describe('public_welfare_automation manifest, describe & config', () => {
         config: {
           runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
           account: { source: 'google' },
-          authPlatform: { platform: 'other' },
-          module: {},
+          module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: true },
         },
       }),
     );
@@ -284,10 +284,15 @@ describe('public_welfare_automation manifest, describe & config', () => {
         module: MODULE_PUBLIC_WELFARE_AUTOMATION,
         config: {
           runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-          module: {},
+          module: {
+            [MODULE_SETTING_KEYRUO_SUB2API_URL]: ' https://sub2api.example.com/// ',
+            [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: ' admin-key ',
+          },
         },
       }) as { config: ReturnType<typeof defaultConfig> }
     ).config;
+    assert.equal(normalizedKeyruo.module[MODULE_SETTING_KEYRUO_SUB2API_URL], 'https://sub2api.example.com');
+    assert.equal(normalizedKeyruo.module[MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY], 'admin-key');
     const vals = publicWelfarePlugin.settingConfigValues?.({
       config: normalizedKeyruo,
       key: `module.${MODULE_SETTING_KEYRUO_SUB2API_ENABLED}`,
@@ -301,10 +306,9 @@ describe('public_welfare_automation manifest, describe & config', () => {
         account: { accountSelectionMode: ACCOUNT_SELECTION_GENERATE },
         module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true' },
       },
-    }) as { requirements: { accountPool?: boolean; platformAccount?: boolean }; handled: boolean };
+    }) as { requirements: { accountPool?: boolean }; handled: boolean };
     assert.equal(reqGen.handled, true);
     assert.equal(reqGen.requirements.accountPool, false);
-    assert.equal(reqGen.requirements.platformAccount, true);
 
     const reqPool = publicWelfarePlugin.runtimeRequirements?.({
       config: {
@@ -312,9 +316,8 @@ describe('public_welfare_automation manifest, describe & config', () => {
         account: { accountSelectionMode: 'auto' },
         module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true' },
       },
-    }) as { requirements: { accountPool?: boolean; platformAccount?: boolean }; handled: boolean };
+    }) as { requirements: { accountPool?: boolean }; handled: boolean };
     assert.equal(reqPool.requirements.accountPool, true);
-    assert.equal(reqPool.requirements.platformAccount, true);
 
     const reqCheckIn = publicWelfarePlugin.runtimeRequirements?.({
       config: {
@@ -395,6 +398,11 @@ describe('public_welfare_automation manifest, describe & config', () => {
         'proxy.releaseTask': () => ({ released: true }),
         'http.request': (p) => {
           const params = p as { url?: string; proxy?: string };
+          if (params.url?.endsWith('/api/v1/admin/proxies/all')) {
+            const request = p as { headers?: Record<string, string> };
+            assert.equal(request.headers?.['x-api-key'], 'admin-key');
+            return { status: 200, headers: {}, finalUrl: params.url, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: [{ id: 12, name: 'HK-Relay' }, { id: 34, name: 'US-Resin' }] })).toString('base64') };
+          }
           assert.equal(params.url, 'https://api.example.com/v1/models');
           assert.equal(params.proxy, 'http://proxy.example.com:8080');
           return {
@@ -406,10 +414,6 @@ describe('public_welfare_automation manifest, describe & config', () => {
             ).toString('base64'),
           };
         },
-        'platformApi.listProxies': () => [
-          { id: 12, name: 'HK-Relay' },
-          { id: 34, name: 'US-Resin' },
-        ],
       },
       (ctrl) => {
         const modelsRes = publicWelfarePlugin.settingOptions?.({
@@ -437,12 +441,20 @@ describe('public_welfare_automation manifest, describe & config', () => {
         assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseLease'));
         assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseTask'));
 
+        assert.throws(() => publicWelfarePlugin.settingOptions?.({
+          module: MODULE_PUBLIC_WELFARE_AUTOMATION,
+          config: { runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION }, module: {} },
+          item: { key: `module.${MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID}`, label: 'Sub2API代理', controlType: 'select', optionsSource: KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE },
+        }));
+
         const proxyRes = publicWelfarePlugin.settingOptions?.({
           module: MODULE_PUBLIC_WELFARE_AUTOMATION,
           config: {
             runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-            authPlatform: { url: 'https://sub2api.example.com', adminKey: 'admin-key' },
-            module: {},
+            module: {
+              [MODULE_SETTING_KEYRUO_SUB2API_URL]: 'https://sub2api.example.com',
+              [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: 'admin-key',
+            },
           },
           item: {
             key: `module.${MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID}`,

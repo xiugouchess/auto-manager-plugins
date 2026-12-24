@@ -9,7 +9,7 @@ AutoManager 统一维护核心账号池基础字段（邮箱、密码、恢复�
 1. **自动从账号池取号（`source` 为目标池 ID 如 `"google"` / `"outlook"` / `"umgc"`，`accountSelectionMode: "auto"`）**：按配置中的 `statusFilters`（对应取号请求的 `accountStatusFilters`，常规有效状态为 `"normal"`，支持 `"normal"` / `"disabled"` / `"invalid"`）与 `groupFilters`（对应 `accountGroupFilters`）自动选取可用账号，适合常规连续消费。
 2. **结合插件侧载条件精确过滤（`accountSelectionMode: "auto"` + `pluginDataFilters`）**：在调用 `accountPool.resolvePool({ request })` 或 `accountPool.listAccounts({ request })` 时，除 `accountStatusFilters`、`accountGroupFilters` 外，还可由插件附加侧载字段过滤规则 `pluginDataFilters`（例如筛选未授权且已绑卡的账号）。
 3. **手动批量录入（`source: "manual"`）**：从 `account.manualAccounts` 文本按行解析（常为 `email:password:secret` 等格式），配合 `@am/compat` 提供的批前预处理（如 `preflightBatchAccounts`）在工作流初始化阶段完成格式检查、去重与账号定位。
-4. **运行时新建账号（`accountSelectionMode: "generate"`，或节点内直接创建）**：使用 `cloudflare` / `icloud` 账号源并设置 `accountSelectionMode: "generate"` 自动生成注册邮箱，或在插件节点现场生成资料完成注册后调用 `accountPool.upsertGoogle`、`accountPool.saveUMGC`、`platformApi.importAccounts` 写入账号池。
+4. **运行时新建账号（`accountSelectionMode: "generate"`，或节点内直接创建）**：使用 `cloudflare` / `icloud` 账号源并设置 `accountSelectionMode: "generate"` 自动生成注册邮箱，或在插件节点现场生成资料完成注册后调用对应的 `accountPool` 写入方法保存账号。
 
 ## 取号租约与生命周期操作
 
@@ -85,12 +85,11 @@ am.accountPool.releaseTaskAccounts({ taskId });
 
 > 若在节点中使用 `accountPool.listAccounts({ request })` 查询非常规状态（例如 `"disabled"` 或 `"invalid"`）的账号（如封禁、失效待申诉账号），应显式传入 `includeUnavailableAccounts: true` 与目标 `accountStatusFilters`；若需要分组列表，可调用 `am.accountPool.listGroups({ pool: 'google' })`。
 
-### 专用池与授权平台常用辅助能力
+### 专用账号池常用辅助能力
 
-除通用的取号租约与侧载字段读写外，专用账号池与外部授权平台还提供以下常用能力（完整签名见 [业务资源与自动化设备 API](../api-reference/resources.md)）：
+除通用的取号租约与侧载字段读写外，专用账号池还提供以下常用能力（完整签名见 [业务资源与自动化设备 API](../api-reference/resources.md)）：
 
 - **Google OAuth 与 Outlook / Cloudflare 专用池能力**：`accountPool.incrementOAuthClientAuthorizedCount`（记录 OAuth 客户端授权次数用于均衡选型）、`accountPool.listCloudflareDomains`、`accountPool.outlookAliasParentCandidates`、`accountPool.outlookAliasCount`、`accountPool.markOutlookAliasRoundCompleted`、`accountPool.outlookRecoveryEmail`、`accountPool.deleteOutlookWithAliases`。
-- **外部授权平台（`platformApi`）批量与检索清理能力**：`platformApi.batchCreateAPIKeyAccounts`、`platformApi.bulkSetAccountsSchedulable`、`platformApi.findAccountByEmail`、`platformApi.findAbnormalAccountByEmail`、`platformApi.findAbnormalCleanupCandidate`、`platformApi.deleteAccountsByEmail`。
 
 ---
 

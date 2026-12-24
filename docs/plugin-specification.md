@@ -28,7 +28,7 @@
 | `runtime` | 必填，固定为 `"js"`。 |
 | `entry` | 必填，固定为 `"plugin.js"`。 |
 | `audience` | 可选，仅允许 `""`、`"all"` 或 `"admin_only"`（省略或空串归一化为 `"all"`）。 |
-| `capabilities` | 可选，字符串数组，仅允许声明平台收录的 21 个受控命名空间。 |
+| `capabilities` | 可选，字符串数组，仅允许声明平台收录的 20 个受控命名空间。 |
 | `assets` | 可选，仅允许声明位于 `assets/` 下的只读相对路径，不得包含 `manifest.json`、`plugin.js` 或 `ui/*`。 |
 | `workbench` | 可选，`pages[].entry` 必须位于 `ui/` 目录下（允许附带 `#hash`）。 |
 | `hooks` | 可选，`tickIntervalSeconds > 0` 启用 `onTick`；`onTaskFinished: true` 启用 `onTaskFinished`。 |
@@ -40,10 +40,10 @@
 - 单包体积与解压后总体积上限 **`64 MiB`**，文件总数上限 **`2048` 个**。
 - `manifest.assets` 声明的每个文件必须真实存在于包内；未声明的资产文件无法通过 `runtime.readAsset` 读取。
 
-### 2.3 宿主能力命名空间模型（27 个命名空间 / 252 项能力）
+### 2.3 宿主能力命名空间模型（26 个命名空间 / 236 项能力）
 
-- **21 个受控命名空间**（必须在 `manifest.capabilities` 中显式声明，否则调用返回 `CAPABILITY_DENIED`）：
-  `http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
+- **20 个受控命名空间**（必须在 `manifest.capabilities` 中显式声明，否则调用返回 `CAPABILITY_DENIED`）：
+  `http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
 - **默认开放能力（6 个命名空间 + 3 项 `runtime` 方法）**（无需在 `manifest.capabilities` 声明）：
   - 命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox`
   - 方法：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
@@ -101,9 +101,9 @@
 
 ### 4.4 两套能力枚举严禁混用
 
-- **`TaskNodeRegistration.capabilities`（Runner 节点能力，仅限 11 项蛇形名称）**：
-  `account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`。
-- **`manifest.capabilities`（Host 宿主能力命名空间，共 27 命名空间 / 252 项能力）**：
+- **`TaskNodeRegistration.capabilities`（Runner 节点能力，仅限 10 项蛇形名称）**：
+  `account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`。
+- **`manifest.capabilities`（Host 宿主能力命名空间，共 26 命名空间 / 236 项能力）**：
   如 `http`、`controlNodes`、`totp`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` 等**仅能**写在 `manifest.capabilities` 中，严禁写入 `TaskNodeRegistration.capabilities`。
 
 ---
@@ -193,7 +193,7 @@
 ### 7.2 三类钩子上下文边界
 
 - **`executeNode`（任务节点）**：可使用全部已声明受控能力（含 `runtime.*`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol`）及默认开放能力。
-- **`action`（工作台动作）、`onTick`、`onTaskFinished`**：可使用 `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`platformApi.*`、`fs.*`（仅管理员）及默认开放能力；**不可调用**任务运行态专属 `runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`、`runtime.saveDebugArtifact`、`persistentData.*` 等（否则返 `CAPABILITY_UNAVAILABLE`）。
+- **`action`（工作台动作）、`onTick`、`onTaskFinished`**：可使用 `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）及默认开放能力；**不可调用**任务运行态专属 `runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`、`runtime.saveDebugArtifact`、`persistentData.*` 等（否则返 `CAPABILITY_UNAVAILABLE`）。
 - **`describe` / 配置钩子（`defaultConfig`、`normalizeConfig`、`validateConfig` 等）**：仅限纯计算与默认开放工具能力。
 
 ### 7.3 关键能力调用说明

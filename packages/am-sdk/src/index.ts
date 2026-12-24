@@ -37,7 +37,6 @@ export type {
   TotpCapability,
   CaptchaVlmCapability,
   WebSessionCapability,
-  PlatformApiCapability,
   DocumentsCapability,
   PersistentDataCapability,
   RuntimeCapability,

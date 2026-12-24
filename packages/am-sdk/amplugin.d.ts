@@ -5,7 +5,7 @@ export type NodeOutcomeSpec = { signal: string; label?: string; description?: st
 export type FlowNodeRefMissingPolicy = 'fail' | 'skip';
 export type TaskFlowNodeRef = { id: string; handler?: string; nodeId?: string; nodeRef?: string; inputMapping?: Record<string, string>; outputPrefix?: string; onMissing?: FlowNodeRefMissingPolicy; missingSignal?: string };
 export type TaskNodeRegistration = { taskType?: string; id: string; name: string; group?: string; handler?: string; capabilities?: string[]; observations?: unknown[]; dataContract?: unknown; exported?: boolean; publicId?: string; description?: string; inputFields?: string[]; outcomes?: NodeOutcomeSpec[] };
-export type RuntimeRequirements = { capabilities?: string[]; accountPool?: boolean; platformAccount?: boolean; workspaceInvite?: boolean; browser?: boolean; emulator?: boolean; recaptchaSolver?: boolean; recaptchaGPUOnly?: boolean; hcaptchaSolver?: boolean; mail?: boolean; sms?: boolean; captchaVlm?: boolean; proxy?: boolean; protocol?: boolean; webSession?: boolean; nexbrowser?: boolean; whatsapp?: boolean; controlNodes?: boolean };
+export type RuntimeRequirements = { capabilities?: string[]; accountPool?: boolean; workspaceInvite?: boolean; browser?: boolean; emulator?: boolean; recaptchaSolver?: boolean; recaptchaGPUOnly?: boolean; hcaptchaSolver?: boolean; mail?: boolean; sms?: boolean; captchaVlm?: boolean; proxy?: boolean; protocol?: boolean; webSession?: boolean; nexbrowser?: boolean; whatsapp?: boolean; controlNodes?: boolean };
 export type AccountFieldDefinition = { pool?: string; pools?: string[]; pluginId?: string; key: string; label: string; qualifiedLabel?: string; group?: string; type?: string; defaultValue?: string; defaultVisible?: boolean; valueLabels?: Record<string, string>; valueOrder?: string[]; display?: unknown; hasMerge?: boolean };
 export type TaskTypeDefinition = { id: string; name?: string; label?: string; description?: string; accountPluginId?: string; accountPluginPools?: string[]; persistenceNamespace?: string; runtimePolicy?: unknown; observations?: unknown[]; accountPluginFields?: AccountFieldDefinition[]; configSchema?: unknown };
 export type FlowTransition = { from: string; to?: string; signal?: string; resultCode?: string; intent?: string; skipNodeIds?: string[]; resetNodeIds?: string[]; endFlow?: boolean; failFlow?: boolean };
@@ -397,54 +397,6 @@ export interface WebSessionCapability {
   syncIdentity(params?: Record<string, unknown>): unknown;
   delete(params?: Record<string, unknown>): unknown;
 }
-export interface PlatformAPIConfig {
-  platform: string;
-  url: string;
-  adminKey: string;
-}
-export interface PlatformAccount {
-  id: number;
-  email: string;
-  chatgptAccountId: string;
-  status: string;
-  errorMessage: string;
-  atOnly: boolean;
-  groupIds: number[];
-  createdAt: string;
-}
-export interface PlatformCreateAPIKeyAccountRequest {
-  name: string;
-  platform: string;
-  baseUrl: string;
-  apiKey: string;
-  proxyId?: number | null;
-  concurrency?: number;
-  priority?: number;
-  rateMultiplier?: number | null;
-}
-export interface PlatformCreateAPIKeyAccountResponse {
-  id: number;
-  name: string;
-  platform: string;
-}
-export interface PlatformApiCapability {
-  generateOAuthAuthURL(params?: Record<string, unknown>): unknown;
-  exchangeOAuthCallback(params?: Record<string, unknown>): unknown;
-  authorizeGrokSSO(params?: Record<string, unknown>): unknown;
-  importAccounts(params?: Record<string, unknown>): unknown;
-  batchCreateAPIKeyAccounts(params: { config: PlatformAPIConfig; requests: PlatformCreateAPIKeyAccountRequest[] }): PlatformCreateAPIKeyAccountResponse[];
-  listAccounts(params?: Record<string, unknown>): unknown;
-  listAccountGroups(params?: Record<string, unknown>): unknown;
-  updateAccount(params?: Record<string, unknown>): unknown;
-  bulkSetAccountsSchedulable(params: { config: PlatformAPIConfig; accountIds: number[]; schedulable: boolean }): null;
-  findAccountByEmail(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; found: boolean };
-  findAbnormalAccountByEmail(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; found: boolean };
-  findAbnormalCleanupCandidate(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; reason: string; found: boolean };
-  deleteAccount(params?: Record<string, unknown>): unknown;
-  deleteAccountsByEmail(params: { config: PlatformAPIConfig; email: string }): PlatformAccount[];
-  mirasimLogin(params?: Record<string, unknown>): unknown;
-  listProxies(params?: Record<string, unknown>): unknown;
-}
 export interface DocumentsCapability {
   get(params?: Record<string, unknown>): unknown;
   list(params?: Record<string, unknown>): unknown;
@@ -600,7 +552,6 @@ export type AMCapabilities = {
   readonly totp: TotpCapability;
   readonly captchaVlm: CaptchaVlmCapability;
   readonly webSession: WebSessionCapability;
-  readonly platformApi: PlatformApiCapability;
   readonly documents: DocumentsCapability;
   readonly persistentData: PersistentDataCapability;
   readonly runtime: RuntimeCapability;

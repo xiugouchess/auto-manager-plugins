@@ -769,26 +769,45 @@ function openAIStatusFilterSettingsSection(includeDeactivationCheck: boolean): T
   });
 }
 
+function openAIAuthPlatformBaseItems(): TaskSettingItem[] {
+  return [
+    withOptions(
+      settingItem('module.authPlatform', '授权平台', '授权平台', SETTING_CONTROL.SELECT, '', '', ''),
+      settingOption(PLATFORM_CODEX2API, 'codex2api'),
+      settingOption(PLATFORM_SUB2API, 'sub2api'),
+    ),
+    settingItem('module.authPlatformUrl', '授权平台地址', '授权平台地址', SETTING_CONTROL.INPUT, '', '', 'medium'),
+    settingItem('module.authPlatformAdminKey', '授权平台管理密钥', '授权平台管理密钥', SETTING_CONTROL.SECRET, '', '', 'medium'),
+  ];
+}
 function openAIPlatformAccountFilterSettingsSection(): TaskSettingSection {
   return settingsSection({
     id: 'platform_account_filter',
     label: '平台账号筛选',
     layout: 'grouped-inline',
     visibility: allVisible(
-      visibleWhen('account.source', VISIBILITY_OP.IN, OPENAI_ACCOUNT_SOURCE_AUTHORIZATION_PLATFORM),
-      visibleWhen('account.accountSelectionMode', VISIBILITY_OP.NOT_IN, 'generate'),
+      visibleWhen(
+        'account.source',
+        VISIBILITY_OP.IN,
+        OPENAI_ACCOUNT_SOURCE_AUTHORIZATION_PLATFORM,
+      ),
+      visibleWhen(
+        'account.accountSelectionMode',
+        VISIBILITY_OP.NOT_IN,
+        'generate',
+      ),
     ),
     items: [
-      filterModeSettingItem('authPlatform.accountFilterMode'),
+      filterModeSettingItem('module.authPlatformAccountFilterMode'),
       withMeta(
         withOptions(
           settingItem(
-            'authPlatform.accountStatusFilters',
+            'module.authPlatformAccountStatusFilters',
             '平台账号状态',
             '平台账号状态',
             SETTING_CONTROL.MULTI_SELECT,
             '',
-            'platform_api',
+            '',
             '',
           ),
           ...platformAccountStatusFilterOptions(),
@@ -797,13 +816,13 @@ function openAIPlatformAccountFilterSettingsSection(): TaskSettingSection {
       ),
       withMeta(
         settingItem(
-          'authPlatform.accountGroupIds',
+          'module.authPlatformAccountGroupIds',
           '平台账号分组',
           '平台账号分组',
           SETTING_CONTROL.MULTI_SELECT,
-          OPTIONS_SOURCE.AUTH_PLATFORM_ACCOUNT_GROUP,
-          'platform_api',
+          'openaiAuthPlatformAccountGroup',
           '',
+          '142px',
         ),
         {
           row: 1,
@@ -811,6 +830,11 @@ function openAIPlatformAccountFilterSettingsSection(): TaskSettingSection {
           placeholder: '添加分组',
           searchable: true,
           searchPlaceholder: '搜索分组',
+          optionsDependsOn: [
+            'module.authPlatform',
+            'module.authPlatformUrl',
+            'module.authPlatformAdminKey',
+          ],
         },
       ),
     ],
@@ -837,12 +861,20 @@ function openAIAuthorizationPlatformSettingsSection(): TaskSettingSection {
   return settingsSection({
     id: 'registration_authorization',
     label: '授权平台',
-    block: SETTING_BLOCK.AUTH_PLATFORM,
     layout: 'grouped-inline',
     items: [
+      ...openAIAuthPlatformBaseItems(),
       withMeta(
         withOptions(
-          settingItem('authPlatform.bannedActions', '封禁账号处理', '封禁账号处理', 'actionMultiSelect', '', 'platform_api', ''),
+          settingItem(
+            'module.authPlatformBannedActions',
+            '封禁账号处理',
+            '封禁账号处理',
+            'actionMultiSelect',
+            '',
+            '',
+            '',
+          ),
           ...platformAccountActionOptions(),
         ),
         { displayCountLabel: '操作', placeholder: '添加操作' },
@@ -850,32 +882,43 @@ function openAIAuthorizationPlatformSettingsSection(): TaskSettingSection {
       withVisibility(
         withMeta(
           settingItem(
-            'authPlatform.bannedGroupIds',
+            'module.authPlatformBannedGroupIds',
             '封禁分组',
             '封禁分组',
             SETTING_CONTROL.MULTI_SELECT,
-            OPTIONS_SOURCE.AUTH_PLATFORM_ACCOUNT_GROUP,
-            'platform_api',
+            'openaiAuthPlatformAccountGroup',
             '',
+            '142px',
           ),
           {
             displayCountLabel: '分组',
             placeholder: '添加分组',
             searchable: true,
             searchPlaceholder: '搜索分组',
+            optionsDependsOn: [
+              'module.authPlatform',
+              'module.authPlatformUrl',
+              'module.authPlatformAdminKey',
+            ],
           },
         ),
-        allVisible(visibleWhen('authPlatform.bannedActions', 'contains', PLATFORM_ACTION_MOVE_GROUP)),
+        allVisible(
+          visibleWhen(
+            'module.authPlatformBannedActions',
+            'contains',
+            PLATFORM_ACTION_MOVE_GROUP,
+          ),
+        ),
       ),
       withMeta(
         withOptions(
           settingItem(
-            'authPlatform.authSuccessActions',
+            'module.authPlatformAuthSuccessActions',
             '授权成功操作',
             '授权成功操作',
             'actionMultiSelect',
             '',
-            'platform_api',
+            '',
             '',
           ),
           ...platformAccountActionOptions(),
@@ -885,22 +928,33 @@ function openAIAuthorizationPlatformSettingsSection(): TaskSettingSection {
       withVisibility(
         withMeta(
           settingItem(
-            'authPlatform.authSuccessGroupIds',
+            'module.authPlatformAuthSuccessGroupIds',
             '成功分组',
             '成功分组',
             SETTING_CONTROL.MULTI_SELECT,
-            OPTIONS_SOURCE.AUTH_PLATFORM_ACCOUNT_GROUP,
-            'platform_api',
+            'openaiAuthPlatformAccountGroup',
             '',
+            '142px',
           ),
           {
             displayCountLabel: '分组',
             placeholder: '添加分组',
             searchable: true,
             searchPlaceholder: '搜索分组',
+            optionsDependsOn: [
+              'module.authPlatform',
+              'module.authPlatformUrl',
+              'module.authPlatformAdminKey',
+            ],
           },
         ),
-        allVisible(visibleWhen('authPlatform.authSuccessActions', 'contains', PLATFORM_ACTION_MOVE_GROUP)),
+        allVisible(
+          visibleWhen(
+            'module.authPlatformAuthSuccessActions',
+            'contains',
+            PLATFORM_ACTION_MOVE_GROUP,
+          ),
+        ),
       ),
     ],
   });
@@ -936,7 +990,7 @@ function openAIWorkspaceSettingsSection(): TaskSettingSection {
     items: [
       withVisibility(
         withOptions(
-          settingItem('module.workspaceMode', '工作区模式', '工作区模式', SETTING_CONTROL.SELECT, '', 'platform_api', ''),
+          settingItem('module.workspaceMode', '工作区模式', '工作区模式', SETTING_CONTROL.SELECT, '', '', ''),
           ...workspaceModeOptions(),
         ),
         allVisible(
@@ -949,7 +1003,7 @@ function openAIWorkspaceSettingsSection(): TaskSettingSection {
         ),
       ),
       withVisibility(
-        settingItem('module.authWorkspace', '指定工作区', '指定工作区', SETTING_CONTROL.INPUT, '', 'platform_api', 'medium'),
+        settingItem('module.authWorkspace', '指定工作区', '指定工作区', SETTING_CONTROL.INPUT, '', '', 'medium'),
         allVisible(
           visibleWhen(
             'runtime.executionRange',
@@ -962,7 +1016,7 @@ function openAIWorkspaceSettingsSection(): TaskSettingSection {
       ),
       withVisibility(
         withOptions(
-          settingItem('module.workspaceOnError', '工作区异常', '工作区异常', SETTING_CONTROL.SELECT, '', 'platform_api', ''),
+          settingItem('module.workspaceOnError', '工作区异常', '工作区异常', SETTING_CONTROL.SELECT, '', '', ''),
           ...workspaceErrorActionOptions(),
         ),
         allVisible(
@@ -993,7 +1047,7 @@ function openAITargetWorkspaceSettingsSection(): TaskSettingSection {
     ),
     layout: 'grouped-inline',
     items: [
-      settingItem('module.targetWorkspaceId', '指定工作区ID', '指定工作区ID', SETTING_CONTROL.INPUT, '', 'platform_api', 'medium'),
+      settingItem('module.targetWorkspaceId', '指定工作区ID', '指定工作区ID', SETTING_CONTROL.INPUT, '', '', 'medium'),
       withVisibility(
         withMeta(
           withOptions(
@@ -1322,8 +1376,8 @@ export function cleanPlatformAbnormalAccountsSettingsSchema(): TaskSettingSectio
     settingsSection({
       id: 'registration_authorization',
       label: '授权平台',
-      block: SETTING_BLOCK.AUTH_PLATFORM,
       layout: 'grouped-inline',
+      items: openAIAuthPlatformBaseItems(),
     }),
   ];
 }
@@ -1333,7 +1387,6 @@ export function cleanPlatformAbnormalAccountsSettingsSchema(): TaskSettingSectio
 export function protocolRegistrationAuthorizationRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     sms: true,
     proxy: true,
@@ -1344,7 +1397,6 @@ export function protocolRegistrationAuthorizationRequirements(): RuntimeRequirem
 export function browserRegistrationAuthorizationRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     sms: true,
     proxy: true,
@@ -1355,7 +1407,6 @@ export function browserRegistrationAuthorizationRequirements(): RuntimeRequireme
 export function protocolATOperationsBaseRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     proxy: true,
     protocol: true,
@@ -1365,7 +1416,6 @@ export function protocolATOperationsBaseRequirements(): RuntimeRequirements {
 export function browserATOperationsBaseRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     proxy: true,
     browser: true,
@@ -1385,7 +1435,6 @@ export function protocolATOperationsRequirementsForConfig(config: TaskConfig): R
   const executionRange = String(config.runtime?.executionRange ?? '');
   return {
     ...protocolATOperationsBaseRequirements(),
-    platformAccount: openAIATOperationsRequiresPlatform(executionRange),
     sms:
       executionRange.trim().toLowerCase() === OPENAI_EXECUTION_RANGE_PAYPAL_FULL &&
       openAIPayPalPaymentEnabled(config.module),
@@ -1396,7 +1445,6 @@ export function browserATOperationsRequirementsForConfig(config: TaskConfig): Ru
   const executionRange = String(config.runtime?.executionRange ?? '').trim().toLowerCase();
   return {
     ...browserATOperationsBaseRequirements(),
-    platformAccount: openAIATOperationsRequiresPlatform(executionRange),
     protocol:
       executionRange === OPENAI_EXECUTION_RANGE_IDENTITY_AUTHORIZATION ||
       executionRange === OPENAI_EXECUTION_RANGE_SHORT_LINK,
@@ -1413,7 +1461,6 @@ export function deactivatedCheckRequirements(): RuntimeRequirements {
 export function cleanPlatformAbnormalRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
   };
 }
 
@@ -1534,7 +1581,10 @@ function normalizeStatusFilterList(value: unknown, present: boolean, defaults: s
   return out;
 }
 
-function normalizePlatformStatusFilterList(value: unknown, present: boolean): string[] {
+function normalizePlatformStatusFilterList(
+  value: unknown,
+  present: boolean,
+): string[] {
   const values = normalizeStringList(value);
   if (values.length === 0) {
     if (present) return [];
@@ -1591,24 +1641,19 @@ function defaultOpenAIModuleConfig(): Record<string, unknown> {
     phoneBindingStatusFilters: [],
     freeRefreshDaysFilters: [],
     k12CompareAccountPools: [],
+    authPlatform: PLATFORM_CODEX2API,
+    authPlatformUrl: '',
+    authPlatformAdminKey: '',
+    authPlatformAccountFilterMode: OPENAI_FILTER_MODE_INCLUDE,
+    authPlatformAccountStatusFilters: [OPENAI_PLATFORM_ACCOUNT_FILTER_ABNORMAL],
+    authPlatformAccountGroupIds: [],
+    authPlatformBannedActions: [],
+    authPlatformBannedGroupIds: [],
+    authPlatformAuthSuccessActions: [],
+    authPlatformAuthSuccessGroupIds: [],
     [OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED]: false,
     [OPENAI_AT_LINK_SETTING_PROXY_MODE]: OPENAI_AT_LINK_PROXY_MODE_FIXED,
     [OPENAI_PAYPAL_SETTING_PAYMENT_ENABLED]: false,
-  };
-}
-
-function defaultOpenAIAuthPlatformConfig(): AuthPlatformConfig {
-  return {
-    platform: PLATFORM_CODEX2API,
-    url: '',
-    adminKey: '',
-    accountFilterMode: OPENAI_FILTER_MODE_INCLUDE,
-    accountStatusFilters: [OPENAI_PLATFORM_ACCOUNT_FILTER_ABNORMAL],
-    accountGroupIds: [],
-    bannedActions: [],
-    bannedGroupIds: [],
-    authSuccessActions: [],
-    authSuccessGroupIds: [],
   };
 }
 
@@ -1750,6 +1795,34 @@ function normalizeATLinkAttempts(value: unknown): unknown {
   return value;
 }
 
+function normalizeAuthPlatformBaseModuleConfig(values: Record<string, unknown>): Record<string, unknown> {
+  return {
+    authPlatform: Object.prototype.hasOwnProperty.call(values, 'authPlatform')
+      ? normalizeEnumValue(strVal(values.authPlatform))
+      : PLATFORM_CODEX2API,
+    authPlatformUrl: strVal(values.authPlatformUrl).replace(/\/+$/, ''),
+    authPlatformAdminKey: strVal(values.authPlatformAdminKey),
+  };
+}
+
+function normalizeAuthPlatformModuleConfig(values: Record<string, unknown>, baseOnly = false): Record<string, unknown> {
+  const base = normalizeAuthPlatformBaseModuleConfig(values);
+  if (baseOnly) return base;
+  return {
+    ...base,
+    authPlatformAccountFilterMode: normalizeFilterMode(values.authPlatformAccountFilterMode),
+    authPlatformAccountStatusFilters: normalizePlatformStatusFilterList(
+      values.authPlatformAccountStatusFilters,
+      Object.prototype.hasOwnProperty.call(values, 'authPlatformAccountStatusFilters'),
+    ),
+    authPlatformAccountGroupIds: normalizeStringList(values.authPlatformAccountGroupIds),
+    authPlatformBannedActions: normalizeActionList(values.authPlatformBannedActions),
+    authPlatformBannedGroupIds: normalizeStringList(values.authPlatformBannedGroupIds),
+    authPlatformAuthSuccessActions: normalizeActionList(values.authPlatformAuthSuccessActions),
+    authPlatformAuthSuccessGroupIds: normalizeStringList(values.authPlatformAuthSuccessGroupIds),
+  };
+}
+
 function normalizeRegistrationAuthorizationSharedModuleConfig(values: Record<string, unknown>): Record<string, unknown> {
   return {
     statusFilterMode: normalizeFilterMode(values.statusFilterMode),
@@ -1829,19 +1902,22 @@ function normalizeDeactivatedAccountCheckModuleConfig(values: Record<string, unk
   };
 }
 
-function normalizeOpenAIModuleConfigForWorkflow(workflow: string, values: Record<string, unknown>): Record<string, unknown> {
+function normalizeOpenAIModuleConfigForWorkflow(
+  workflow: string,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
   switch (workflow) {
     case WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION:
     case WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION_V2:
     case WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION_BROWSER:
-      return normalizeRegistrationAuthorizationLoginWorkspaceModuleConfig(values);
+      return { ...normalizeRegistrationAuthorizationLoginWorkspaceModuleConfig(values), ...normalizeAuthPlatformModuleConfig(values) };
     case WORKFLOW_OPENAI_AT_OPERATIONS:
     case WORKFLOW_OPENAI_AT_OPERATIONS_BROWSER:
-      return normalizeATOperationsModuleConfig(values);
+      return { ...normalizeATOperationsModuleConfig(values), ...normalizeAuthPlatformModuleConfig(values) };
     case WORKFLOW_OPENAI_DEACTIVATED_ACCOUNT_CHECK:
       return normalizeDeactivatedAccountCheckModuleConfig(values);
     case WORKFLOW_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS:
-      return {};
+      return normalizeAuthPlatformModuleConfig(values, true);
     default:
       return values;
   }
@@ -1910,7 +1986,6 @@ function declaredScopesForWorkflow(workflow: string): Set<string> {
     [SETTING_BLOCK.ACCOUNT]: 'account',
     [SETTING_BLOCK.PROXY]: 'proxy',
     [SETTING_BLOCK.SMS]: 'sms',
-    [SETTING_BLOCK.AUTH_PLATFORM]: 'authPlatform',
   };
   for (const section of schema) {
     if (section.configScope?.trim()) {
@@ -1944,7 +2019,6 @@ export function defaultConfig(): TaskConfig {
       statusFilters: [ACCOUNT_STATUS.NORMAL],
       emailCodeTimeoutSeconds: DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
     },
-    authPlatform: { ...defaultOpenAIAuthPlatformConfig() },
     sms: {
       countryMode: 'normal',
       resendLimit: 3,
@@ -1980,9 +2054,6 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
     let accCfg = normalizeAccountSettings(base.account);
     accCfg = normalizeAccountConfigForWorkflow(workflow, executionRange, accCfg);
     config.account = accCfg;
-  }
-  if (declaredScopes.has('authPlatform')) {
-    config.authPlatform = normalizeOpenAIAuthPlatformConfig(base.authPlatform);
   }
   if (declaredScopes.has('sms')) {
     config.sms = normalizeSMSSettings(base.sms);
@@ -2238,7 +2309,18 @@ export function validateConfig(rawConfig: unknown): void {
   const workflow = strVal(config.runtime?.workflow);
   const executionRange = strVal(config.runtime?.executionRange);
   const moduleCfg = asRecord(config.module);
-  const authCfg = normalizeOpenAIAuthPlatformConfig(config.authPlatform);
+  const authCfg = normalizeOpenAIAuthPlatformConfig({
+    platform: moduleCfg.authPlatform,
+    url: moduleCfg.authPlatformUrl,
+    adminKey: moduleCfg.authPlatformAdminKey,
+    accountFilterMode: moduleCfg.authPlatformAccountFilterMode,
+    accountStatusFilters: moduleCfg.authPlatformAccountStatusFilters,
+    accountGroupIds: moduleCfg.authPlatformAccountGroupIds,
+    bannedActions: moduleCfg.authPlatformBannedActions,
+    bannedGroupIds: moduleCfg.authPlatformBannedGroupIds,
+    authSuccessActions: moduleCfg.authPlatformAuthSuccessActions,
+    authSuccessGroupIds: moduleCfg.authPlatformAuthSuccessGroupIds,
+  });
   switch (workflow) {
     case WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION:
     case WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION_V2:
@@ -2268,7 +2350,13 @@ export function validateConfig(rawConfig: unknown): void {
       validateDeactivatedAccountCheckModuleConfig(moduleCfg);
       return;
     case WORKFLOW_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS:
-      validateOpenAIAuthPlatformConfig(authCfg);
+      validateOpenAIAuthPlatformConfig(
+        normalizeOpenAIAuthPlatformConfig({
+          platform: moduleCfg.authPlatform,
+          url: moduleCfg.authPlatformUrl,
+          adminKey: moduleCfg.authPlatformAdminKey,
+        }),
+      );
       return;
     default:
       return;

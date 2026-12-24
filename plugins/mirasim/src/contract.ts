@@ -1,5 +1,7 @@
 export const TASK_TYPE_MIRASIM = 'mirasim';
 export const MODULE_MIRASIM = 'mirasim';
+export const MODULE_SETTING_AUTH_PLATFORM_URL = 'authPlatformUrl';
+export const MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY = 'authPlatformAdminKey';
 
 export const WORKFLOW_REGISTRATION_AUTHORIZATION = 'registration_authorization';
 export const WORKFLOW_REGISTRATION_NEW = 'registration_new';

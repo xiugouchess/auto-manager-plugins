@@ -13,8 +13,10 @@ import {
   MODULE_PUBLIC_WELFARE_AUTOMATION,
   MODULE_SETTING_ANY_KEEPALIVE_API_KEY,
   MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL,
-  PLATFORM_SUB2API,
+  MODULE_SETTING_KEYRUO_SUB2API_URL,
+  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
 } from './contract.ts';
+import { listSub2APIProxies } from './sub2api_client.ts';
 import { isPlainRecord, normalizeRawText, normalizeSingleLineText, normalizeTextList } from './config.ts';
 import { MODEL_OPTIONS_SOURCE } from './keepalive_profile.ts';
 
@@ -62,16 +64,10 @@ export function anyKeepAliveModelsEndpoint(rawInput: string): string {
 }
 
 function keyruoSub2APIProxyOptions(taskConfig: TaskConfig): SettingOption[] {
-  const authPlatform = isPlainRecord(taskConfig?.authPlatform) ? taskConfig.authPlatform : {};
-  const url = getString(authPlatform, 'url');
-  const adminKey = getString(authPlatform, 'adminKey');
-  const proxies = am.platformApi.listProxies({
-    config: {
-      platform: PLATFORM_SUB2API,
-      url,
-      adminKey,
-    },
-  }) as Array<{ id?: number; name?: string }>;
+  const moduleConfig = isPlainRecord(taskConfig?.module) ? taskConfig.module : {};
+  const url = getString(moduleConfig, MODULE_SETTING_KEYRUO_SUB2API_URL);
+  const adminKey = getString(moduleConfig, MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY);
+  const proxies = listSub2APIProxies({ url, adminKey });
   const options: SettingOption[] = [{ value: '', label: '不使用代理' }];
   for (const item of proxies ?? []) {
     const id = typeof item.id === 'number' ? Math.trunc(item.id) : 0;

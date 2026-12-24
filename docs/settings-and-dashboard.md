@@ -13,9 +13,9 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 
 ---
 
-## 顶层 `runtime` 设置与 5 大内置通用设置块
+## 顶层 `runtime` 设置与 4 大内置通用设置块
 
-宿主机在每条工作流设置的最前方自动生成顶层「运行设置」分区，并支持在 `WorkflowDefinition.settingsSchema` 中通过 `settingsSection({ id, label, block: SETTING_BLOCK.* })` 复用以下 5 个标准内置设置块（`SETTING_BLOCK`：`account`、`proxy`、`sms`、`authPlatform`、`emulator`）。
+宿主机在每条工作流设置的最前方自动生成顶层「运行设置」分区，并支持在 `WorkflowDefinition.settingsSchema` 中通过 `settingsSection({ id, label, block: SETTING_BLOCK.* })` 复用以下 4 个标准内置设置块（`SETTING_BLOCK`：`account`、`proxy`、`sms`、`emulator`）。
 
 ### 1. 顶层运行设置（`runtime` & `webSession`）
 
@@ -82,17 +82,7 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 | `sms.resendLimit` / `sms.timeoutSeconds` / `sms.pollInterval` | `number` | 验证码重发上限、超时秒数与轮询间隔 |
 | `sms.reuseLimit` / `sms.acquireLimit` / `sms.acquireTimeoutSeconds` | `number` | 复用次数、取号次数与取号超时 |
 
-### 5. 授权平台设置块（`SETTING_BLOCK.AUTH_PLATFORM` = `"authPlatform"`）
-
-声明 `block: SETTING_BLOCK.AUTH_PLATFORM` 后注入：
-
-| 键名 | 控件 | 说明 |
-|------|------|------|
-| `authPlatform.platform` | `select` | 平台类型：`codex2api`（Codex2API）或 `sub2api`（Sub2API） |
-| `authPlatform.url` | `input` | 授权平台基地址 |
-| `authPlatform.adminKey` | `secret` | 管理员密钥 |
-
-### 6. Android 模拟器设置块（`SETTING_BLOCK.EMULATOR` = `"emulator"`）
+### 5. Android 模拟器设置块（`SETTING_BLOCK.EMULATOR` = `"emulator"`）
 
 声明 `block: SETTING_BLOCK.EMULATOR` 后注入（适用于 `executionKind: "emulator"` 工作流）：
 
@@ -164,14 +154,13 @@ settingsField({
 
 ### 动态选项源（`OPTIONS_SOURCE`）
 
-除静态 `options: [{ value, label, searchText?, visibility? }]` 外，`OPTIONS_SOURCE` 提供以下 **10 个标准常量**：
+除静态 `options: [{ value, label, searchText?, visibility? }]` 外，`OPTIONS_SOURCE` 提供以下 **9 个标准常量**：
 
 | `OPTIONS_SOURCE` 常量 | 值 | 数据来源 |
 |-----------------------|----|----------|
 | `OPTIONS_SOURCE.ACCOUNT_PLUGIN_FIELD` | `"accountPluginField"` | 从模块声明的 `accountPluginFields` 读取枚举选项（需配合 `meta: { pluginFieldKey: '<fieldKey>' }`） |
 | `OPTIONS_SOURCE.ACCOUNT_STATUS` | `"accountStatus"` | 账号池基础状态枚举（`normal`、`disabled`、`invalid`） |
 | `OPTIONS_SOURCE.ACCOUNT_GROUP` | `"accountGroup"` | 当前所选账号池（`account.source`）的分组列表 |
-| `OPTIONS_SOURCE.AUTH_PLATFORM_ACCOUNT_GROUP` | `"authPlatformAccountGroup"` | 授权平台（`authPlatform.*`）下的账号分组列表 |
 | `OPTIONS_SOURCE.CLOUDFLARE_DOMAIN` | `"cloudflareDomain"` | 系统设置的 Cloudflare 邮箱域名列表 |
 | `OPTIONS_SOURCE.COUNTRY` | `"country"` | 宿主机内置国家/地区列表（ISO2 + 中文名 + 英文名） |
 | `OPTIONS_SOURCE.ICLOUD_MAIL_RECEIVER` | `"icloudMailReceiver"` | 可用的 iCloud 收件器账号列表 |
@@ -180,6 +169,10 @@ settingsField({
 | `OPTIONS_SOURCE.EMULATOR_INSTANCE` | `"emulatorInstance"` | 目标 Agent 下的模拟器实例列表 |
 
 此外，通用代理/短信设置块内部还会使用 `proxy.resinEgressIPs`、`proxy.resinSubscriptions`、`proxy.resinCountries`、`proxy.resinRegions`、`proxy.resinCities`、`sms.providers`、`sms.countries`、`kernel.timezones` 等专用选项源；**任何未命中上述内置分支的自定义 `optionsSource` 字符串**，都会透传给插件的 `settingOptions({ module, config, item })` 钩子动态拉取。
+
+### 对接外部平台与动态选项
+
+插件可在 `settingsSchema` 中声明自身的 `module.*` 配置字段，并在 `settingOptions({ module, config, item })` 钩子中根据当前配置动态生成下拉选项。需要随草稿字段变化刷新的远端下拉，可在该字段的 `meta.optionsDependsOn` 中填写依赖配置键数组，例如 `['module.platformType', 'module.platformUrl', 'module.adminKey']`。依赖键值变化时，远端选项缓存键随之变化，旧缓存不会被复用。缺少必填平台参数时，`settingOptions` 应直接抛出明确错误。插件通过 `am.http.request` 自行请求外部平台接口，并将响应映射为 `{ options: [{ value, label }], handled: true }`。
 
 若配置值变化需要联动计算回填字段，可实现 `settingConfigValues({ module, config, key })` 钩子返回 `{ values, handled: true }`。
 
@@ -257,6 +250,6 @@ const sig = am.runtime.waitSignal() as {
 
 `RuntimeRequirements`（可声明在 `WorkflowDefinition.runtimeRequirements` 或由 `runtimeRequirements(req)` 钩子动态返回）：
 
-支持布尔开关字段：`accountPool`、`platformAccount`、`workspaceInvite`、`browser`、`emulator`、`recaptchaSolver`、`recaptchaGPUOnly`、`hcaptchaSolver`、`mail`、`sms`、`proxy`、`protocol`、`webSession`、`whatsapp`（也可传 `capabilities: string[]` 由适配器自动映射）。
+支持布尔开关字段：`accountPool`、`workspaceInvite`、`browser`、`emulator`、`recaptchaSolver`、`recaptchaGPUOnly`、`hcaptchaSolver`、`mail`、`sms`、`proxy`、`protocol`、`webSession`、`whatsapp`（也可传 `capabilities: string[]` 由适配器自动映射）。
 
 > **关于 WebSession 持久化**：只要工作流声明了 `webSessionPersistenceModes`（如 `['account', 'task']`）且 `executionKind` 不为 `"api"` / `"emulator"`，宿主机即在运行设置区渲染 `webSession.persistenceMode`，并在运行时按模式自动管理会话加载、落盘与代理/状态联动。

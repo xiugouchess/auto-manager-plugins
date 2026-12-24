@@ -38,12 +38,12 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 - **账号 (`account`)**：支持 `outlook`、`outlook_alias`、`qq`、`qq_alias`、`cloudflare`、`icloud`、`manual`；`emailCodeTimeoutSeconds` 默认 `120` 秒。
 - **状态筛选 (`status_filter`)**：仅非手动、非生成模式显示：`module.statusFilterMode`（`include` / `exclude`）与 `module.registrationStatusFilters`（默认 `["pending"]`）。
 - **代理设置 (`proxy`)**：通用代理配置块；自动携带账号侧载中的 `lastProxyIdentity` 以支持粘性出口恢复。
-- **授权平台 (`authorization_platform`)**：支持 `codex2api` 与 `sub2api`，需提供 `authPlatform.url` 与 `authPlatform.adminKey`。
+- **授权平台 (`authorization_platform`)**：`module.authPlatform` 选择 `codex2api` 或 `sub2api`，并配置 `module.authPlatformUrl` 与 `module.authPlatformAdminKey`。插件通过 `am.http.request` 独立调用对应平台。
 - **注册等待 (`verification`)**：`module.verificationTimeoutSeconds`（验证等待秒数，默认 `180`，保存时不强制校验录入完整性，在初始化节点与资料提交节点严格校验 `> 0`）。
 - **Turnstile 诊断 (`turnstile_diagnostic`)**：`module.turnstileClickMethod`（`dom` / `native` / `human` / `vnc`，默认 `native`）与 `module.turnstileTimeoutSeconds`（20~300 秒，默认 `60`）。
 
 ### 依赖能力与运行策略
-- **依赖能力**：`accountPool`、`mail`、`browser`、`controlNodes`、`protocol`、`proxy`、`webSession`、`platformApi`、`runtime`。
+- **依赖能力**：`accountPool`、`mail`、`browser`、`controlNodes`、`protocol`、`proxy`、`webSession`、`http`、`runtime`。
 - **工作流 `runtimeRequirements`**：`protocol_registration` 声明全套 6 项核心运行需求；`browser_registration` 省略 `protocol`；`turnstile_protocol_token_diagnostic` 仅声明 `proxy`、`protocol`、`browser`。
 - **并发与统计**：`supportsConcurrency: true`；`accountLease` 与 `proxyAllocation` 均为 `task_type` 级共享作用域；结果按 `result_code` 统计（`success` / `failure`）。
 
@@ -62,7 +62,7 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 | `browser-submit-email` | `grok.browser_registration.submit_email` | 账号邮箱 | 填入邮箱并提交，检测限流报错并最多重试 4 次等待验证码输入框就绪，记录请求码时间戳 | `default` / `failed` |
 | `browser-verify-email-code` | `grok.browser_registration.verify_email_code` | 发码时间、`emailCodeTimeoutSeconds` | 监听来自 `noreply@x.ai` 或 `noreply_at_x_ai_*@icloud.com` 的主题 `Grok confirmation code: XXX-XXX` 邮件，超时标为 `no_mail`；成功则 `fillCode` | `default` / `failed` |
 | `browser-submit-profile` | `grok.browser_registration.submit_profile` | 验证码、姓名密码、`verificationTimeoutSeconds` | 填写姓名与密码，拟人求解 Turnstile 并提交表单，轮询浏览器 WebSession 提取新 `.grok.com` `sso` | `default` / `failed` |
-| `authorize-platform` | `grok.authorization_platform.authorize_sso` | `state.sso`、`authPlatform` | 校验已注册且 `sso` 非空后调用 `platformApi.authorizeGrokSSO` 获取大于 0 的平台账号 ID | `default` / `failed` |
+| `authorize-platform` | `grok.authorization_platform.authorize_sso` | `state.sso`、`module.authPlatform*` | 校验已注册且 `sso` 非空后经插件私有 HTTP 客户端创建 Grok OAuth 账号并取得平台账号 ID | `default` / `failed` |
 | `protocol-persist-registration` / `browser-persist-registration` | `grok.protocol_registration.persist_registration` / `grok.browser_registration.persist_registration` | 完整运行态、代理元数据 | 写入 7 项 Grok 侧载字段及 `lastProxySource`/`lastProxyIdentity`，并按模式保存 WebSession | `default` / `failed` |
 | `protocol-complete` / `browser-complete` | `grok.protocol_registration.complete` / `grok.browser_registration.complete` | 失败标志与资源绑定 | 失败时回写侧载状态（未收件保留 `no_mail`、已注册保留全部资料、其余置 `failed`）；落库/结束会话并释放浏览器、代理及账号 | `complete`（`resultCode`: `success` / `failure`） |
 | `turnstile-protocol-diagnostic-initialize` | `grok.turnstile_diagnostic.initialize` | 诊断方式/超时、代理 | 校验参数并初始化 `temporary` 模式浏览器协议环境 | `default` / `failed` |

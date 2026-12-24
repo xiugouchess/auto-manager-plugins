@@ -42,6 +42,9 @@ import {
   MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS,
   PLATFORM_CODEX2API,
   PLATFORM_SUB2API,
+  MODULE_SETTING_AUTH_PLATFORM,
+  MODULE_SETTING_AUTH_PLATFORM_URL,
+  MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY,
   TASK_TYPE_GROK,
   WORKFLOW_GROK_REGISTRATION,
   WORKFLOW_GROK_REGISTRATION_BROWSER,
@@ -186,7 +189,6 @@ export function taskTypes(): TaskTypeDefinition[] {
 export function grokRegistrationRuntimeRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     proxy: true,
     protocol: true,
@@ -197,7 +199,6 @@ export function grokRegistrationRuntimeRequirements(): RuntimeRequirements {
 export function grokBrowserRegistrationRuntimeRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     proxy: true,
     browser: true,
@@ -338,9 +339,14 @@ function registrationSettingsSchema(): TaskSettingSection[] {
     settingsSection({
       id: 'authorization_platform',
       label: '授权平台',
-      block: SETTING_BLOCK.AUTH_PLATFORM,
       layout: 'grouped-inline',
-      items: [],
+      items: [
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM}`, '平台类型', SETTING_CONTROL.SELECT, '', 'medium', {
+          options: [{ value: PLATFORM_CODEX2API, label: 'Codex2API' }, { value: PLATFORM_SUB2API, label: 'Sub2API' }],
+        }),
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_URL}`, '平台地址', SETTING_CONTROL.INPUT, '', 'wide'),
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY}`, '管理员密钥', SETTING_CONTROL.SECRET, '', 'medium'),
+      ],
     }),
     settingsSection({
       id: 'verification',
@@ -421,6 +427,9 @@ export function defaultConfig(): TaskConfig {
       executionRange: 'full',
     },
     module: {
+      [MODULE_SETTING_AUTH_PLATFORM]: PLATFORM_CODEX2API,
+      [MODULE_SETTING_AUTH_PLATFORM_URL]: '',
+      [MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY]: '',
       [MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS]: DEFAULT_VERIFICATION_TIMEOUT,
       [MODULE_SETTING_STATUS_FILTER_MODE]: 'include',
       [MODULE_SETTING_REGISTRATION_STATUS_FILTERS]: [ACCOUNT_REGISTRATION_PENDING],
@@ -430,11 +439,6 @@ export function defaultConfig(): TaskConfig {
       accountSelectionMode: 'auto',
       statusFilters: [ACCOUNT_STATUS.NORMAL],
       emailCodeTimeoutSeconds: DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
-    },
-    authPlatform: {
-      platform: PLATFORM_CODEX2API,
-      url: '',
-      adminKey: '',
     },
     proxy: {
       source: 'none',
@@ -477,6 +481,10 @@ function normalizeModule(input: unknown): Record<string, unknown> {
     verificationTimeout = normalized;
   }
   result[MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS] = verificationTimeout;
+  const authPlatform = String(raw[MODULE_SETTING_AUTH_PLATFORM] ?? PLATFORM_CODEX2API).trim().toLowerCase();
+  result[MODULE_SETTING_AUTH_PLATFORM] = authPlatform || PLATFORM_CODEX2API;
+  result[MODULE_SETTING_AUTH_PLATFORM_URL] = String(raw[MODULE_SETTING_AUTH_PLATFORM_URL] ?? '').trim();
+  result[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] = String(raw[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] ?? '').trim();
   if (MODULE_SETTING_STATUS_FILTER_MODE in raw) {
     result[MODULE_SETTING_STATUS_FILTER_MODE] = normalizeStatusFilterMode(
       raw[MODULE_SETTING_STATUS_FILTER_MODE],
@@ -535,17 +543,10 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
   if (!rawObj.proxy) {
     delete cfg.proxy;
   }
-  const ap = (rawObj.authPlatform ?? cfg.authPlatform ?? {}) as Record<string, unknown>;
-  cfg.authPlatform = {
-    platform: String(ap.platform ?? '').trim().toLowerCase(),
-    url: String(ap.url ?? '').trim(),
-    adminKey: String(ap.adminKey ?? '').trim(),
-  };
-
   if (String(cfg.runtime?.workflow ?? '').trim() === WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC) {
     cfg.module = normalizeTurnstileDiagnosticModule(rawObj.module ?? cfg.module);
   } else {
-    cfg.module = rawObj.module === undefined ? {} : normalizeModule(rawObj.module);
+    cfg.module = normalizeModule(rawObj.module ?? cfg.module);
   }
   return cfg;
 }
@@ -579,7 +580,7 @@ function validateGrokStatusFilterConfig(values: Record<string, unknown>): void {
 }
 
 function validateGrokAuthPlatformConfig(ap: Record<string, unknown>): void {
-  const platform = String(ap.platform ?? '').trim();
+  const platform = String(ap[MODULE_SETTING_AUTH_PLATFORM] ?? '').trim();
   if (!platform) return;
   if (platform !== PLATFORM_CODEX2API && platform !== PLATFORM_SUB2API) {
     throw new Error(`unsupported authorization platform: ${platform}`);
@@ -612,7 +613,7 @@ export function validateConfig(rawConfig: unknown): void {
     return;
   }
   validateGrokStatusFilterConfig(mod as Record<string, unknown>);
-  validateGrokAuthPlatformConfig((cfg.authPlatform ?? {}) as Record<string, unknown>);
+  validateGrokAuthPlatformConfig(mod as Record<string, unknown>);
 }
 
 export function settingConfigValues(

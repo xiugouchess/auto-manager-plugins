@@ -99,7 +99,6 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       NODE_AUTHORIZE_PLATFORM,
       '授权平台创建 OAuth 账号',
       HANDLER_AUTHORIZE_PLATFORM,
-      CAPABILITY.PLATFORM_API,
     ),
     buildDef(
       NODE_PROTOCOL_PERSIST_REGISTRATION,

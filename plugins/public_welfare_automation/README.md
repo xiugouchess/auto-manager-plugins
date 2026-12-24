@@ -95,15 +95,14 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 - **TeleAgent 保活 (`teleagent_keepalive`)**：`module.teleAgentUsername`、`module.teleAgentPassword`。
 - **Keyruo 批量注册 (`keyruo_registration`)**：
   - `account`：来源支持 `google` 账号池或 `manual`；支持 `auto` / `generate`（临时随机邮箱生成，不写入本地数据库，但强制开启 Sub2API 推送）。
-  - `authPlatform`：`platform = "sub2api"`、目标面板 URL 与 `adminKey`。
-  - `module.keyruoRegistrationStatusFilters`、`module.keyruoPassword`、`module.keyruoSub2APIEnabled`、`module.keyruoSub2APIProxyId`（动态选项源 `authPlatformProxy`）。
+  - `module.keyruoSub2ApiUrl`、`module.keyruoSub2ApiAdminKey`、`module.keyruoRegistrationStatusFilters`、`module.keyruoPassword`、`module.keyruoSub2APIEnabled`、`module.keyruoSub2APIProxyId`（动态选项源 `keyruoSub2ApiProxy`，依赖平台地址与管理员密钥）。Keyruo 通过插件私有 HTTP 客户端访问 Sub2API。
 - **无聊云检测 (`boring_cloud_check`)**：`module.boringCloudSiteDomain`、`module.boringCloudPanelUrl`（默认 `https://la2-cp.lxd.pp.ua`）、`module.boringCloudAccessHash`。
 - **Casa 签到 (`casa_checkin`)**：`module.casaEmail`、`module.casaPassword` 与可选代理设置。
 
 ### 2. 外部依赖与运行时需求
 
-- 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`platformApi`、`persistentData`、`webSession`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
-- 动态能力需求（`runtimeRequirements`）：`keyruo_registration` 依据 `account.accountSelectionMode === "generate"` 及 `keyruoSub2APIEnabled` 动态开启/关闭 `accountPool` 与 `platformAccount`。
+- 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`persistentData`、`webSession`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
+- 动态运行需求（`runtimeRequirements`）：`keyruo_registration` 依据 `account.accountSelectionMode === "generate"` 及 `keyruoSub2APIEnabled` 动态启用账号池需求。
 - 浏览器依赖：签到站点与 LinuxDo OAuth 使用宿主机 `browser.solveTurnstile` 完成 Turnstile 验证；LinuxDo 登录页优先调用 `browser.solveHcaptcha` 处理 hCaptcha，无法自动通过时在非计划模式下等待人工处理并提交继续。
 
 ### 3. 测试与构建验证
@@ -142,7 +141,7 @@ node ./scripts/build-plugins.mjs public_welfare_automation
 | `keyruo-register` | `public_welfare_automation.keyruo.register` | `protocol` | `default` / `failed` | `failure` |
 | `keyruo-create-api-keys` | `public_welfare_automation.keyruo.create_api_keys` | `protocol` | `default` / `failed` | `failure` |
 | `keyruo-persist` | `public_welfare_automation.keyruo.persist` | `account_pool` | `default` / `failed` | `failure` |
-| `keyruo-push-sub2api` | `public_welfare_automation.keyruo.push_sub2api` | `platform_api` | `default` / `failed` | `failure` |
+| `keyruo-push-sub2api` | `public_welfare_automation.keyruo.push_sub2api` | `http` | `default` / `failed` | `failure` |
 | `keyruo-complete` | `public_welfare_automation.keyruo.complete` | `account_pool`, `protocol`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
 | `boring-cloud-check` | `public_welfare_automation.boring_cloud_check.check` | `—` | `default` / `failed` | `failure` |
 | `boring-cloud-complete` | `public_welfare_automation.boring_cloud_check.complete` | `—` | `default` / `failed` | `success` / `failure` |

@@ -1,5 +1,5 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
-import { platformAuthorizeGrokSSO } from '@am/compat';
+import { authorizeGrokSSO as authorizeGrokSSOWithPlatform } from '../platform_client.ts';
 import { ACCOUNT_REGISTRATION_REGISTERED } from '../contract.ts';
 import {
   appendLog,
@@ -22,7 +22,7 @@ export function authorizeGrokSSO(req: NodeRequest): NodeOutcome {
   appendLog('info', '提交 SSO 授权。');
   let response: Record<string, unknown>;
   try {
-    response = platformAuthorizeGrokSSO(config, { sso: runState.sso });
+    response = authorizeGrokSSOWithPlatform(config, { sso: String(runState.sso ?? '') });
   } catch (err) {
     throw new Error(
       `授权平台转换 Grok SSO 失败: ${err instanceof Error ? err.message : String(err)}`,

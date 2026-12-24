@@ -1,3 +1,4 @@
+import { importAccounts, listAccounts, updateAccount, deleteAccount } from '../platform_client.ts';
 import type { NodeOutcome } from '@am/sdk';
 import {
   type MailMessage,
@@ -29,7 +30,7 @@ import {
   executeComplete,
   normalizeStringList,
   outcomeFailed,
-  platformApiConfigForTask,
+  authPlatformConfigForTask,
   setAccountPluginData,
 } from '../runtime.ts';
 
@@ -322,8 +323,8 @@ export function cleanPlatformAbnormalSummaryMessage(summary: CleanPlatformAbnorm
 
 export function executeCleanPlatformAbnormalAccounts(rt: OpenAIRuntimeSession): NodeOutcome {
   try {
-    const config = platformApiConfigForTask(rt.task);
-    const listRes = am.platformApi.listAccounts({ config }) as
+    const config = authPlatformConfigForTask(rt.task);
+    const listRes = listAccounts(config) as
       | { accounts?: Array<{ id?: number; email?: string; status?: string }> }
       | Array<{ id?: number; email?: string; status?: string }>;
     const platformAccounts = Array.isArray(listRes) ? listRes : listRes.accounts ?? [];
@@ -391,7 +392,7 @@ export function executeCleanPlatformAbnormalAccounts(rt: OpenAIRuntimeSession): 
         for (const pAcc of accountsByEmail.get(email) ?? []) {
           const pid = Number(pAcc.id ?? 0);
           if (pid <= 0) continue;
-          am.platformApi.deleteAccount({ config, accountId: pid });
+          deleteAccount(config, pid);
           summary.deletedAccountTotal += 1;
         }
       }

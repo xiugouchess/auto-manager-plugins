@@ -35,7 +35,6 @@ export const CAPABILITY = {
   EMULATOR: 'emulator',
   MAIL: 'mail',
   NEXBROWSER: 'nexbrowser',
-  PLATFORM_API: 'platform_api',
   PROTOCOL: 'protocol',
   PROXY: 'proxy',
   SMS: 'sms',
@@ -95,7 +94,6 @@ export const SETTING_BLOCK = {
   ACCOUNT: 'account',
   PROXY: 'proxy',
   SMS: 'sms',
-  AUTH_PLATFORM: 'authPlatform',
   EMULATOR: 'emulator',
 } as const;
 
@@ -114,7 +112,6 @@ export const OPTIONS_SOURCE = {
   ACCOUNT_PLUGIN_FIELD: 'accountPluginField',
   ACCOUNT_STATUS: 'accountStatus',
   ACCOUNT_GROUP: 'accountGroup',
-  AUTH_PLATFORM_ACCOUNT_GROUP: 'authPlatformAccountGroup',
   CLOUDFLARE_DOMAIN: 'cloudflareDomain',
   COUNTRY: 'country',
   ICLOUD_MAIL_RECEIVER: 'icloudMailReceiver',
@@ -137,7 +134,6 @@ export const CONFIG_SCOPE = {
   ACCOUNT: 'account',
   PROXY: 'proxy',
   SMS: 'sms',
-  AUTH_PLATFORM: 'authPlatform',
   EMULATOR: 'emulator',
   WEB_SESSION: 'webSession',
 } as const;
@@ -264,7 +260,6 @@ export interface TaskConfig {
   account?: TaskAccountConfig;
   proxy?: TaskProxyConfig;
   sms?: TaskSMSConfig;
-  authPlatform?: Record<string, unknown>;
   emulator?: Record<string, unknown>;
   webSession?: Record<string, unknown>;
   [scope: string]: unknown;

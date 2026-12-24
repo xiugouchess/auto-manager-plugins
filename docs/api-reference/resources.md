@@ -1,6 +1,6 @@
 # 业务资源与自动化设备 API 参考
 
-本文档涵盖以下 9 个命名空间共 **95 项**主机能力：`accountPool` (27)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (16)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
+本文档涵盖以下 8 个命名空间共 **79 项**主机能力：`accountPool` (27)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
 
 ---
 
@@ -269,34 +269,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 ---
 
-## 6. `platformApi` 命名空间（16 项）
-
-需声明 `"platformApi"`。与管理员或用户配置的外部授权平台（Codex2API / Sub2API 等）交互。`config` 为 `{ platform: string; url: string; adminKey: string }`。
-
-- `platformApi.generateOAuthAuthURL`：`am.platformApi.generateOAuthAuthURL({ config })` -> `{ authUrl: string; sessionId: string; state: string }`
-- `platformApi.exchangeOAuthCallback`：`am.platformApi.exchangeOAuthCallback({ config, request: { callbackUrl: string; sessionId?: string; expectedState?: string; accountEmail?: string; workspaceMode?: string } })` -> `{ id: number; email: string; planType: string; updated: boolean; message: string }`
-- `platformApi.authorizeGrokSSO`：`am.platformApi.authorizeGrokSSO({ config, request: { sso: string } })` -> `{ accountId: number; email: string }`
-- `platformApi.importAccounts`：`am.platformApi.importAccounts({ config, request: { kind: string; filename?: string; format?: string; name?: string; content: string; proxyUrl?: string; allowDuplicate?: boolean } })` -> `{ type?: string; account_id?: number; status?: string; result?: string; message?: string; current?: number; total?: number; success?: number; updated?: number; skipped?: number; duplicate?: number; failed?: number; imported?: number }`（`content` 为 Base64 编码字节内容）
-- `platformApi.batchCreateAPIKeyAccounts`：`am.platformApi.batchCreateAPIKeyAccounts({ config, requests: Array<{ name: string; platform: string; baseUrl: string; apiKey: string; proxyId?: number | null; concurrency?: number; priority?: number; rateMultiplier?: number | null }> })` -> `Array<{ id: number; name: string; platform: string }>`
-- `platformApi.listAccounts`：`am.platformApi.listAccounts({ config })` -> `Array<{ id: number; email: string; chatgptAccountId: string; status: string; errorMessage: string; atOnly: boolean; groupIds: number[]; createdAt: string }>`
-- `platformApi.listAccountGroups`：`am.platformApi.listAccountGroups({ config })` -> `Array<{ id: number; name: string; description: string; color: string; sortOrder: number; memberCount: number; createdAt: string; updatedAt: string }>`
-- `platformApi.updateAccount`：`am.platformApi.updateAccount({ config, accountId: number, update: { groupIds?: number[]; disable?: boolean } })` -> `null`
-- `platformApi.bulkSetAccountsSchedulable`：`am.platformApi.bulkSetAccountsSchedulable({ config, accountIds: number[]; schedulable: boolean })` -> `null`
-- `platformApi.findAccountByEmail`：`am.platformApi.findAccountByEmail({ config, email: string })` -> `{ account: PlatformAccount; found: boolean }`
-- `platformApi.findAbnormalAccountByEmail`：`am.platformApi.findAbnormalAccountByEmail({ config, email: string })` -> `{ account: PlatformAccount; found: boolean }`
-- `platformApi.findAbnormalCleanupCandidate`：`am.platformApi.findAbnormalCleanupCandidate({ config, email: string })` -> `{ account: PlatformAccount; reason: string; found: boolean }`
-- `platformApi.deleteAccount`：`am.platformApi.deleteAccount({ config, accountId: number })` -> `null`
-- `platformApi.deleteAccountsByEmail`：`am.platformApi.deleteAccountsByEmail({ config, email: string })` -> `PlatformAccount[]`
-- `platformApi.mirasimLogin`：
-  - 开始流程：`am.platformApi.mirasimLogin({ action: 'start', config, proxy?: string, email?: string })` -> `{ flowId: string; authorizeUrl: string; expiresAt: number }`
-  - 完成回调：`am.platformApi.mirasimLogin({ action: 'finish', config, flowId: string, callback: string })` -> `{ status: string; accountId: string; email: string }`
-- `platformApi.listProxies`：`am.platformApi.listProxies({ config })` -> `Array<{ id: number; name: string; protocol: string; host: string; port: number; status: string }>`
-
-- **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
-
----
-
-## 7. `emulator` 命名空间（31 项）
+## 6. `emulator` 命名空间（31 项）
 
 需声明 `"emulator"`。运行期操作统一接收 `acquire` 返回的 `node` 对象（`emulator.Node`）。
 
@@ -341,7 +314,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 ---
 
-## 8. `nexbrowser` 命名空间（4 项）
+## 7. `nexbrowser` 命名空间（4 项）
 
 需声明 `"nexbrowser"`。对接 NexBrowser 账号身份准备、订单权益同步及代理节点提取。
 
@@ -354,7 +327,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 ---
 
-## 9. `whatsapp` 命名空间（5 项）
+## 8. `whatsapp` 命名空间（5 项）
 
 需声明 `"whatsapp"`。对接后台 wa-app 服务控制 WhatsApp 注册与登录状态检查。`config` 为 `{ baseUrl: string; basicAuthPassword?: string; proxyUrl?: string }`。
 

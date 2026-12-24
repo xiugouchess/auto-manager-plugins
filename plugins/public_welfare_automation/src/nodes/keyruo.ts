@@ -39,6 +39,8 @@ import {
   MODULE_SETTING_KEYRUO_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
   MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
+  MODULE_SETTING_KEYRUO_SUB2API_URL,
+  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
   RUNTIME_STATE_KEYRUO_REGISTRATION,
 } from '../contract.ts';
 import { isPlainRecord, moduleString, normalizeBoolValue } from '../config.ts';
@@ -184,9 +186,9 @@ export function keyruoSub2APIConfigForTask(
   const enabled = generatedMode || normalizeBoolValue(mod[MODULE_SETTING_KEYRUO_SUB2API_ENABLED]);
   if (!enabled) return { enabled: false, url: '', adminKey: '' };
   const cfgObj = req.task?.config as Record<string, unknown> | undefined;
-  const authPlatform = isPlainRecord(cfgObj?.authPlatform) ? cfgObj!.authPlatform : {};
-  const rawURL = String(authPlatform.url ?? '').trim().replace(/\/+$/, '');
-  const adminKey = String(authPlatform.adminKey ?? '').trim();
+  const moduleConfig = isPlainRecord(cfgObj?.module) ? cfgObj!.module : {};
+  const rawURL = String(moduleConfig[MODULE_SETTING_KEYRUO_SUB2API_URL] ?? '').trim().replace(/\/+$/, '');
+  const adminKey = String(moduleConfig[MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY] ?? '').trim();
   const rawProxyID = moduleString(mod, MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID);
   let proxyId: number | undefined;
   if (rawProxyID !== '') {

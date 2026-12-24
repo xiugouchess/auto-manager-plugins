@@ -22,7 +22,9 @@ import {
   webSessionPrepare,
   webSessionSave,
 } from '@am/compat';
+import { deleteAccount, listAccounts, updateAccount, type AuthPlatformClientConfig, type PlatformAccount } from './platform_client.ts';
 import type { ProxyBinding } from './linkproxy.ts';
+export type { AuthPlatformClientConfig };
 
 export type Account = AccountRecord;
 export type NodeExecutionRequest = NodeRequest;
@@ -192,22 +194,6 @@ export interface SelectedOAuthWorkspace {
   id: string;
   name: string;
   personal: boolean;
-}
-
-export interface PlatformAPIConfig {
-  platform: string;
-  url: string;
-  adminKey: string;
-}
-
-export interface PlatformAccount {
-  id: number;
-  email?: string;
-  status?: string;
-  chatgptAccountId?: string;
-  groupIds?: number[];
-  atOnly?: boolean;
-  [key: string]: unknown;
 }
 
 export interface ActionResult {
@@ -1087,20 +1073,29 @@ export function persistChatGPTSessionAccountData(rt: OpenAIRuntimeSession): void
 // --- Settings / Config Readers ---
 
 export function loginModeForTask(task: TaskConfig): string {
-  const mode = String(task.module?.loginMode ?? '').trim().toLowerCase();
+  const mode = String(moduleConfigFromTask(task).loginMode ?? '')
+    .trim()
+    .toLowerCase();
   if (!mode || mode === OPENAI_LOGIN_MODE_EMAIL) return OPENAI_LOGIN_MODE_EMAIL;
   if (mode === OPENAI_LOGIN_MODE_SSO) return OPENAI_LOGIN_MODE_SSO;
   throw new Error(`unsupported login mode: ${mode}`);
 }
 
 export function taskUsesSSOLogin(task: TaskConfig): boolean {
-  return String(task.module?.loginMode ?? '').trim().toLowerCase() === OPENAI_LOGIN_MODE_SSO;
+  return (
+    String(moduleConfigFromTask(task).loginMode ?? '')
+      .trim()
+      .toLowerCase() === OPENAI_LOGIN_MODE_SSO
+  );
 }
 
-export function ssoLoginForTask(task: TaskConfig, account: Account): { method: string; secret: string } {
-  const method = String(task.module?.ssoLoginMethod ?? '').trim() || OPENAI_SSO_LOGIN_PASSWORD;
+export function ssoLoginForTask(
+  task: TaskConfig,
+  account: Account,
+): { method: string; secret: string } {
+  const method = String(moduleConfigFromTask(task).ssoLoginMethod ?? '').trim() || OPENAI_SSO_LOGIN_PASSWORD;
   if (method === OPENAI_SSO_LOGIN_AUTH_CODE) {
-    const secret = String(task.module?.ssoAuthCode ?? '').trim();
+    const secret = String(moduleConfigFromTask(task).ssoAuthCode ?? '').trim();
     if (!secret) throw new Error('SSO 授权码为空');
     return { method, secret };
   }
@@ -1113,33 +1108,53 @@ export function ssoLoginForTask(task: TaskConfig, account: Account): { method: s
 }
 
 export function workspaceModeForTask(task: TaskConfig): string {
-  const mode = String(task.module?.workspaceMode ?? '').trim();
-  if (mode === 'direct_confirm' || mode === 'personal' || mode === 'all' || mode === 'specified') {
+  const mode = String(moduleConfigFromTask(task).workspaceMode ?? '').trim();
+  if (
+    mode === 'direct_confirm' ||
+    mode === 'personal' ||
+    mode === 'all' ||
+    mode === 'specified'
+  ) {
     return mode;
   }
   throw new Error(`unsupported workspace mode: ${mode}`);
 }
 
 export function workspaceOnErrorForTask(task: TaskConfig): string {
-  const act = String(task.module?.workspaceOnError ?? '').trim();
+  const act = String(moduleConfigFromTask(task).workspaceOnError ?? '').trim();
   if (act === 'direct_confirm' || act === 'none') return act;
   throw new Error(`unsupported workspace error action: ${act}`);
 }
 
 export function targetWorkspaceIdForTask(task: TaskConfig): string {
-  return String(task.module?.targetWorkspaceId ?? '').trim();
+  return String(moduleConfigFromTask(task).targetWorkspaceId ?? '').trim();
 }
 
-export function platformApiConfigForTask(task: TaskConfig): PlatformAPIConfig {
-  const settings = (task.authPlatform ?? {}) as Record<string, unknown>;
-  const platform = String(settings.platform ?? '').trim();
+export function moduleConfigFromTask(task: unknown): Record<string, unknown> {
+  if (!task || typeof task !== 'object' || Array.isArray(task)) return {};
+  const value = task as Record<string, unknown>;
+  const config = value.config;
+  if (config && typeof config === 'object' && !Array.isArray(config)) {
+    const module = (config as Record<string, unknown>).module;
+    if (module && typeof module === 'object' && !Array.isArray(module)) return module as Record<string, unknown>;
+  }
+  const module = value.module;
+  if (module && typeof module === 'object' && !Array.isArray(module) && typeof module !== 'string') {
+    return module as Record<string, unknown>;
+  }
+  return {};
+}
+
+export function authPlatformConfigForTask(task: TaskConfig): AuthPlatformClientConfig {
+  const module = moduleConfigFromTask(task);
+  const platform = String(module.authPlatform ?? '').trim();
   if (platform !== 'codex2api' && platform !== 'sub2api') {
     throw new Error(`unsupported authorization platform: ${platform}`);
   }
   return {
     platform,
-    url: String(settings.url ?? '').trim(),
-    adminKey: String(settings.adminKey ?? '').trim(),
+    url: String(module.authPlatformUrl ?? '').trim(),
+    adminKey: String(module.authPlatformAdminKey ?? '').trim(),
   };
 }
 
@@ -1154,8 +1169,11 @@ export function normalizeStringList(val: unknown): string[] {
   return [];
 }
 
-export function platformGroupIdsForTask(task: TaskConfig, key: string): number[] {
-  const ap = (task.authPlatform ?? {}) as Record<string, unknown>;
+export function platformGroupIdsForTask(
+  task: TaskConfig,
+  key: string,
+): number[] {
+  const ap = moduleConfigFromTask(task) as Record<string, unknown>;
   const raw = normalizeStringList(ap[key]);
   const out: number[] = [];
   for (const s of raw) {
@@ -1165,8 +1183,11 @@ export function platformGroupIdsForTask(task: TaskConfig, key: string): number[]
   return out;
 }
 
-export function platformActionListForTask(task: TaskConfig, key: string): string[] {
-  const ap = (task.authPlatform ?? {}) as Record<string, unknown>;
+export function platformActionListForTask(
+  task: TaskConfig,
+  key: string,
+): string[] {
+  const ap = moduleConfigFromTask(task) as Record<string, unknown>;
   const raw = normalizeStringList(ap[key]);
   const out: string[] = [];
   for (const s of raw) {
@@ -1413,13 +1434,13 @@ function resolveAccountCandidates(
     const manual = normalizeStringList(acctCfg.manualAccounts);
     candidates = manual.map((email) => ({ email: email.toLowerCase(), source: 'manual' }));
   } else if (source.toLowerCase() === OPENAI_ACCOUNT_SOURCE_AUTHORIZATION_PLATFORM) {
-    const cfg = platformApiConfigForTask(rt.task);
-    const listRes = am.platformApi.listAccounts({ config: cfg }) as { accounts?: PlatformAccount[] } | PlatformAccount[];
+    const cfg = authPlatformConfigForTask(rt.task);
+    const listRes = listAccounts(cfg) as { accounts?: PlatformAccount[] } | PlatformAccount[];
     const accounts = Array.isArray(listRes) ? listRes : listRes.accounts ?? [];
-    const ap = (rt.task.authPlatform ?? {}) as Record<string, unknown>;
-    const statusFilters = normalizeStringList(ap.accountStatusFilters).map((s) => s.toLowerCase());
-    const groupIds = platformGroupIdsForTask(rt.task, 'accountGroupIds');
-    const exclude = filterModeForValue(ap.accountFilterMode) === OPENAI_FILTER_MODE_EXCLUDE;
+    const ap = moduleConfigFromTask(rt.task);
+    const statusFilters = normalizeStringList(ap.authPlatformAccountStatusFilters).map((s) => s.toLowerCase());
+    const groupIds = platformGroupIdsForTask(rt.task, 'authPlatformAccountGroupIds');
+    const exclude = filterModeForValue(ap.authPlatformAccountFilterMode) === OPENAI_FILTER_MODE_EXCLUDE;
     const active = statusFilters.length > 0 || groupIds.length > 0;
     for (const acc of accounts) {
       const email = String(acc.email ?? '').trim().toLowerCase();
@@ -1453,7 +1474,7 @@ function resolveAccountCandidates(
         includeUnavailableAccounts: statusFilters.length === 0,
         accountStatusFilters: statusFilters,
         accountGroupFilters: normalizeStringList(acctCfg.groupFilters),
-        filterMode: filterModeForValue(rt.task.module?.statusFilterMode),
+        filterMode: filterModeForValue(moduleConfigFromTask(rt.task).statusFilterMode),
         pluginDataFilters: accountPluginDataFilters(rt.task),
       },
     }) as { accounts?: Account[] } | Account[];
@@ -1529,10 +1550,10 @@ function resolveAccountBindingForTask(
   if (isK12Source) {
     const wsId = targetWorkspaceIdForTask(rt.task);
     if (!wsId) throw new Error('指定工作区ID为空');
-    const pools = normalizeStringList(rt.task.module?.k12CompareAccountPools).map((p) => p.toLowerCase());
+    const pools = normalizeStringList(moduleConfigFromTask(rt.task).k12CompareAccountPools).map((p) => p.toLowerCase());
     if (pools.length === 0) throw new Error('未授权至平台账号来源需要选择比对账号池');
-    const cfg = platformApiConfigForTask(rt.task);
-    const platRes = am.platformApi.listAccounts({ config: cfg }) as { accounts?: PlatformAccount[] } | PlatformAccount[];
+    const cfg = authPlatformConfigForTask(rt.task);
+    const platRes = listAccounts(cfg) as { accounts?: PlatformAccount[] } | PlatformAccount[];
     const platAccounts = Array.isArray(platRes) ? platRes : platRes.accounts ?? [];
     const linked = new Set<string>();
     for (const pa of platAccounts) {
@@ -1550,7 +1571,7 @@ function resolveAccountBindingForTask(
           includeUnavailableAccounts: normalizeStringList(acctCfg.statusFilters).length === 0,
           accountStatusFilters: normalizeStringList(acctCfg.statusFilters),
           accountGroupFilters: normalizeStringList(acctCfg.groupFilters),
-          filterMode: filterModeForValue(rt.task.module?.statusFilterMode),
+          filterMode: filterModeForValue(moduleConfigFromTask(rt.task).statusFilterMode),
           pluginDataFilters: accountPluginDataFilters(rt.task),
         },
       }) as { accounts?: Account[] } | Account[];
@@ -2017,38 +2038,49 @@ export function executeComplete(rt: OpenAIRuntimeSession): NodeOutcome {
   };
 }
 
-export function executePlatformAccountProcessing(rt: OpenAIRuntimeSession): NodeOutcome {
+export function executePlatformAccountProcessing(
+  rt: OpenAIRuntimeSession,
+): NodeOutcome {
   try {
     const finalStatus = getFinalRegistrationStatus(rt).status;
     if (finalStatus === ACCOUNT_REGISTRATION_BANNED) {
-      const actions = platformActionListForTask(rt.task, 'bannedActions');
+      const actions = platformActionListForTask(
+        rt.task,
+        'authPlatformBannedActions',
+      );
       if (actions.length === 0) return outcomeComplete();
-      const cfg = platformApiConfigForTask(rt.task);
+      const cfg = authPlatformConfigForTask(rt.task);
       const email = runtimeAccountEmail(rt);
-      const groupIds = platformGroupIdsForTask(rt.task, 'bannedGroupIds');
+      const groupIds = platformGroupIdsForTask(
+        rt.task,
+        'authPlatformBannedGroupIds',
+      );
       let lastErr: unknown;
       for (let i = 0; i < 3; i += 1) {
         try {
-          const listRes = am.platformApi.listAccounts({ config: cfg }) as { accounts?: PlatformAccount[] } | PlatformAccount[];
-          const accounts = (Array.isArray(listRes) ? listRes : listRes.accounts ?? []).filter(
-            (a) => String(a.email ?? '').trim().toLowerCase() === email && a.id > 0,
+          const listRes = listAccounts(cfg) as
+            | { accounts?: PlatformAccount[] }
+            | PlatformAccount[];
+          const accounts = (
+            Array.isArray(listRes) ? listRes : (listRes.accounts ?? [])
+          ).filter(
+            (a) =>
+              String(a.email ?? '')
+                .trim()
+                .toLowerCase() === email && a.id > 0,
           );
           for (const acc of accounts) {
             if (actions.includes('move_group') || actions.includes('disable')) {
               if (actions.includes('move_group') && groupIds.length === 0) {
                 throw new Error('平台账号移动分组操作需要分组 ID');
               }
-              am.platformApi.updateAccount({
-                config: cfg,
-                accountId: acc.id,
-                update: {
-                  disable: actions.includes('disable'),
-                  ...(actions.includes('move_group') ? { groupIds } : {}),
-                },
+              updateAccount(cfg, acc.id, {
+                disable: actions.includes('disable'),
+                ...(actions.includes('move_group') ? { groupIds } : {}),
               });
             }
             if (actions.includes('clean_abnormal')) {
-              am.platformApi.deleteAccount({ config: cfg, accountId: acc.id });
+              deleteAccount(cfg, acc.id);
               rt.appendLog('info', `已清理封禁平台账号:${acc.id}。`);
             }
           }
@@ -2060,15 +2092,21 @@ export function executePlatformAccountProcessing(rt: OpenAIRuntimeSession): Node
       throw lastErr;
     }
 
-    const actions = platformActionListForTask(rt.task, 'authSuccessActions');
+    const actions = platformActionListForTask(
+      rt.task,
+      'authPlatformAuthSuccessActions',
+    );
     if (actions.length === 0) return outcomeComplete();
     if (actions.includes('clean_abnormal')) {
       return outcomeFailed('授权成功操作不支持清理异常账号');
     }
     const accountId = getPlatformAccountId(rt);
     if (accountId <= 0) return outcomeFailed('平台账号处理缺少平台账号ID');
-    const cfg = platformApiConfigForTask(rt.task);
-    const groupIds = platformGroupIdsForTask(rt.task, 'authSuccessGroupIds');
+    const cfg = authPlatformConfigForTask(rt.task);
+    const groupIds = platformGroupIdsForTask(
+      rt.task,
+      'authPlatformAuthSuccessGroupIds',
+    );
     if (actions.includes('move_group') && groupIds.length === 0) {
       return outcomeFailed('平台账号移动分组操作需要分组 ID');
     }
@@ -2076,13 +2114,9 @@ export function executePlatformAccountProcessing(rt: OpenAIRuntimeSession): Node
     for (let i = 0; i < 3; i += 1) {
       try {
         if (actions.includes('move_group') || actions.includes('disable')) {
-          am.platformApi.updateAccount({
-            config: cfg,
-            accountId,
-            update: {
-              disable: actions.includes('disable'),
-              ...(actions.includes('move_group') ? { groupIds } : {}),
-            },
+          updateAccount(cfg, accountId, {
+            disable: actions.includes('disable'),
+            ...(actions.includes('move_group') ? { groupIds } : {}),
           });
         }
         return outcomeComplete();
@@ -2096,26 +2130,41 @@ export function executePlatformAccountProcessing(rt: OpenAIRuntimeSession): Node
   }
 }
 
-export function executeTargetWorkspacePlatformAccountResolve(rt: OpenAIRuntimeSession): NodeOutcome {
+export function executeTargetWorkspacePlatformAccountResolve(
+  rt: OpenAIRuntimeSession,
+): NodeOutcome {
   try {
-    if (platformActionListForTask(rt.task, 'authSuccessActions').length === 0) {
+    if (
+      platformActionListForTask(rt.task, 'authPlatformAuthSuccessActions')
+        .length === 0
+    ) {
       return outcomeComplete();
     }
     if (getPlatformAccountId(rt) > 0) return outcomeComplete();
-    const cfg = platformApiConfigForTask(rt.task);
+    const cfg = authPlatformConfigForTask(rt.task);
     const email = runtimeAccountEmail(rt);
     const wsId = targetWorkspaceIdForTask(rt.task);
     if (!wsId) return outcomeFailed('指定工作区ID为空');
-    const listRes = am.platformApi.listAccounts({ config: cfg }) as { accounts?: PlatformAccount[] } | PlatformAccount[];
-    const accounts = Array.isArray(listRes) ? listRes : listRes.accounts ?? [];
+    const listRes = listAccounts(cfg) as
+      | { accounts?: PlatformAccount[] }
+      | PlatformAccount[];
+    const accounts = Array.isArray(listRes)
+      ? listRes
+      : (listRes.accounts ?? []);
     const matched = accounts.filter(
       (a) =>
-        String(a.email ?? '').trim().toLowerCase() === email &&
-        String(a.chatgptAccountId ?? '').trim().toLowerCase() === wsId.toLowerCase() &&
+        String(a.email ?? '')
+          .trim()
+          .toLowerCase() === email &&
+        String(a.chatgptAccountId ?? '')
+          .trim()
+          .toLowerCase() === wsId.toLowerCase() &&
         a.id > 0,
     );
     if (matched.length === 0) {
-      return outcomeFailed(`未找到匹配的授权平台账号:${email}，工作区ID:${wsId}`);
+      return outcomeFailed(
+        `未找到匹配的授权平台账号:${email}，工作区ID:${wsId}`,
+      );
     }
     if (matched.length > 1) {
       return outcomeFailed(`匹配到多个授权平台账号:${email}，工作区ID:${wsId}`);

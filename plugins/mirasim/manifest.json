@@ -15,7 +15,7 @@
     "protocol",
     "proxy",
     "webSession",
-    "platformApi",
+    "http",
     "runtime"
   ],
   "hooks": {

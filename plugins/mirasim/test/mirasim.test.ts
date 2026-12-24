@@ -118,8 +118,9 @@ test('mirasim config normalization, validation, and dynamic runtimeRequirements'
     module: 'mirasim',
     config: {
       runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION },
-      authPlatform: { url: ' https://beta.example.com/ ', adminKey: ' sk_admin ' },
       module: {
+        authPlatformUrl: ' https://beta.example.com/ ',
+        authPlatformAdminKey: ' sk_admin ',
         inviteEnabled: true,
         inviteLimit: 5,
         registrationStatusFilters: [' PENDING ', 'registered'],
@@ -129,9 +130,8 @@ test('mirasim config normalization, validation, and dynamic runtimeRequirements'
     },
   }) as Record<string, unknown>;
 
-  assert.equal((norm.authPlatform as Record<string, unknown>).platform, 'codex2api');
-  assert.equal((norm.authPlatform as Record<string, unknown>).url, 'https://beta.example.com');
-  assert.equal((norm.authPlatform as Record<string, unknown>).adminKey, 'sk_admin');
+  assert.equal((norm.module as Record<string, unknown>).authPlatformUrl, 'https://beta.example.com');
+  assert.equal((norm.module as Record<string, unknown>).authPlatformAdminKey, 'sk_admin');
   assert.equal((norm.module as Record<string, unknown>).inviteEnabled, 'true');
   assert.equal((norm.module as Record<string, unknown>).inviteLimit, '5');
   assert.deepEqual((norm.module as Record<string, unknown>).registrationStatusFilters, [
@@ -145,22 +145,19 @@ test('mirasim config normalization, validation, and dynamic runtimeRequirements'
     config: { runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_FULL } },
   }) as { handled: boolean; requirements: Record<string, unknown> };
   assert.equal(rrFull.handled, true);
-  assert.equal(rrFull.requirements.platformAccount, undefined);
 
   const rrAuth = mirasimPlugin.runtimeRequirements!({
     module: 'mirasim',
     config: { runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION } },
   }) as { handled: boolean; requirements: Record<string, unknown> };
   assert.equal(rrAuth.handled, true);
-  assert.equal(rrAuth.requirements.platformAccount, true);
 
   assert.throws(() =>
     mirasimPlugin.validateConfig!({
       module: 'mirasim',
       config: {
         runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION },
-        authPlatform: { platform: 'sub2api', url: 'https://beta.example.com', adminKey: 'k' },
-        module: {},
+        module: { authPlatformUrl: 'ftp://beta.example.com', authPlatformAdminKey: 'k' },
       },
     }),
   );
@@ -274,7 +271,7 @@ test('registration_new accountPoolRequest applies status and executionRange filt
   assert.deepEqual(ownFilters.find((f) => f.key === ACCOUNT_FIELD_INVITE_CODE)?.values, ['']);
 });
 
-test('registration_new full authorization flow completes end-to-end with protocol & platformApi', async () => {
+test('registration_new full authorization flow completes end-to-end with protocol and private HTTP client', async () => {
   const pluginWrites: Array<{ id: string; values: Record<string, string> }> = [];
   let savedSessionSnapshot: Record<string, unknown> | null = null;
   let finalizeCalled = false;
@@ -396,15 +393,18 @@ test('registration_new full authorization flow completes end-to-end with protoco
       }
       throw new Error(`unexpected protocol request url: ${p.url}`);
     },
-    'platformApi.mirasimLogin': (params) => {
-      const p = params as { action: string };
-      if (p.action === 'start') {
-        return {
-          flowId: 'flow_1',
-          authorizeUrl: 'https://mirasim.ai/app-signin?challenge=ch1&state=st1&loopback=http%3A%2F%2F127.0.0.1%3A9100%2Fcallback%2F1',
-        };
+    'http.request': (params) => {
+      const request = params as { url?: string; headers?: Record<string, string>; body?: string };
+      assert.equal(request.headers?.['X-Api-Key'], 'admin_k');
+      if (request.url?.endsWith('/api/login/start')) {
+        const body = JSON.parse(request.body ?? '{}') as Record<string, unknown>;
+        assert.equal(body.provider, 'mirasim');
+        assert.equal(body.lang, 'zh');
+        assert.equal(body.email, 'u1@outlook.com');
+        return { status: 200, headers: {}, finalUrl: request.url, bodyBase64: Buffer.from(JSON.stringify({ flow_id: 'flow_1', authorize_url: 'https://mirasim.ai/app-signin?challenge=ch1&state=st1&loopback=http%3A%2F%2F127.0.0.1%3A9100%2Fcallback%2F1', expires_at: 123 })).toString('base64') };
       }
-      return { accountId: 'gw_acc_1', email: 'u1@outlook.com' };
+      assert.ok(request.url?.endsWith('/api/login/poll'));
+      return { status: 200, headers: {}, finalUrl: request.url, bodyBase64: Buffer.from(JSON.stringify({ status: 'ready', account_id: 'gw_acc_1', email: ' u1@outlook.com ' })).toString('base64') };
     },
   });
 
@@ -421,8 +421,9 @@ test('registration_new full authorization flow completes end-to-end with protoco
       runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION },
       account: { source: 'outlook', emailCodeTimeoutSeconds: 30 },
       proxy: { source: 'none' },
-      authPlatform: { platform: 'codex2api', url: 'https://beta.example.com', adminKey: 'admin_k' },
       module: {
+        authPlatformUrl: 'https://beta.example.com',
+        authPlatformAdminKey: 'admin_k',
         inviteEnabled: 'true',
         inviteLimit: '3',
         inviteCodeFetchEnabled: 'true',

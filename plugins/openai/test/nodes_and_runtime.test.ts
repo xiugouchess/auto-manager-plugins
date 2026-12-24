@@ -52,14 +52,21 @@ function toBase64(text: string): string {
 }
 
 function makeFakeJwt(accountId: string): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const header = Buffer.from(
+    JSON.stringify({ alg: 'none', typ: 'JWT' }),
+  ).toString('base64url');
   const payload = Buffer.from(
-    JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } }),
+    JSON.stringify({
+      'https://api.openai.com/auth': { chatgpt_account_id: accountId },
+    }),
   ).toString('base64url');
   return `${header}.${payload}.sig`;
 }
 
-function mockStateHandlers(stateMap = new Map<string, string>(), extra: MockHandlers = {}): MockHandlers {
+function mockStateHandlers(
+  stateMap = new Map<string, string>(),
+  extra: MockHandlers = {},
+): MockHandlers {
   return {
     'runtime.log': () => ({}),
     'runtime.logEvent': () => ({}),
@@ -68,10 +75,16 @@ function mockStateHandlers(stateMap = new Map<string, string>(), extra: MockHand
     'runtime.setRunProxy': () => ({}),
     'runtime.setLastProxy': () => ({}),
     'runtime.addSummaryCounter': () => ({}),
-    'runtime.now': () => ({ unixMs: 1_720_000_000_000, offsetMinutes: 0, zoneName: 'UTC' }),
+    'runtime.now': () => ({
+      unixMs: 1_720_000_000_000,
+      offsetMinutes: 0,
+      zoneName: 'UTC',
+    }),
     'runtime.stateGet': (params) => {
       const key = String((params as { key?: string })?.key ?? '');
-      return stateMap.has(key) ? { value: stateMap.get(key)!, exists: true } : { value: '', exists: false };
+      return stateMap.has(key)
+        ? { value: stateMap.get(key)!, exists: true }
+        : { value: '', exists: false };
     },
     'runtime.stateSet': (params) => {
       const p = (params ?? {}) as { key?: string; value?: string };
@@ -86,17 +99,17 @@ function mockStateHandlers(stateMap = new Map<string, string>(), extra: MockHand
 
 test('protocol_html extracts forms, account choice session_id, workspace options, and sentinel HTML context', () => {
   const html = `
-    <html data-build="prod-abcdef012345">
-      <head><script src="/cdn/sentinel.js" data-build="prod-abcdef012345"></script></head>
+    <html data-build='prod-abcdef012345'>
+      <head><script src='/cdn/sentinel.js' data-build='prod-abcdef012345'></script></head>
       <body>
-        <form action="/sso/submit" method="POST">
-          <input type="hidden" name="csrf_token" value="tok_123" />
-          <input type="text" name="email" value="test@example.com" />
+        <form action='/sso/submit' method='POST'>
+          <input type='hidden' name='csrf_token' value='tok_123' />
+          <input type='text' name='email' value='test@example.com' />
         </form>
-        <form action="/acc1"><button name="session_id" value="sess-first">other@example.com</button></form>
-        <form action="/acc2"><button name="session_id" value="sess-match">Target User (target@example.com)</button></form>
-        <label><input type="radio" name="workspace_id" value="ws-personal" kind="personal" /> Personal Workspace</label>
-        <button type="submit" name="workspace_id" value="ws-team-1">Acme Corp</button>
+        <form action='/acc1'><button name='session_id' value='sess-first'>other@example.com</button></form>
+        <form action='/acc2'><button name='session_id' value='sess-match'>Target User (target@example.com)</button></form>
+        <label><input type='radio' name='workspace_id' value='ws-personal' kind='personal' /> Personal Workspace</label>
+        <button type='submit' name='workspace_id' value='ws-team-1'>Acme Corp</button>
       </body>
     </html>
   `;
@@ -105,7 +118,10 @@ test('protocol_html extracts forms, account choice session_id, workspace options
   assert.equal(forms[0].values.get('csrf_token'), 'tok_123');
   assert.equal(forms[0].values.get('email'), 'test@example.com');
 
-  assert.equal(protocolAccountChoiceSessionId(html, 'target@example.com'), 'sess-match');
+  assert.equal(
+    protocolAccountChoiceSessionId(html, 'target@example.com'),
+    'sess-match',
+  );
 
   const wsOpts = protocolWorkspaceOptions(html);
   assert.equal(wsOpts.length, 2);
@@ -113,19 +129,37 @@ test('protocol_html extracts forms, account choice session_id, workspace options
   assert.equal(selected.selection.id, 'ws-personal');
   assert.equal(selected.selection.personal, true);
 
-  const sentinelDoc = sentinelDocumentContextFromHtml('https://chatgpt.com/', html);
+  const sentinelDoc = sentinelDocumentContextFromHtml(
+    'https://chatgpt.com/',
+    html,
+  );
   assert.equal(sentinelDoc.documentBuild, 'prod-abcdef012345');
-  assert.equal(sentinelDoc.scripts[0].src, 'https://chatgpt.com/cdn/sentinel.js');
+  assert.equal(
+    sentinelDoc.scripts[0].src,
+    'https://chatgpt.com/cdn/sentinel.js',
+  );
 });
 
 test('free_refresh_days classifies 7d vs 30d usage windows and handles 401 as AT_INVALID', async () => {
-  assert.equal(longestWhamResetAfter({ reset_after_seconds: 100 }, { reset_after_seconds: 700_000 }), 700_000);
   assert.equal(
-    freeRefreshDaysFromUsage({ plan_type: 'free', rate_limit: { primary_window: { reset_after_seconds: 86400 } } }),
+    longestWhamResetAfter(
+      { reset_after_seconds: 100 },
+      { reset_after_seconds: 700_000 },
+    ),
+    700_000,
+  );
+  assert.equal(
+    freeRefreshDaysFromUsage({
+      plan_type: 'free',
+      rate_limit: { primary_window: { reset_after_seconds: 86400 } },
+    }),
     ACCOUNT_FREE_REFRESH_DAYS_7D,
   );
   assert.equal(
-    freeRefreshDaysFromUsage({ plan_type: 'free', rate_limit: { primary_window: { reset_after_seconds: 8 * 86400 } } }),
+    freeRefreshDaysFromUsage({
+      plan_type: 'free',
+      rate_limit: { primary_window: { reset_after_seconds: 8 * 86400 } },
+    }),
     ACCOUNT_FREE_REFRESH_DAYS_30D,
   );
 
@@ -144,13 +178,19 @@ test('free_refresh_days classifies 7d vs 30d usage windows and handles 401 as AT
         status: httpStatus,
         bodyBase64: toBase64(
           httpStatus === 200
-            ? JSON.stringify({ plan_type: 'free', rate_limit: { primary_window: { reset_after_seconds: 864000 } } })
+            ? JSON.stringify({
+                plan_type: 'free',
+                rate_limit: { primary_window: { reset_after_seconds: 864000 } },
+              })
             : JSON.stringify({ detail: 'Unauthorized' }),
         ),
       }),
     }),
     async () => {
-      const rt = new OpenAIRuntimeSession({ task: { id: 'task-frd' }, nodeId: 'free-refresh-days' });
+      const rt = new OpenAIRuntimeSession({
+        task: { id: 'task-frd' },
+        nodeId: 'free-refresh-days',
+      });
       rt.setAccountBinding({
         pool: 'outlook',
         total: 1,
@@ -176,7 +216,9 @@ test('free_refresh_days classifies 7d vs 30d usage windows and handles 401 as AT
       assert.deepEqual(savedPluginData[0], {
         account: { pool: 'outlook', id: 'acc-1' },
         pluginId: TASK_TYPE_OPENAI,
-        values: { [ACCOUNT_FIELD_FREE_REFRESH_DAYS]: ACCOUNT_FREE_REFRESH_DAYS_30D },
+        values: {
+          [ACCOUNT_FIELD_FREE_REFRESH_DAYS]: ACCOUNT_FREE_REFRESH_DAYS_30D,
+        },
       });
 
       httpStatus = 401;
@@ -206,10 +248,17 @@ test('free_refresh_days classifies 7d vs 30d usage windows and handles 401 as AT
 
 test('maintenance workflows handle in-use skip, deactivated notice scan, and abnormal account cleanup', async () => {
   assert.equal(
-    messagesContainAccessDeactivatedNotice([{ id: 'm1', subject: `Notice: ${ACCESS_DEACTIVATED_SUBJECT}` }]),
+    messagesContainAccessDeactivatedNotice([
+      { id: 'm1', subject: `Notice: ${ACCESS_DEACTIVATED_SUBJECT}` },
+    ]),
     true,
   );
-  assert.equal(messagesContainAccessDeactivatedNotice([{ id: 'm2', subject: 'Welcome to OpenAI' }]), false);
+  assert.equal(
+    messagesContainAccessDeactivatedNotice([
+      { id: 'm2', subject: 'Welcome to OpenAI' },
+    ]),
+    false,
+  );
 
   const stateMap = new Map<string, string>();
   const pluginUpdates: Array<{ values: Record<string, string> }> = [];
@@ -218,19 +267,30 @@ test('maintenance workflows handle in-use skip, deactivated notice scan, and abn
   await withMockAm(
     mockStateHandlers(stateMap, {
       'accountPool.listAccounts': () => [
-        { id: 'acc-in-use', pool: 'outlook', email: 'busy@outlook.com', status: 'normal', pluginData: {} },
+        {
+          id: 'acc-in-use',
+          pool: 'outlook',
+          email: 'busy@outlook.com',
+          status: 'normal',
+          pluginData: {},
+        },
         {
           id: 'acc-free',
           pool: 'outlook',
           email: 'deact@outlook.com',
           status: 'normal',
           pluginData: {
-            [TASK_TYPE_OPENAI]: { [ACCOUNT_FIELD_REGISTRATION_STATUS]: ACCOUNT_REGISTRATION_BANNED },
+            [TASK_TYPE_OPENAI]: {
+              [ACCOUNT_FIELD_REGISTRATION_STATUS]: ACCOUNT_REGISTRATION_BANNED,
+            },
           },
         },
       ],
       'accountPool.claimAccount': (params) => {
-        const p = params as { request?: { accountRef?: { id?: string } }; accountRef?: { id?: string } };
+        const p = params as {
+          request?: { accountRef?: { id?: string } };
+          accountRef?: { id?: string };
+        };
         const ref = p?.request?.accountRef ?? p?.accountRef;
         assert.ok(p?.request, 'claimAccount must send { request } wrapper');
         if (ref?.id === 'acc-in-use') {
@@ -242,14 +302,40 @@ test('maintenance workflows handle in-use skip, deactivated notice scan, and abn
         pluginUpdates.push(params as { values: Record<string, string> });
         return {};
       },
-      'mail.listMessages': () => [{ id: 'msg-1', subject: ACCESS_DEACTIVATED_SUBJECT }],
-      'platformApi.listAccounts': () => [
-        { id: 101, email: 'deact@outlook.com', status: 'error', groupIds: [7] },
-        { id: 102, email: 'healthy@outlook.com', status: 'normal', groupIds: [7] },
+      'mail.listMessages': () => [
+        { id: 'msg-1', subject: ACCESS_DEACTIVATED_SUBJECT },
       ],
-      'platformApi.deleteAccount': (params) => {
-        deletedPlatformIds.push(Number((params as { accountId?: number })?.accountId));
-        return {};
+      'http.request': (params) => {
+        const p = params as { method?: string; url?: string };
+        if (p.method === 'GET')
+          return {
+            status: 200,
+            headers: {},
+            bodyBase64: Buffer.from(
+              JSON.stringify({
+                accounts: [
+                  {
+                    id: 101,
+                    email: 'deact@outlook.com',
+                    status: 'error',
+                    group_ids: [7],
+                  },
+                  {
+                    id: 102,
+                    email: 'healthy@outlook.com',
+                    status: 'normal',
+                    group_ids: [7],
+                  },
+                ],
+              }),
+            ).toString('base64'),
+          };
+        deletedPlatformIds.push(Number((p.url ?? '').split('/').pop()));
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from('{}').toString('base64'),
+        };
       },
     }),
     async () => {
@@ -257,15 +343,14 @@ test('maintenance workflows handle in-use skip, deactivated notice scan, and abn
         task: {
           id: 'task-deact-1',
           account: { source: 'outlook' },
-          authPlatform: {
-            platform: 'codex2api',
-            url: 'https://auth.example.com',
-            adminKey: 'adm-key',
-            accountFilterMode: 'include',
-            accountStatusFilters: ['abnormal'],
-            accountGroupIds: ['7'],
+          module: {
+            authPlatform: 'codex2api',
+            authPlatformUrl: 'https://auth.example.com',
+            authPlatformAdminKey: 'adm-key',
+            authPlatformAccountFilterMode: 'include',
+            authPlatformAccountStatusFilters: ['abnormal'],
+            authPlatformAccountGroupIds: ['7'],
           },
-          module: {},
         },
         nodeId: 'select-deactivated',
       });
@@ -279,13 +364,22 @@ test('maintenance workflows handle in-use skip, deactivated notice scan, and abn
       const checkOutcome = executeCheckAccessDeactivatedMail(rt);
       assert.equal(checkOutcome.status, 'complete');
       assert.equal(pluginUpdates.length, 1);
-      assert.equal(pluginUpdates[0].values[ACCOUNT_FIELD_DEACTIVATION_CHECK_STATUS], ACCOUNT_DEACTIVATION_CHECK_BANNED);
-      assert.equal(pluginUpdates[0].values[ACCOUNT_FIELD_REGISTRATION_STATUS], ACCOUNT_REGISTRATION_BANNED);
+      assert.equal(
+        pluginUpdates[0].values[ACCOUNT_FIELD_DEACTIVATION_CHECK_STATUS],
+        ACCOUNT_DEACTIVATION_CHECK_BANNED,
+      );
+      assert.equal(
+        pluginUpdates[0].values[ACCOUNT_FIELD_REGISTRATION_STATUS],
+        ACCOUNT_REGISTRATION_BANNED,
+      );
 
       // Next select sees acc-free is processed and acc-in-use still fails claim -> exhausted signal
       const secondSelect = executeSelectDeactivatedCheckAccount(rt);
       assert.equal(secondSelect.status, 'complete');
-      assert.equal(secondSelect.signal, OPENAI_SIGNAL_NO_DEACTIVATED_CHECK_ACCOUNT);
+      assert.equal(
+        secondSelect.signal,
+        OPENAI_SIGNAL_NO_DEACTIVATED_CHECK_ACCOUNT,
+      );
 
       // Clean platform abnormal accounts deletes id 101 and updates banned status
       const cleanOutcome = executeCleanPlatformAbnormalAccounts(rt);
@@ -314,4 +408,93 @@ test('maintenance workflows handle in-use skip, deactivated notice scan, and abn
       rt.close();
     },
   );
+});
+import {
+  generateOAuthAuthURL,
+  exchangeOAuthCallback,
+  listAccounts,
+  listAccountGroups,
+  updateAccount,
+  deleteAccount,
+} from '../src/platform_client.ts';
+import {
+  authPlatformConfigForTask,
+  moduleConfigFromTask,
+  platformGroupIdsForTask,
+  platformActionListForTask,
+  executePlatformAccountProcessing,
+  executeTargetWorkspacePlatformAccountResolve,
+} from '../src/runtime.ts';
+
+test('platform client HTTP contracts cover OAuth, listing, groups, updates, and deletion', async () => {
+  const calls: any[] = [];
+  await withMockAm(mockStateHandlers(new Map(), {
+    'http.request': (params) => {
+      calls.push(params);
+      const url = String((params as any).url);
+      let body: unknown = { accounts: [{ id: 9, email: 'a@example.com' }], total: 1 };
+      if (url.includes('generate-auth-url')) body = { auth_url: 'https://auth.example.com/cb?state=s1', session_id: 'sid' };
+      else if (url.includes('exchange-code')) body = { id: 9, email: 'User@Example.com' };
+      else if (url.includes('accounts/groups') || url.includes('account-groups')) body = [{ id: 2, name: 'B', sort_order: 2 }, { id: 1, name: 'A', sort_order: 1 }];
+      else if (url.includes('/accounts/9')) body = { success: true, failed: 0 };
+      return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify(body)).toString('base64') };
+    },
+  }), async () => {
+    const cfg = { platform: 'codex2api', url: 'https://auth.example.com', adminKey: 'k1' };
+    assert.deepEqual(generateOAuthAuthURL(cfg), { authUrl: 'https://auth.example.com/cb?state=s1', sessionId: 'sid', state: 's1' });
+    assert.equal(exchangeOAuthCallback(cfg, { sessionId: 'sid', callbackUrl: 'https://auth.example.com/cb?code=c1&state=s1', expectedState: 's1' }).id, 9);
+    assert.equal(listAccounts(cfg).length, 1);
+    assert.ok(Array.isArray(listAccountGroups(cfg)));
+    assert.doesNotThrow(() => updateAccount(cfg, 9, { groupIds: [1] }));
+    assert.doesNotThrow(() => deleteAccount(cfg, 9));
+    assert.ok(calls.length >= 6);
+  });
+});
+
+test('platform client regression contracts cover status, Sub2API fields, state, and no-op deletion', async () => {
+  const cfg = { platform: 'sub2api', url: 'https://auth.example.com', adminKey: 'k1' };
+  let importBody: any;
+  await withMockAm(mockStateHandlers(new Map(), {
+    'http.request': (params) => {
+      const requestParams = params as any;
+      const url = String(requestParams.url);
+      const body = requestParams.bodyBase64 ? JSON.parse(Buffer.from(String(requestParams.bodyBase64), 'base64').toString()) : {};
+      if (typeof body.content === 'string') importBody = JSON.parse(body.content);
+      if (url.includes('generate-auth-url')) return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: { auth_url: 'https://auth.example.com/cb', session_id: 'sid', state: 's1' } })).toString('base64') };
+      if (url.includes('exchange-code')) return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: { access_token: 'a', refresh_token: 'r', id_token: 'i', email: 'u@example.com', chatgpt_account_id: 'ca', chatgpt_user_id: 'cu', organization_id: 'org', plan_type: 'pro', client_id: 'cid', auth_mode: 'oauth', subscription_expires_at: '2030-01-01T00:00:00Z', privacy_mode: 'private', expires_at: 1893456000, chatgpt_account_is_fedramp: true } })).toString('base64') };
+      if (url.includes('/accounts/import/codex-session')) { return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: { items: [{ account_id: 7 }], total: 3 } })).toString('base64') }; }
+      if (url.includes('create-from-codex-pat')) return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: { message: 'created' } })).toString('base64') };
+      return { status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from('{}').toString('base64') };
+    },
+  }), async () => {
+    assert.throws(() => generateOAuthAuthURL(cfg), /auth platform auth_url is missing state/);
+    const out = exchangeOAuthCallback(cfg, { sessionId: 'sid', callbackUrl: 'https://auth.example.com/cb?code=c1&state=s1' });
+    assert.equal(out.id, 7);
+    assert.equal(importBody.expires_at, '2030-01-01T00:00:00Z');
+    assert.equal(importBody.chatgpt_account_is_fedramp, true);
+    assert.equal(importBody.chatgpt_user_id, 'cu');
+    assert.doesNotThrow(() => deleteAccount(cfg, 0));
+  });
+  await withMockAm(mockStateHandlers(new Map(), { 'http.request': () => ({ status: 502, headers: { 'Content-Type': ['text/html'] }, bodyBase64: Buffer.from('<html>Bad Gateway</html>').toString('base64') }) }), async () => {
+    assert.throws(() => listAccounts(cfg), /auth platform HTTP 502: <html>Bad Gateway<\/html>/);
+  });
+});
+
+
+test('moduleConfigFromTask supports nested Go tasks and flat configs for runtime platform actions', async () => {
+  const nested: any = { id: 't1', module: 'OpenAI', config: { account: { source: 'oauth_platform' }, module: { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com', authPlatformAdminKey: 'k1', authPlatformAccountFilterMode: 'include', authPlatformAccountStatusFilters: ['abnormal'], authPlatformAccountGroupIds: ['7'], authPlatformBannedActions: [], authPlatformBannedGroupIds: [], authPlatformAuthSuccessActions: [], authPlatformAuthSuccessGroupIds: [] } } };
+  assert.equal((moduleConfigFromTask(nested) as any).authPlatform, 'codex2api');
+  assert.deepEqual(authPlatformConfigForTask(nested), { platform: 'codex2api', url: 'https://auth.example.com', adminKey: 'k1' });
+  assert.deepEqual(platformGroupIdsForTask(nested, 'authPlatformAccountGroupIds'), [7]);
+  assert.deepEqual(platformActionListForTask(nested, 'authPlatformBannedActions'), []);
+  const flat: any = { module: { authPlatform: 'codex2api', authPlatformUrl: 'https://auth.example.com', authPlatformAdminKey: 'k1' } };
+  assert.equal(authPlatformConfigForTask(flat).platform, 'codex2api');
+  await withMockAm(mockStateHandlers(new Map(), { 'http.request': () => ({ status: 200, headers: { 'Content-Type': ['application/json'] }, bodyBase64: Buffer.from(JSON.stringify({ accounts: [] })).toString('base64') }) }), async () => {
+    const rt = new OpenAIRuntimeSession({ task: nested, nodeId: 'platform' });
+    const out = executePlatformAccountProcessing(rt);
+    assert.equal(out.status, 'complete');
+    const resolved = executeTargetWorkspacePlatformAccountResolve(rt);
+    assert.equal(resolved.status, 'complete');
+    rt.close();
+  });
 });

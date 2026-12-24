@@ -1,3 +1,4 @@
+import { importAccounts, listAccounts, updateAccount, deleteAccount } from '../platform_client.ts';
 import type { NodeOutcome } from '@am/sdk';
 import {
   base64ToBytes,
@@ -42,7 +43,7 @@ import {
   outcomeComplete,
   outcomeFailed,
   outcomeFromAccountStatusAction,
-  platformApiConfigForTask,
+  authPlatformConfigForTask,
   requirePersonalAccessToken,
   runtimeAccount,
   runtimeAccountEmail,
@@ -648,15 +649,12 @@ export function executeK12Authorization(rt: OpenAIRuntimeSession): NodeOutcome {
     if (!workspaceId) throw new Error('指定工作区ID为空');
     const doc = buildK12PlatformImportDocument(session, workspaceId);
     const contentBase64 = bytesToBase64(utf8ToBytes(JSON.stringify(doc)));
-    const platformConfig = platformApiConfigForTask(rt.task);
-    const resp = am.platformApi.importAccounts({
-      config: platformConfig,
-      request: {
+    const platformConfig = authPlatformConfigForTask(rt.task);
+    const resp = importAccounts(platformConfig, {
         filename: 'k12-authorization.json',
         format: 'json',
         contentBase64,
-      },
-    }) as Record<string, unknown>;
+      }) as Record<string, unknown>;
     const errText = platformImportResultError('K12授权', resp);
     appendPlatformImportResultLog(rt, resp, errText);
     if (errText) throw new Error(errText);
@@ -781,17 +779,14 @@ export function executeTeamAuthorization(rt: OpenAIRuntimeSession): NodeOutcome 
     const token = getTeamCodexToken(rt);
     if (!token) throw new Error('运行数据缺少 Team Codex Personal Access Token');
     const email = runtimeAccountEmail(rt);
-    const platformConfig = platformApiConfigForTask(rt.task);
-    const resp = am.platformApi.importAccounts({
-      config: platformConfig,
-      request: {
+    const platformConfig = authPlatformConfigForTask(rt.task);
+    const resp = importAccounts(platformConfig, {
         kind: 'codex_personal_access_token',
         filename: 'codex-pat.txt',
         format: 'at_txt',
         name: email,
         contentBase64: bytesToBase64(utf8ToBytes(token)),
-      },
-    }) as Record<string, unknown>;
+      }) as Record<string, unknown>;
     const errText = platformImportResultError('Team授权', resp);
     appendPlatformImportResultLog(rt, resp, errText);
     if (errText) throw new Error(errText);
@@ -872,7 +867,7 @@ export function executeIdentityAuthorizationWithRegister(
   register: (rt: OpenAIRuntimeSession, token: string, publicKey: string) => string,
 ): NodeOutcome {
   try {
-    const platformConfig = platformApiConfigForTask(rt.task);
+    const platformConfig = authPlatformConfigForTask(rt.task);
     const token = requirePersonalAccessToken(rt);
     const { privateKey, publicKey } = generateAgentIdentityKeyPair();
     const runtimeId = register(rt, token, publicKey);
@@ -900,15 +895,12 @@ export function executeIdentityAuthorizationWithRegister(
         chatgpt_account_is_fedramp: false,
       },
     });
-    const resp = am.platformApi.importAccounts({
-      config: platformConfig,
-      request: {
+    const resp = importAccounts(platformConfig, {
         kind: 'agent_identity',
         filename: 'identity-authorization.json',
         format: 'json',
         contentBase64: bytesToBase64(utf8ToBytes(importJson)),
-      },
-    }) as Record<string, unknown>;
+      }) as Record<string, unknown>;
     const errText = platformImportResultError('Identity授权', resp);
     if (errText) throw new Error(errText);
     const platformAccountId = Number(resp.accountId ?? resp.id ?? 0) || 0;

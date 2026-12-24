@@ -95,9 +95,9 @@ plugins/<dir>/
 
 ### 允许声明的 `capabilities` 命名空间
 
-除默认开放能力外，可在 `capabilities` 中按需声明以下全部 21 个受控命名空间：
+除默认开放能力外，可在 `capabilities` 中按需声明以下全部 20 个受控命名空间：
 
-`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
+`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
 
 > - 默认开放能力仅包含：`crypto.*`、`compress.*`、`blob.*`、`html.*`、`domain.*`、`sandbox.eval`，以及 `runtime.now`、`runtime.sleep`、`runtime.readAsset`。调用 `am.log.info`/`warn`/`error`（底层派发为 `runtime.log`）必须声明 `"runtime"`。
 > - `fs`（`fs.mkdir` / `fs.writeFile` / `fs.appendFile` / `fs.stat`）为**管理员专属宿主机落盘能力**，网关层无条件拒绝普通用户与个人插件（返回 `FORBIDDEN`）；涉及宿主机落盘的工作流应同时标记 `adminOnly: true`。

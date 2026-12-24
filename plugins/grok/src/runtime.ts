@@ -349,10 +349,10 @@ export function grokPlatformAPIConfig(task: TaskDescriptor): {
   url: string;
   adminKey: string;
 } {
-  const ap = (task.config?.authPlatform ?? {}) as Record<string, unknown>;
-  const platform = String(ap.platform ?? '').trim().toLowerCase();
-  const url = String(ap.url ?? '').trim();
-  const adminKey = String(ap.adminKey ?? '').trim();
+  const ap = (task.config?.module ?? {}) as Record<string, unknown>;
+  const platform = String(ap.authPlatform ?? '').trim().toLowerCase();
+  const url = String(ap.authPlatformUrl ?? '').trim();
+  const adminKey = String(ap.authPlatformAdminKey ?? '').trim();
   if (platform !== PLATFORM_CODEX2API && platform !== PLATFORM_SUB2API) {
     throw new Error(`unsupported authorization platform: ${platform}`);
   }

@@ -1,3 +1,4 @@
+import { generateOAuthAuthURL, exchangeOAuthCallback } from '../platform_client.ts';
 import type { NodeOutcome } from '@am/sdk';
 import {
   type ControlNode,
@@ -15,8 +16,6 @@ import {
   browserSelectOption,
   browserSetCookie,
   browserSubmitForm,
-  platformExchangeOAuthCallback,
-  platformGenerateOAuthAuthURL,
   runtimeSleep,
   smsAcquirePhone,
   smsEnabled,
@@ -95,7 +94,7 @@ import {
   outcomeFromRegistrationAction,
   outcomeFromRegistrationLoginAction,
   outcomeFromRoutedAction,
-  platformApiConfigForTask,
+  authPlatformConfigForTask,
   recordOAuthAuthorizationSuccess,
   runtimeAccount,
   runtimeAccountEmail,
@@ -1836,9 +1835,9 @@ function browserAuthEntryStageReady(rt: OpenAIRuntimeSession, p: BrowserPageProb
 export function executeBrowserRefreshOAuthURL(rt: OpenAIRuntimeSession): NodeOutcome {
   try {
     rt.appendLog('info', '获取授权平台 OAuth 地址。');
-    const platformConfig = platformApiConfigForTask(rt.task);
-    const authRes = platformGenerateOAuthAuthURL(platformConfig as unknown as Record<string, unknown>);
-    const authUrl = new URL(String(authRes.authUrl ?? authRes.url ?? '').trim()).toString();
+    const platformConfig = authPlatformConfigForTask(rt.task);
+    const authRes = generateOAuthAuthURL(platformConfig);
+    const authUrl = new URL(String(authRes.authUrl ?? '').trim()).toString();
     const state = String(authRes.state ?? '').trim();
     if (!state) throw new Error('授权平台 OAuth state is empty');
     setOAuthAuthorizationContext(rt, authUrl, String(authRes.sessionId ?? '').trim(), state);
@@ -2178,11 +2177,11 @@ export function executeBrowserPlatformCallbackVerification(rt: OpenAIRuntimeSess
     if (!callbackUrl) throw new Error('OAuth 回调地址为空');
     const email = runtimeAccountEmail(rt);
     const sessionId = getOAuthSessionId(rt);
-    const platformConfig = platformApiConfigForTask(rt.task);
+    const platformConfig = authPlatformConfigForTask(rt.task);
     const workspaceMode = workspaceModeForTask(rt.task);
     let resp: Record<string, unknown>;
     try {
-      resp = platformExchangeOAuthCallback(platformConfig as unknown as Record<string, unknown>, {
+      resp = exchangeOAuthCallback(platformConfig, {
         callbackUrl,
         sessionId,
         expectedState: getOAuthState(rt),

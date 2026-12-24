@@ -148,7 +148,9 @@ export const MODULE_SETTING_KEYRUO_PASSWORD = 'keyruoPassword';
 export const MODULE_SETTING_KEYRUO_REGISTRATION_STATUS_FILTERS = 'keyruoRegistrationStatusFilters';
 export const MODULE_SETTING_KEYRUO_SUB2API_ENABLED = 'keyruoSub2APIEnabled';
 export const MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID = 'keyruoSub2APIProxyId';
-export const KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE = 'authPlatformProxy';
+export const MODULE_SETTING_KEYRUO_SUB2API_URL = 'keyruoSub2ApiUrl';
+export const MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY = 'keyruoSub2ApiAdminKey';
+export const KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE = 'keyruoSub2ApiProxy';
 
 export const KEYRUO_ACCOUNT_PLUGIN_ID = 'keyruo';
 export const KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS = 'registrationStatus';

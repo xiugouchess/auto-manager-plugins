@@ -218,7 +218,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('http_response', 'usage'),
       obs('database_state', 'free_refresh_days'),
     ]),
-    def(NODE_OPENAI_PLATFORM_ACCOUNT_PROCESSING, '平台账号处理', HANDLER_OPENAI_PLATFORM_ACCOUNT_PROCESSING, ['platform_api'], [
+    def(NODE_OPENAI_PLATFORM_ACCOUNT_PROCESSING, '平台账号处理', HANDLER_OPENAI_PLATFORM_ACCOUNT_PROCESSING, [], [
       obs('remote_api', 'platform_account'),
     ]),
     def(
@@ -248,7 +248,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       NODE_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS,
       '清理平台异常账号',
       HANDLER_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS,
-      ['account_pool', 'platform_api'],
+      ['account_pool'],
       [obs('remote_api', 'platform_account'), obs('database_state', 'account_status')],
       { resultCodes: [{ code: 'success', label: '成功' }, { code: 'failure', label: '失败' }] },
     ),
@@ -264,7 +264,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       NODE_OPENAI_TARGET_WORKSPACE_PLATFORM_ACCOUNT_RESOLVE,
       '确认工作区平台账号',
       HANDLER_OPENAI_TARGET_WORKSPACE_PLATFORM_ACCOUNT_RESOLVE,
-      ['platform_api'],
+      [],
       [obs('remote_api', 'platform_account')],
     ),
 
@@ -327,7 +327,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       [obs('http_response', 'checkout_pricing', 'checkout_session'), obs('database_state', 'zero_price_pro')],
       { resultCodes: [{ code: 'success', label: '成功' }, { code: 'failure', label: '失败' }] },
     ),
-    def(NODE_OPENAI_PROTOCOL_REFRESH_OAUTH_URL, '打开Oauth地址', HANDLER_OPENAI_PROTOCOL_REFRESH_OAUTH_URL, ['platform_api', 'protocol'], [
+    def(NODE_OPENAI_PROTOCOL_REFRESH_OAUTH_URL, '打开Oauth地址', HANDLER_OPENAI_PROTOCOL_REFRESH_OAUTH_URL, ['protocol'], [
       obs('remote_api', 'oauth_url'),
       obs('http_response', 'status', 'body'),
       obs('internal_calculation', 'oauth_state'),
@@ -354,7 +354,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('http_response', 'status', 'body'),
       obs('internal_calculation', 'workspace'),
     ]),
-    def(NODE_OPENAI_PROTOCOL_PLATFORM_CALLBACK_VERIFICATION, '平台回调验证', HANDLER_OPENAI_PROTOCOL_PLATFORM_CALLBACK_VERIFICATION, ['platform_api', 'protocol', 'account_pool'], [
+    def(NODE_OPENAI_PROTOCOL_PLATFORM_CALLBACK_VERIFICATION, '平台回调验证', HANDLER_OPENAI_PROTOCOL_PLATFORM_CALLBACK_VERIFICATION, ['protocol', 'account_pool'], [
       obs('remote_api', 'oauth_callback'),
       obs('database_state', 'account_status'),
     ]),
@@ -387,7 +387,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     def(NODE_OPENAI_PROTOCOL_K12_SESSION, '获取K12 Session', HANDLER_OPENAI_PROTOCOL_K12_SESSION, ['account_pool', 'protocol'], [
       obs('http_response', 'session'),
     ]),
-    def(NODE_OPENAI_PROTOCOL_K12_AUTHORIZATION, 'K12授权', HANDLER_OPENAI_PROTOCOL_K12_AUTHORIZATION, ['account_pool', 'platform_api'], [
+    def(NODE_OPENAI_PROTOCOL_K12_AUTHORIZATION, 'K12授权', HANDLER_OPENAI_PROTOCOL_K12_AUTHORIZATION, ['account_pool'], [
       obs('database_state', 'authorization_status'),
       obs('remote_api', 'account_import'),
     ]),
@@ -401,11 +401,11 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     def(NODE_OPENAI_PROTOCOL_TEAM_CREATE_CODEX_TOKEN, '创建Team Codex PAT', HANDLER_OPENAI_PROTOCOL_TEAM_CREATE_CODEX_TOKEN, ['account_pool', 'protocol'], [
       obs('http_response', 'codex_pat'),
     ]),
-    def(NODE_OPENAI_PROTOCOL_TEAM_AUTHORIZATION, 'Team授权', HANDLER_OPENAI_PROTOCOL_TEAM_AUTHORIZATION, ['account_pool', 'platform_api'], [
+    def(NODE_OPENAI_PROTOCOL_TEAM_AUTHORIZATION, 'Team授权', HANDLER_OPENAI_PROTOCOL_TEAM_AUTHORIZATION, ['account_pool'], [
       obs('database_state', 'authorization_status'),
       obs('remote_api', 'account_import'),
     ]),
-    def(NODE_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION, 'Identity授权', HANDLER_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION, ['account_pool', 'protocol', 'platform_api'], [
+    def(NODE_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION, 'Identity授权', HANDLER_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION, ['account_pool', 'protocol'], [
       obs('remote_api', 'agent_identity', 'account_import'),
     ]),
     def(
@@ -451,7 +451,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     def(NODE_OPENAI_BROWSER_REGISTRATION_SUCCESS, '注册成功', HANDLER_OPENAI_BROWSER_REGISTRATION_SUCCESS, ['account_pool', 'browser'], [
       obs('database_state', 'account_status'),
     ]),
-    def(NODE_OPENAI_BROWSER_REFRESH_OAUTH_URL, '打开Oauth地址', HANDLER_OPENAI_BROWSER_REFRESH_OAUTH_URL, ['platform_api', 'browser'], [
+    def(NODE_OPENAI_BROWSER_REFRESH_OAUTH_URL, '打开Oauth地址', HANDLER_OPENAI_BROWSER_REFRESH_OAUTH_URL, ['browser'], [
       obs('remote_api', 'oauth_url'),
       obs('http_response', 'status', 'body'),
       obs('internal_calculation', 'oauth_state'),
@@ -478,7 +478,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('http_response', 'status', 'body'),
       obs('internal_calculation', 'workspace'),
     ]),
-    def(NODE_OPENAI_BROWSER_PLATFORM_CALLBACK_VERIFICATION, '平台回调验证', HANDLER_OPENAI_BROWSER_PLATFORM_CALLBACK_VERIFICATION, ['platform_api', 'browser', 'account_pool'], [
+    def(NODE_OPENAI_BROWSER_PLATFORM_CALLBACK_VERIFICATION, '平台回调验证', HANDLER_OPENAI_BROWSER_PLATFORM_CALLBACK_VERIFICATION, ['browser', 'account_pool'], [
       obs('remote_api', 'oauth_callback'),
       obs('database_state', 'account_status'),
     ]),
@@ -511,7 +511,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     def(NODE_OPENAI_BROWSER_K12_SESSION, '获取K12 Session', HANDLER_OPENAI_BROWSER_K12_SESSION, ['account_pool', 'browser'], [
       obs('http_response', 'session'),
     ]),
-    def(NODE_OPENAI_BROWSER_K12_AUTHORIZATION, 'K12授权', HANDLER_OPENAI_BROWSER_K12_AUTHORIZATION, ['account_pool', 'platform_api'], [
+    def(NODE_OPENAI_BROWSER_K12_AUTHORIZATION, 'K12授权', HANDLER_OPENAI_BROWSER_K12_AUTHORIZATION, ['account_pool'], [
       obs('database_state', 'authorization_status'),
       obs('remote_api', 'account_import'),
     ]),
@@ -525,11 +525,11 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     def(NODE_OPENAI_BROWSER_TEAM_CREATE_CODEX_TOKEN, '创建Team Codex PAT', HANDLER_OPENAI_BROWSER_TEAM_CREATE_CODEX_TOKEN, ['account_pool', 'browser'], [
       obs('http_response', 'codex_pat'),
     ]),
-    def(NODE_OPENAI_BROWSER_TEAM_AUTHORIZATION, 'Team授权', HANDLER_OPENAI_BROWSER_TEAM_AUTHORIZATION, ['account_pool', 'platform_api'], [
+    def(NODE_OPENAI_BROWSER_TEAM_AUTHORIZATION, 'Team授权', HANDLER_OPENAI_BROWSER_TEAM_AUTHORIZATION, ['account_pool'], [
       obs('database_state', 'authorization_status'),
       obs('remote_api', 'account_import'),
     ]),
-    def(NODE_OPENAI_BROWSER_IDENTITY_AUTHORIZATION, 'Identity授权', HANDLER_OPENAI_BROWSER_IDENTITY_AUTHORIZATION, ['account_pool', 'protocol', 'platform_api'], [
+    def(NODE_OPENAI_BROWSER_IDENTITY_AUTHORIZATION, 'Identity授权', HANDLER_OPENAI_BROWSER_IDENTITY_AUTHORIZATION, ['account_pool', 'protocol'], [
       obs('remote_api', 'agent_identity', 'account_import'),
     ]),
 

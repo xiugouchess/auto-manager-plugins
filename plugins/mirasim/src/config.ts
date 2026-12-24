@@ -45,13 +45,14 @@ import {
   MIRASIM_REGISTRATION_PENDING,
   MIRASIM_REGISTRATION_REGISTERED,
   MODULE_MIRASIM,
+  MODULE_SETTING_AUTH_PLATFORM_URL,
+  MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY,
   MODULE_SETTING_AUTHORIZATION_STATUS_FILTERS,
   MODULE_SETTING_INVITE_CODE_FETCH_ENABLED,
   MODULE_SETTING_INVITE_ENABLED,
   MODULE_SETTING_INVITE_LIMIT,
   MODULE_SETTING_PERMANENT_ACCESS_TOKEN_ENABLED,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
-  PLATFORM_CODEX2API,
   TASK_TYPE_MIRASIM,
   WORKFLOW_REGISTRATION_AUTHORIZATION,
   WORKFLOW_REGISTRATION_NEW,
@@ -240,7 +241,6 @@ export function taskTypes(): TaskTypeDefinition[] {
 export function registrationAuthorizationRuntimeRequirements(): RuntimeRequirements {
   return {
     accountPool: true,
-    platformAccount: true,
     mail: true,
     proxy: true,
     browser: true,
@@ -411,10 +411,10 @@ function registrationNewSettingsSchema() {
       layout: 'inline',
       visibility: authorizationRangeVisibility(),
       items: [
-        settingItem('authPlatform.url', '平台地址', SETTING_CONTROL.INPUT, 'platform_api', 'wide', {
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_URL}`, '平台地址', SETTING_CONTROL.INPUT, '', 'wide', {
           placeholder: 'https://platform.example.com',
         }),
-        settingItem('authPlatform.adminKey', '管理员密钥', SETTING_CONTROL.SECRET, 'platform_api', 'medium'),
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY}`, '管理员密钥', SETTING_CONTROL.SECRET, '', 'medium'),
       ],
     }),
     settingsSection({
@@ -475,10 +475,10 @@ function registrationAuthorizationSettingsSchema() {
       layout: 'inline',
       visibility: authorizationRangeVisibility(),
       items: [
-        settingItem('authPlatform.url', '平台地址', SETTING_CONTROL.INPUT, 'platform_api', 'wide', {
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_URL}`, '平台地址', SETTING_CONTROL.INPUT, '', 'wide', {
           placeholder: 'https://platform.example.com',
         }),
-        settingItem('authPlatform.adminKey', '管理员密钥', SETTING_CONTROL.SECRET, 'platform_api', 'medium'),
+        settingItem(`module.${MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY}`, '管理员密钥', SETTING_CONTROL.SECRET, '', 'medium'),
       ],
     }),
     settingsSection({
@@ -509,6 +509,8 @@ function registrationAuthorizationSettingsSchema() {
 
 export function defaultModule(): Record<string, unknown> {
   return {
+    [MODULE_SETTING_AUTH_PLATFORM_URL]: '',
+    [MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY]: '',
     [MODULE_SETTING_INVITE_ENABLED]: 'false',
     [MODULE_SETTING_INVITE_LIMIT]: '1',
     [MODULE_SETTING_INVITE_CODE_FETCH_ENABLED]: 'false',
@@ -528,9 +530,6 @@ export function defaultConfig(): TaskConfig {
       accountSelectionMode: 'auto',
       statusFilters: [ACCOUNT_STATUS.NORMAL],
       emailCodeTimeoutSeconds: DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
-    },
-    authPlatform: {
-      platform: PLATFORM_CODEX2API,
     },
     proxy: {
       source: 'none',
@@ -580,6 +579,8 @@ function normalizeModule(input: unknown): Record<string, unknown> {
     return result;
   }
   const raw = input as Record<string, unknown>;
+  result[MODULE_SETTING_AUTH_PLATFORM_URL] = String(raw[MODULE_SETTING_AUTH_PLATFORM_URL] ?? '').trim().replace(/\/+$/, '');
+  result[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] = String(raw[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] ?? '').trim();
   if (MODULE_SETTING_INVITE_ENABLED in raw && raw[MODULE_SETTING_INVITE_ENABLED] !== undefined) {
     result[MODULE_SETTING_INVITE_ENABLED] = normalizeBoolString(raw[MODULE_SETTING_INVITE_ENABLED]);
   }
@@ -615,6 +616,8 @@ function normalizeRegistrationNewModule(input: unknown): Record<string, unknown>
     return result;
   }
   const raw = input as Record<string, unknown>;
+  result[MODULE_SETTING_AUTH_PLATFORM_URL] = String(raw[MODULE_SETTING_AUTH_PLATFORM_URL] ?? '').trim().replace(/\/+$/, '');
+  result[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] = String(raw[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] ?? '').trim();
   if (MODULE_SETTING_INVITE_ENABLED in raw && raw[MODULE_SETTING_INVITE_ENABLED] !== undefined) {
     result[MODULE_SETTING_INVITE_ENABLED] = normalizeBoolString(raw[MODULE_SETTING_INVITE_ENABLED]);
   }
@@ -673,15 +676,6 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
     }
   }
   const wf = String(cfg.runtime?.workflow ?? '').trim();
-  if (wf === WORKFLOW_REGISTRATION_AUTHORIZATION || wf === WORKFLOW_REGISTRATION_NEW) {
-    const ap = (cfg.authPlatform ?? {}) as Record<string, unknown>;
-    cfg.authPlatform = {
-      ...ap,
-      platform: PLATFORM_CODEX2API,
-      url: String(ap.url ?? '').trim().replace(/\/+$/, ''),
-      adminKey: String(ap.adminKey ?? '').trim(),
-    };
-  }
   if (wf === WORKFLOW_REGISTRATION_AUTHORIZATION) {
     cfg.module = normalizeModule(cfg.module);
   } else if (wf === WORKFLOW_REGISTRATION_NEW) {
@@ -724,18 +718,9 @@ export function validatePositiveIntString(raw: string): number {
   return val;
 }
 
-function validateMirasimPlatform(config: Record<string, unknown>): void {
-  const ap = (config.authPlatform ?? {}) as Record<string, unknown>;
-  const platform = String(ap.platform ?? '').trim().toLowerCase();
-  if (platform !== '' && platform !== PLATFORM_CODEX2API) {
-    throw new Error('Mirasim 授权平台只支持 codex2api');
-  }
-}
-
-function validatePlatformEndpoint(config: Record<string, unknown>): void {
-  const ap = (config.authPlatform ?? {}) as Record<string, unknown>;
-  const urlStr = String(ap.url ?? '').trim();
-  const adminKey = String(ap.adminKey ?? '').trim();
+function validatePlatformEndpoint(modObj: Record<string, unknown>): void {
+  const urlStr = String(modObj[MODULE_SETTING_AUTH_PLATFORM_URL] ?? '').trim();
+  const adminKey = String(modObj[MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY] ?? '').trim();
   if (!urlStr) {
     throw new Error('Mirasim 平台地址为空');
   }
@@ -794,8 +779,8 @@ export function validateConfig(rawConfig: unknown): void {
   const config = rawConfig as Record<string, unknown>;
   const runtime = (config.runtime ?? {}) as Record<string, unknown>;
   const workflow = String(runtime.workflow ?? '').trim();
-  const mod = config.module;
   const executionRange = executionRangeFromConfig(config);
+  const mod = config.module;
 
   if (workflow === WORKFLOW_REGISTRATION_AUTHORIZATION) {
     if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
@@ -803,8 +788,7 @@ export function validateConfig(rawConfig: unknown): void {
     }
     const modObj = mod as Record<string, unknown>;
     if (executionRange === EXECUTION_RANGE_AUTHORIZATION) {
-      validateMirasimPlatform(config);
-      validatePlatformEndpoint(config);
+      validatePlatformEndpoint(modObj);
     }
     if (
       (executionRange === EXECUTION_RANGE_TOKEN || executionRange === EXECUTION_RANGE_OWN_INVITE_CODE) &&
@@ -823,7 +807,6 @@ export function validateConfig(rawConfig: unknown): void {
       throw new Error('Mirasim 注册授权(协议)模块配置缺失');
     }
     const modObj = mod as Record<string, unknown>;
-    validateMirasimPlatform(config);
     if (
       (executionRange === EXECUTION_RANGE_FULL || executionRange === EXECUTION_RANGE_AUTHORIZATION) &&
       String(modObj[MODULE_SETTING_INVITE_ENABLED] ?? '').trim() === 'true'
@@ -837,7 +820,7 @@ export function validateConfig(rawConfig: unknown): void {
       throw new Error('Mirasim 该执行范围只能选择已有账号，不能自动生成账号');
     }
     if (executionRange === EXECUTION_RANGE_AUTHORIZATION) {
-      validatePlatformEndpoint(config);
+      validatePlatformEndpoint(modObj);
     }
     validateRegistrationNewStatusFilters(modObj);
   }
@@ -878,19 +861,12 @@ export function runtimeRequirements(
       ? (rawConfig as Record<string, unknown>)
       : {};
   const workflow = String(((config.runtime ?? {}) as Record<string, unknown>).workflow ?? '').trim();
-  const executionRange = executionRangeFromConfig(config);
   if (workflow === WORKFLOW_REGISTRATION_AUTHORIZATION) {
     const req = registrationAuthorizationRuntimeRequirements();
-    if (executionRange !== EXECUTION_RANGE_AUTHORIZATION) {
-      req.platformAccount = false;
-    }
     return { requirements: req, handled: true };
   }
   if (workflow === WORKFLOW_REGISTRATION_NEW) {
     const req = registrationNewRuntimeRequirements();
-    if (executionRange === EXECUTION_RANGE_AUTHORIZATION) {
-      req.platformAccount = true;
-    }
     return { requirements: req, handled: true };
   }
   return { requirements: {}, handled: false };
