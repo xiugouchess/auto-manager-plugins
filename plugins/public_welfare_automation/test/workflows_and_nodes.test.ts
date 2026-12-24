@@ -7,6 +7,8 @@ import {
   HANDLER_ANY_KEEPALIVE_DONE,
   HANDLER_BORING_CLOUD_CHECK,
   HANDLER_BORING_CLOUD_COMPLETE,
+  HANDLER_CASA_CHECKIN,
+  HANDLER_CASA_COMPLETE,
   HANDLER_KEYRUO_COMPLETE,
   HANDLER_KEYRUO_CREATE_API_KEYS,
   HANDLER_KEYRUO_INITIALIZE,
@@ -29,6 +31,8 @@ import {
   MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
   MODULE_SETTING_BORING_CLOUD_PANEL_URL,
   MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
+  MODULE_SETTING_CASA_EMAIL,
+  MODULE_SETTING_CASA_PASSWORD,
   MODULE_SETTING_CHECKIN_PLAN_MODE,
   MODULE_SETTING_KEYRUO_PASSWORD,
   MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
@@ -38,9 +42,12 @@ import {
   MODULE_SETTING_LINUXDO_USERNAME,
   NODE_ANY_KEEPALIVE_DONE,
   NODE_BORING_CLOUD_COMPLETE,
+  NODE_CASA_CHECKIN,
+  NODE_CASA_COMPLETE,
   NODE_KEYRUO_COMPLETE,
   WORKFLOW_ANY_KEEPALIVE,
   WORKFLOW_BORING_CLOUD_CHECK,
+  WORKFLOW_CASA_CHECKIN,
   WORKFLOW_KEYRUO_REGISTRATION,
   publicWelfarePlugin,
 } from '../src/index.ts';
@@ -54,6 +61,7 @@ import {
   normalizeBoringCloudPanelURL,
   normalizeBoringCloudTargetURL,
 } from '../src/nodes/boring_cloud.ts';
+import { formatCasaUSD } from '../src/nodes/casa_checkin.ts';
 import {
   generateKeyruoPassword,
   generateKeyruoShortID,
@@ -485,6 +493,262 @@ describe('public_welfare_automation workflows and pure logic', () => {
         assert.equal(doneFailed?.resultCode, 'failure');
         assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_FAILED));
         assert.ok(KEYRUO_ACCOUNT_PLUGIN_ID === 'keyruo');
+      },
+    );
+  });
+
+  it('executes Casa pure-HTTP protocol check-in workflow across fresh check-in, already checked-in, disabled, and auth failure', async () => {
+    assert.equal(formatCasaUSD(12.345), '$12.35');
+    assert.equal(formatCasaUSD(0.0025), '$0.0025');
+
+    // 1. Fresh check-in flow: login -> GET status -> POST checkin -> GET me -> complete
+    const calls: string[] = [];
+    const state = new Map<string, string>();
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const k = String((p as { key?: string }).key ?? '');
+          return state.has(k) ? { exists: true, value: state.get(k) } : { exists: false };
+        },
+        'runtime.stateSet': (p) => {
+          const req = p as { key?: string; value?: string };
+          state.set(String(req.key ?? ''), String(req.value ?? ''));
+          return {};
+        },
+        'http.request': (p) => {
+          const req = p as {
+            method?: string;
+            url?: string;
+            headers?: Record<string, string>;
+            body?: string;
+          };
+          calls.push(`${req.method} ${req.url}`);
+          if (req.method === 'POST' && req.url === 'https://apikey.casa/api/v1/auth/login') {
+            const body = JSON.parse(String(req.body ?? '{}')) as { email?: string; password?: string };
+            assert.equal(body.email, 'user@example.com');
+            assert.equal(body.password, 'casa-secret');
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(
+                JSON.stringify({
+                  code: 0,
+                  message: 'success',
+                  data: { access_token: 'jwt-token-1', user: { balance: 10 } },
+                }),
+              ),
+            };
+          }
+          assert.equal(req.headers?.Authorization, 'Bearer jwt-token-1');
+          if (req.method === 'GET' && req.url === 'https://apikey.casa/api/v1/redeem/checkin?timezone=Asia%2FShanghai') {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(
+                JSON.stringify({ code: 0, message: 'success', data: { checked_in: false, reward: 1.5 } }),
+              ),
+            };
+          }
+          if (req.method === 'POST' && req.url === 'https://apikey.casa/api/v1/redeem/checkin') {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(
+                JSON.stringify({ code: 0, message: 'success', data: { checked_in: true, reward: 1.5 } }),
+              ),
+            };
+          }
+          if (req.method === 'GET' && req.url === 'https://apikey.casa/api/v1/auth/me?timezone=Asia%2FShanghai') {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(
+                JSON.stringify({ code: 0, message: 'success', data: { balance: 11.5 } }),
+              ),
+            };
+          }
+          throw new Error(`unexpected Casa HTTP request: ${req.method} ${req.url}`);
+        },
+      },
+      (ctrl) => {
+        const task = {
+          id: 't-casa-1',
+          executionId: 'e-c1',
+          workerId: 'w-c1',
+          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
+          config: {
+            runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+            proxy: { source: 'none' },
+            module: {
+              [MODULE_SETTING_CASA_EMAIL]: 'user@example.com',
+              [MODULE_SETTING_CASA_PASSWORD]: 'casa-secret',
+            },
+          },
+          runtime: { nodes: [] },
+        };
+        const res = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_CASA_CHECKIN,
+          nodeId: NODE_CASA_CHECKIN,
+          task,
+        });
+        assert.equal(res?.status, 'complete');
+        const done = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_CASA_COMPLETE,
+          nodeId: NODE_CASA_COMPLETE,
+          task,
+        });
+        assert.equal(done?.resultCode, 'success');
+        assert.ok(ctrl.logs.some((l) => l.message.includes('Casa 签到成功（奖励:$1.50），余额:$11.50')));
+      },
+    );
+    assert.deepEqual(calls, [
+      'POST https://apikey.casa/api/v1/auth/login',
+      'GET https://apikey.casa/api/v1/redeem/checkin?timezone=Asia%2FShanghai',
+      'POST https://apikey.casa/api/v1/redeem/checkin',
+      'GET https://apikey.casa/api/v1/auth/me?timezone=Asia%2FShanghai',
+    ]);
+
+    // 2. Already checked in skips POST /redeem/checkin and succeeds cleanly.
+    const alreadyCalls: string[] = [];
+    await withMockAm(
+      {
+        'runtime.stateGet': () => ({ exists: false }),
+        'runtime.stateSet': () => ({}),
+        'http.request': (p) => {
+          const req = p as { method?: string; url?: string };
+          alreadyCalls.push(`${req.method} ${req.url}`);
+          if (req.url?.includes('/auth/login')) {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(JSON.stringify({ code: 0, data: { access_token: 'tok-2' } })),
+            };
+          }
+          if (req.url?.includes('/redeem/checkin')) {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(JSON.stringify({ code: 0, data: { checked_in: true, reward: 1.5 } })),
+            };
+          }
+          return {
+            status: 200,
+            headers: {},
+            finalUrl: req.url,
+            bodyBase64: toBase64(JSON.stringify({ code: 0, data: { balance: 15.25 } })),
+          };
+        },
+      },
+      (ctrl) => {
+        const res = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_CASA_CHECKIN,
+          nodeId: NODE_CASA_CHECKIN,
+          task: {
+            id: 't-casa-2',
+            config: {
+              runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+              proxy: { source: 'none' },
+              module: {
+                [MODULE_SETTING_CASA_EMAIL]: 'user@example.com',
+                [MODULE_SETTING_CASA_PASSWORD]: 'casa-secret',
+              },
+            },
+          },
+        });
+        assert.equal(res?.status, 'complete');
+        assert.ok(ctrl.logs.some((l) => l.message.includes('Casa 今日已签到，余额:$15.25')));
+      },
+    );
+    assert.equal(
+      alreadyCalls.some((c) => c.startsWith('POST https://apikey.casa/api/v1/redeem/checkin')),
+      false,
+    );
+
+    // 3. Disabled check-in (reward <= 0) and bad credentials fail cleanly with secret redaction.
+    await withMockAm(
+      {
+        'runtime.stateGet': () => ({ exists: false }),
+        'runtime.stateSet': () => ({}),
+        'http.request': (p) => {
+          const req = p as { url?: string };
+          if (req.url?.includes('/auth/login')) {
+            return {
+              status: 200,
+              headers: {},
+              finalUrl: req.url,
+              bodyBase64: toBase64(JSON.stringify({ code: 0, data: { access_token: 'tok-3' } })),
+            };
+          }
+          return {
+            status: 200,
+            headers: {},
+            finalUrl: req.url,
+            bodyBase64: toBase64(JSON.stringify({ code: 0, data: { checked_in: false, reward: 0 } })),
+          };
+        },
+      },
+      () => {
+        const res = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_CASA_CHECKIN,
+          nodeId: NODE_CASA_CHECKIN,
+          task: {
+            id: 't-casa-3',
+            config: {
+              runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+              proxy: { source: 'none' },
+              module: {
+                [MODULE_SETTING_CASA_EMAIL]: 'user@example.com',
+                [MODULE_SETTING_CASA_PASSWORD]: 'casa-secret',
+              },
+            },
+          },
+        });
+        assert.equal(res?.status, 'failed');
+        assert.match(String(res?.resultMessage ?? ''), /每日签到暂未开启/);
+      },
+    );
+
+    await withMockAm(
+      {
+        'runtime.stateGet': () => ({ exists: false }),
+        'runtime.stateSet': () => ({}),
+        'http.request': (p) => {
+          const req = p as { url?: string };
+          return {
+            status: 401,
+            headers: {},
+            finalUrl: req.url,
+            bodyBase64: toBase64(
+              JSON.stringify({ code: 401, message: 'invalid credentials super-secret-pw' }),
+            ),
+          };
+        },
+      },
+      () => {
+        const res = publicWelfarePlugin.executeNode?.({
+          handler: HANDLER_CASA_CHECKIN,
+          nodeId: NODE_CASA_CHECKIN,
+          task: {
+            id: 't-casa-4',
+            config: {
+              runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+              proxy: { source: 'none' },
+              module: {
+                [MODULE_SETTING_CASA_EMAIL]: 'user@example.com',
+                [MODULE_SETTING_CASA_PASSWORD]: 'super-secret-pw',
+              },
+            },
+          },
+        });
+        assert.equal(res?.status, 'failed');
+        assert.doesNotMatch(String(res?.resultMessage ?? ''), /super-secret-pw/);
+        assert.match(String(res?.resultMessage ?? ''), /HTTP 401/);
       },
     );
   });

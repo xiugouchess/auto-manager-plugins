@@ -28,6 +28,8 @@ import {
   HANDLER_ANY_KEEPALIVE_DONE,
   HANDLER_BORING_CLOUD_CHECK,
   HANDLER_BORING_CLOUD_COMPLETE,
+  HANDLER_CASA_CHECKIN,
+  HANDLER_CASA_COMPLETE,
   HANDLER_CHATFLOWS_CHECKIN,
   HANDLER_CHATFLOWS_COMPLETE,
   HANDLER_CHATFLOWS_INITIALIZE,
@@ -53,6 +55,8 @@ import {
   NODE_ANY_KEEPALIVE_DONE,
   NODE_BORING_CLOUD_CHECK,
   NODE_BORING_CLOUD_COMPLETE,
+  NODE_CASA_CHECKIN,
+  NODE_CASA_COMPLETE,
   NODE_CHATFLOWS_CHECKIN,
   NODE_CHATFLOWS_COMPLETE,
   NODE_CHATFLOWS_INITIALIZE,
@@ -76,6 +80,7 @@ import {
   RUNTIME_SIGNAL_CONTINUE,
   WORKFLOW_ANY_KEEPALIVE,
   WORKFLOW_BORING_CLOUD_CHECK,
+  WORKFLOW_CASA_CHECKIN,
   WORKFLOW_CHATFLOWS_CHECKIN,
   WORKFLOW_KEYRUO_REGISTRATION,
   WORKFLOW_PUBLIC_WELFARE_CHECKIN,
@@ -421,6 +426,42 @@ function boringCloudCheckRegistration(): WorkflowRegistration {
   };
 }
 
+function casaCheckInRegistration(): WorkflowRegistration {
+  const statistics = [
+    { code: RUN_STAT.SUCCESS, label: '成功', resultCodes: [NODE_RESULT.SUCCESS] },
+    { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
+  ];
+  const nodes: FlowNodeRef[] = [
+    { id: NODE_CASA_CHECKIN, handler: HANDLER_CASA_CHECKIN },
+    { id: NODE_CASA_COMPLETE, handler: HANDLER_CASA_COMPLETE },
+  ];
+  return {
+    id: WORKFLOW_CASA_CHECKIN,
+    moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
+    executionKind: EXECUTION_KIND.API,
+    nodes,
+    lifecycle: {
+      initializeNodeId: NODE_CASA_CHECKIN,
+      finalizeNodeId: NODE_CASA_COMPLETE,
+    },
+    transitions: workflowTransitions([
+      { from: NODE_CASA_CHECKIN, signal: NODE_SIGNAL.DEFAULT, to: NODE_CASA_COMPLETE },
+      {
+        from: NODE_CASA_CHECKIN,
+        signal: NODE_SIGNAL.FAILED,
+        to: NODE_CASA_COMPLETE,
+        failFlow: true,
+      },
+      ...finalEdges(NODE_CASA_COMPLETE),
+    ]),
+    runStatistics: statistics,
+    runInfo: runInfoMetricsForStatistics(statistics),
+    runPolicy: {
+      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+    },
+  };
+}
+
 export function workflows(): WorkflowRegistration[] {
   return [
     publicWelfareCheckInRegistration(),
@@ -429,5 +470,6 @@ export function workflows(): WorkflowRegistration[] {
     teleAgentKeepAliveRegistration(),
     keyruoRegistration(),
     boringCloudCheckRegistration(),
+    casaCheckInRegistration(),
   ];
 }

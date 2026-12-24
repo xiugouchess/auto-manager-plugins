@@ -76,6 +76,8 @@ import {
   MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
   MODULE_SETTING_BORING_CLOUD_PANEL_URL,
   MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
+  MODULE_SETTING_CASA_EMAIL,
+  MODULE_SETTING_CASA_PASSWORD,
   MODULE_SETTING_CHATFLOWS_PASSWORD,
   MODULE_SETTING_CHATFLOWS_USERNAME,
   MODULE_SETTING_CHECKIN_PLAN_MODE,
@@ -109,6 +111,7 @@ import {
   TASK_TYPE_PUBLIC_WELFARE_AUTOMATION,
   WORKFLOW_ANY_KEEPALIVE,
   WORKFLOW_BORING_CLOUD_CHECK,
+  WORKFLOW_CASA_CHECKIN,
   WORKFLOW_CHATFLOWS_CHECKIN,
   WORKFLOW_KEYRUO_REGISTRATION,
   WORKFLOW_PUBLIC_WELFARE_CHECKIN,
@@ -223,6 +226,7 @@ export function taskTypeDefinition(): TaskTypeDefinition {
         'keyruo_api',
         'sub2api_admin',
         'boring_cloud_check',
+        'casa_checkin',
       ]),
       observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['teleagent_keepalive']),
       observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node', 'turnstile']),
@@ -473,6 +477,33 @@ function chatflowsCheckInSettingsSchema(): TaskSettingSection[] {
         }),
       ],
     }),
+  ];
+}
+
+function casaCheckInSettingsSchema(): TaskSettingSection[] {
+  return [
+    settingsSection({
+      id: 'casa_account',
+      label: '账号设置',
+      layout: 'inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_CASA_EMAIL}`,
+          label: '邮箱',
+          flowLabel: 'Casa邮箱',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_CASA_PASSWORD}`,
+          label: '密码',
+          flowLabel: 'Casa密码',
+          controlType: SETTING_CONTROL.SECRET,
+          width: 'medium',
+        }),
+      ],
+    }),
+    settingsSection({ id: 'proxy', label: '代理设置', block: SETTING_BLOCK.PROXY }),
   ];
 }
 
@@ -869,6 +900,14 @@ export function modules(): ModuleDefinition[] {
           },
           settingsSchema: boringCloudCheckSettingsSchema(),
         },
+        {
+          id: WORKFLOW_CASA_CHECKIN,
+          label: 'Casa签到',
+          runtimeRequirements: {
+            proxy: true,
+          },
+          settingsSchema: casaCheckInSettingsSchema(),
+        },
       ],
     },
   ];
@@ -906,6 +945,8 @@ export function defaultConfig(): TaskConfig {
       [MODULE_SETTING_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_DISABLED,
       [MODULE_SETTING_CHATFLOWS_USERNAME]: '',
       [MODULE_SETTING_CHATFLOWS_PASSWORD]: '',
+      [MODULE_SETTING_CASA_EMAIL]: '',
+      [MODULE_SETTING_CASA_PASSWORD]: '',
       [MODULE_SETTING_TELEAGENT_USERNAME]: '',
       [MODULE_SETTING_TELEAGENT_PASSWORD]: '',
       [MODULE_SETTING_ANY_KEEPALIVE_CLAUDE_1M_CONTEXT]: true,
@@ -1113,6 +1154,15 @@ function normalizeChatflowsModuleConfig(input: Record<string, unknown>): Record<
       input[MODULE_SETTING_CHATFLOWS_USERNAME],
     ),
     [MODULE_SETTING_CHATFLOWS_PASSWORD]: normalizeRawText(input[MODULE_SETTING_CHATFLOWS_PASSWORD]),
+  };
+}
+
+function normalizeCasaCheckInModuleConfig(
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    [MODULE_SETTING_CASA_EMAIL]: normalizeSingleLineText(input[MODULE_SETTING_CASA_EMAIL]),
+    [MODULE_SETTING_CASA_PASSWORD]: normalizeRawText(input[MODULE_SETTING_CASA_PASSWORD]),
   };
 }
 
@@ -1369,6 +1419,9 @@ export function normalizeConfig(rawConfig: TaskConfig): TaskConfig {
       break;
     case WORKFLOW_BORING_CLOUD_CHECK:
       out.module = normalizeBoringCloudCheckModuleConfig(moduleRaw);
+      break;
+    case WORKFLOW_CASA_CHECKIN:
+      out.module = normalizeCasaCheckInModuleConfig(moduleRaw);
       break;
     default:
       out.module = normalizeCheckInModuleConfig(moduleRaw);

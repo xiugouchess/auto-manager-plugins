@@ -8,7 +8,7 @@
 
 ### 1. 模块与工作流总览
 
-插件注册单一任务类型 `public_welfare_automation` 与单一模块 `public_welfare_automation`，包含 **6 条工作流** 与 **24 个节点**，统一采用 `statsAggregationStrategy: "result_code"`（基于终态节点 `resultCode` 聚合任务成功 / 失败 / 异常计数）：
+插件注册单一任务类型 `public_welfare_automation` 与单一模块 `public_welfare_automation`，包含 **7 条工作流** 与 **26 个节点**，统一采用 `statsAggregationStrategy: "result_code"`（基于终态节点 `resultCode` 聚合任务成功 / 失败 / 异常计数）：
 
 | 工作流 ID | 名称 / 用途 | 执行模式 (`executionKind`) | 会话持久化模式 (`webSessionPersistenceModes`) |
 |---|---|---|---|
@@ -18,6 +18,7 @@
 | `teleagent_keepalive` | 星辰体电脑（TeleAgent）云电脑保活 | `browser` | `task` / `bound_account` |
 | `keyruo_registration` | Keyruo 注册 + Key 生成 + Sub2API 推送 | `protocol` | `account` |
 | `boring_cloud_check` | 无聊云站点巡检与容器自动重启 | `api` | `—` |
+| `casa_checkin` | Casa (`apikey.casa`) 协议每日签到 | `api` | `—` |
 
 ### 2. 节点清单与信号流转
 
@@ -55,6 +56,9 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 
 #### (6) `boring_cloud_check`
 `boring-cloud-check` ─▶ `boring-cloud-complete`。
+
+#### (7) `casa_checkin`
+`casa-checkin` ─▶ `casa-complete`；纯 HTTP 协议登录 `https://apikey.casa`（`POST /api/v1/auth/login`）、检查并执行 `/api/v1/redeem/checkin` 每日签到、回读 `/api/v1/auth/me` 最新余额。
 
 ### 3. 账号侧载字段（`accountFields`）
 
@@ -94,6 +98,7 @@ agentrouter-checkin ─[default | site_exception]▶ complete
   - `authPlatform`：`platform = "sub2api"`、目标面板 URL 与 `adminKey`。
   - `module.keyruoRegistrationStatusFilters`、`module.keyruoPassword`、`module.keyruoSub2APIEnabled`、`module.keyruoSub2APIProxyId`（动态选项源 `authPlatformProxy`）。
 - **无聊云检测 (`boring_cloud_check`)**：`module.boringCloudSiteDomain`、`module.boringCloudPanelUrl`（默认 `https://la2-cp.lxd.pp.ua`）、`module.boringCloudAccessHash`。
+- **Casa 签到 (`casa_checkin`)**：`module.casaEmail`、`module.casaPassword` 与可选代理设置。
 
 ### 2. 外部依赖与运行时需求
 
@@ -141,3 +146,5 @@ node ./scripts/build-plugins.mjs public_welfare_automation
 | `public_welfare_automation:keyruo-complete` | `public_welfare_automation.keyruo.complete` | `accountPool`, `proxy`, `protocol`, `webSession` | `default` / `failed` | `success` / `failure` |
 | `public_welfare_automation:boring-cloud-check` | `public_welfare_automation.boring_cloud_check.check` | `http`, `proxy` | `default` / `failed` | `failure` |
 | `public_welfare_automation:boring-cloud-complete` | `public_welfare_automation.boring_cloud_check.complete` | `proxy` | `default` / `failed` | `success` / `failure` |
+| `public_welfare_automation:casa-checkin` | `public_welfare_automation.casa.checkin` | `http`, `proxy` | `default` / `failed` | `failure` |
+| `public_welfare_automation:casa-complete` | `public_welfare_automation.casa.complete` | `proxy` | `default` / `failed` | `success` / `failure` |

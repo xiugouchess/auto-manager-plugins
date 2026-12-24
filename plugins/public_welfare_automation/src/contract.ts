@@ -8,6 +8,7 @@ export const WORKFLOW_ANY_KEEPALIVE = 'any_keepalive';
 export const WORKFLOW_TELEAGENT_KEEPALIVE = 'teleagent_keepalive';
 export const WORKFLOW_KEYRUO_REGISTRATION = 'keyruo_registration';
 export const WORKFLOW_BORING_CLOUD_CHECK = 'boring_cloud_check';
+export const WORKFLOW_CASA_CHECKIN = 'casa_checkin';
 
 export const NODE_INITIALIZE = 'initialize';
 export const NODE_CHECKIN = 'checkin';
@@ -34,6 +35,8 @@ export const NODE_KEYRUO_PUSH_SUB2API = 'keyruo-push-sub2api';
 export const NODE_KEYRUO_COMPLETE = 'keyruo-complete';
 export const NODE_BORING_CLOUD_CHECK = 'boring-cloud-check';
 export const NODE_BORING_CLOUD_COMPLETE = 'boring-cloud-complete';
+export const NODE_CASA_CHECKIN = 'casa-checkin';
+export const NODE_CASA_COMPLETE = 'casa-complete';
 
 export const HANDLER_INITIALIZE = 'public_welfare_automation.public_welfare_checkin.initialize';
 export const HANDLER_CHECKIN = 'public_welfare_automation.public_welfare_checkin.anyrouter';
@@ -60,6 +63,8 @@ export const HANDLER_KEYRUO_PUSH_SUB2API = 'public_welfare_automation.keyruo.pus
 export const HANDLER_KEYRUO_COMPLETE = 'public_welfare_automation.keyruo.complete';
 export const HANDLER_BORING_CLOUD_CHECK = 'public_welfare_automation.boring_cloud_check.check';
 export const HANDLER_BORING_CLOUD_COMPLETE = 'public_welfare_automation.boring_cloud_check.complete';
+export const HANDLER_CASA_CHECKIN = 'public_welfare_automation.casa.checkin';
+export const HANDLER_CASA_COMPLETE = 'public_welfare_automation.casa.complete';
 
 export const RUNTIME_ACTION_SUBMIT_INFORMATION = 'submit_information';
 export const RUNTIME_SIGNAL_CONTINUE = 'continue';
@@ -109,6 +114,10 @@ export const AGENTROUTER_LOGIN_PASSWORD = 'password';
 
 export const MODULE_SETTING_CHATFLOWS_USERNAME = 'chatflowsUsername';
 export const MODULE_SETTING_CHATFLOWS_PASSWORD = 'chatflowsPassword';
+
+export const MODULE_SETTING_CASA_EMAIL = 'casaEmail';
+export const MODULE_SETTING_CASA_PASSWORD = 'casaPassword';
+export const CASA_DEFAULT_BASE_URL = 'https://apikey.casa';
 
 export const MODULE_SETTING_TELEAGENT_USERNAME = 'teleAgentUsername';
 export const MODULE_SETTING_TELEAGENT_PASSWORD = 'teleAgentPassword';

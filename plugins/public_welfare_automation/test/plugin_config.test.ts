@@ -30,6 +30,8 @@ import {
   MODULE_SETTING_ANYROUTER_LOGIN_METHOD,
   MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
   MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
+  MODULE_SETTING_CASA_EMAIL,
+  MODULE_SETTING_CASA_PASSWORD,
   MODULE_SETTING_CHATFLOWS_PASSWORD,
   MODULE_SETTING_CHATFLOWS_USERNAME,
   MODULE_SETTING_CIALLO_LOGIN_METHOD,
@@ -46,6 +48,7 @@ import {
   NODE_INITIALIZE,
   WORKFLOW_ANY_KEEPALIVE,
   WORKFLOW_BORING_CLOUD_CHECK,
+  WORKFLOW_CASA_CHECKIN,
   WORKFLOW_CHATFLOWS_CHECKIN,
   WORKFLOW_KEYRUO_REGISTRATION,
   WORKFLOW_PUBLIC_WELFARE_CHECKIN,
@@ -111,13 +114,13 @@ describe('public_welfare_automation manifest, describe & config', () => {
     }
   });
 
-  it('describes 1 module, 6 workflows, 24 nodes, keyruo account fields, and result_code stats', () => {
+  it('describes 1 module, 7 workflows, 26 nodes, keyruo account fields, and result_code stats', () => {
     const desc = publicWelfarePlugin.describe();
     assert.equal(desc.modules?.length, 1);
     assert.equal(desc.modules?.[0].id, MODULE_PUBLIC_WELFARE_AUTOMATION);
     assert.equal(desc.modules?.[0].defaultWorkflow, WORKFLOW_PUBLIC_WELFARE_CHECKIN);
-    assert.equal(desc.workflows?.length, 6);
-    assert.equal(desc.nodes?.length, 24);
+    assert.equal(desc.workflows?.length, 7);
+    assert.equal(desc.nodes?.length, 26);
     assert.deepEqual(
       desc.workflows?.map((w) => w.id),
       [
@@ -127,6 +130,7 @@ describe('public_welfare_automation manifest, describe & config', () => {
         WORKFLOW_TELEAGENT_KEEPALIVE,
         WORKFLOW_KEYRUO_REGISTRATION,
         WORKFLOW_BORING_CLOUD_CHECK,
+        WORKFLOW_CASA_CHECKIN,
       ],
     );
     const byId = new Map((desc.workflows ?? []).map((wf) => [wf.id, wf]));
@@ -320,6 +324,32 @@ describe('public_welfare_automation manifest, describe & config', () => {
     }) as { requirements: { browser?: boolean; hcaptchaSolver?: boolean }; handled: boolean };
     assert.equal(reqCheckIn.requirements.browser, true);
     assert.ok(!reqCheckIn.requirements.hcaptchaSolver);
+
+    const normalizedCasa = (
+      publicWelfarePlugin.normalizeConfig?.({
+        module: MODULE_PUBLIC_WELFARE_AUTOMATION,
+        config: {
+          runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+          module: {
+            [MODULE_SETTING_CASA_EMAIL]: '  user@example.com  ',
+            [MODULE_SETTING_CASA_PASSWORD]: '  secret-pass  ',
+          },
+        },
+      }) as { config: ReturnType<typeof defaultConfig> }
+    ).config;
+    assert.equal(normalizedCasa.runtime.workflow, WORKFLOW_CASA_CHECKIN);
+    assert.equal(normalizedCasa.module[MODULE_SETTING_CASA_EMAIL], 'user@example.com');
+    assert.equal(normalizedCasa.module[MODULE_SETTING_CASA_PASSWORD], 'secret-pass');
+
+    const reqCasa = publicWelfarePlugin.runtimeRequirements?.({
+      config: {
+        runtime: { workflow: WORKFLOW_CASA_CHECKIN },
+        module: {},
+      },
+    }) as { requirements: { browser?: boolean; proxy?: boolean }; handled: boolean };
+    assert.equal(reqCasa.handled, true);
+    assert.ok(!reqCasa.requirements.browser);
+    assert.equal(reqCasa.requirements.proxy, true);
 
     assert.equal(BORING_CLOUD_DEFAULT_PANEL_URL, 'https://la2-cp.lxd.pp.ua');
   });

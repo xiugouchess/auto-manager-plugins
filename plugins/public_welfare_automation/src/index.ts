@@ -11,6 +11,8 @@ import {
   HANDLER_ANY_KEEPALIVE_DONE,
   HANDLER_BORING_CLOUD_CHECK,
   HANDLER_BORING_CLOUD_COMPLETE,
+  HANDLER_CASA_CHECKIN,
+  HANDLER_CASA_COMPLETE,
   HANDLER_CHATFLOWS_CHECKIN,
   HANDLER_CHATFLOWS_COMPLETE,
   HANDLER_CHATFLOWS_INITIALIZE,
@@ -47,6 +49,7 @@ import { settingOptions } from './setting_options.ts';
 import { workflows } from './workflows.ts';
 import { type ExecuteNodeRequest } from './runtime.ts';
 import { boringCloudCheck, boringCloudCheckComplete } from './nodes/boring_cloud.ts';
+import { casaCheckIn, casaCheckInComplete } from './nodes/casa_checkin.ts';
 import {
   agentRouterCheckIn,
   anyRouterCheckIn,
@@ -102,6 +105,8 @@ const HANDLERS: Record<string, NodeHandler> = {
   [HANDLER_KEYRUO_COMPLETE]: keyruoComplete,
   [HANDLER_BORING_CLOUD_CHECK]: boringCloudCheck,
   [HANDLER_BORING_CLOUD_COMPLETE]: boringCloudCheckComplete,
+  [HANDLER_CASA_CHECKIN]: casaCheckIn,
+  [HANDLER_CASA_COMPLETE]: casaCheckInComplete,
 };
 
 function requestPayload(req: unknown): {
