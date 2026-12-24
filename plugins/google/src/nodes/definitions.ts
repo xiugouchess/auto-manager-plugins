@@ -150,7 +150,10 @@ const CAP_PROTOCOL = 'protocol';
 const CAP_EMULATOR = 'emulator';
 const CAP_SMS = 'sms';
 
-type DataContract = { resultCodes: Array<{ code: string; label: string }> };
+type DataContract = {
+  resultCodes: Array<{ code: string; label: string }>;
+  dataFields?: Array<{ key: string; label: string; type: string }>;
+};
 
 function failureDataContract(): DataContract {
   return { resultCodes: [{ code: 'failure', label: '失败' }] };
@@ -283,7 +286,7 @@ function mumuLoginNodeDefinition(
 ): TaskNodeRegistration {
   return {
     taskType: TASK_TYPE_GOOGLE,
-    id,
+    id: `mumu-${id}`,
     name,
     group: '谷歌管理(mumu)',
     handler,
@@ -305,7 +308,7 @@ function protocolNodeDefinition(
 ): TaskNodeRegistration {
   return {
     taskType: TASK_TYPE_GOOGLE,
-    id,
+    id: `protocol-${id}`,
     name,
     group: '谷歌账号管理',
     handler,
@@ -328,7 +331,7 @@ function familyProtocolNodeDefinition(
 ): TaskNodeRegistration {
   return {
     taskType: TASK_TYPE_GOOGLE,
-    id,
+    id: `family-protocol-${id}`,
     name,
     group: '家庭管理',
     handler,
@@ -342,7 +345,31 @@ function familyProtocolNodeDefinition(
   };
 }
 
+const INITIALIZE_OUTPUT_FIELDS = ['pool', 'accountId', 'email', 'accountEmail', 'pluginData'];
+const SIGNAL_ACCOUNT_READY = 'account_ready';
+
+function initializeDataContract(): DataContract {
+  return {
+    ...failureDataContract(),
+    dataFields: [
+      { key: 'pool', label: '账号池', type: 'string' },
+      { key: 'accountId', label: '账号 ID', type: 'string' },
+      { key: 'email', label: '邮箱', type: 'string' },
+      { key: 'accountEmail', label: '账号邮箱', type: 'string' },
+      { key: 'pluginData', label: '插件数据', type: 'object' },
+    ],
+  };
+}
+
 function publicLoginOutcomes(id: string): NodeOutcomeSpec[] {
+  if (id === NODE_INITIALIZE) {
+    return [
+      { signal: 'default', label: 'default', resultCodes: ['success'], outputFields: [...INITIALIZE_OUTPUT_FIELDS] },
+      { signal: SIGNAL_ACCOUNT_READY, label: SIGNAL_ACCOUNT_READY, resultCodes: ['success'], outputFields: [...INITIALIZE_OUTPUT_FIELDS] },
+      { signal: SIGNAL_CONTINUE, label: SIGNAL_CONTINUE, resultCodes: ['success'], outputFields: [...INITIALIZE_OUTPUT_FIELDS] },
+      { signal: 'failed', label: '登录失败', resultCodes: ['failure'], outputFields: ['error'] },
+    ];
+  }
   let signals: string[] = [SIGNAL_CONTINUE];
   switch (id) {
     case NODE_OPEN_LOGIN_PAGE:
@@ -455,7 +482,7 @@ function loginNodeDefinitions(spec: {
   };
 
   return [
-    spec.build(NODE_INITIALIZE, spec.initializeTitle, spec.handlers.initialize, initCaps, failureDataContract(), publicExtras(NODE_INITIALIZE)),
+    spec.build(NODE_INITIALIZE, spec.initializeTitle, spec.handlers.initialize, initCaps, initializeDataContract(), publicExtras(NODE_INITIALIZE)),
     spec.build(NODE_OPEN_LOGIN_PAGE, spec.openPageTitle, spec.handlers.openLoginPage, stepCaps, failureDataContract(), publicExtras(NODE_OPEN_LOGIN_PAGE)),
     spec.build(NODE_FILL_IDENTIFIER, '填写账号并下一步', spec.handlers.fillIdentifier, stepCaps, failureDataContract(), publicExtras(NODE_FILL_IDENTIFIER)),
     spec.build(NODE_FILL_PASSWORD, '填写密码并下一步', spec.handlers.fillPassword, stepCaps, failureDataContract(), publicExtras(NODE_FILL_PASSWORD)),

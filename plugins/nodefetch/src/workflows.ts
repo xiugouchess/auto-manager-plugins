@@ -63,6 +63,7 @@ import {
   SIGNAL_REGISTRATION_NOT_REQUIRED,
   WORKFLOW_PROXYSCRAPE_REGISTRATION,
   WORKFLOW_SHORT_IP,
+  MODULE_NODE_FETCH,
 } from './contract.ts';
 import { proxyScrapeRegistrationSettingsSchema, shortIPSettingsSchema } from './config.ts';
 
@@ -122,6 +123,7 @@ export function nodeFetchWorkflowRegistrations(): WorkflowDefinition[] {
 
   const proxyscrapeWorkflow: WorkflowDefinition = {
     id: WORKFLOW_PROXYSCRAPE_REGISTRATION,
+    moduleId: MODULE_NODE_FETCH,
     label: 'ProxyScrape 注册',
     executionKind: EXECUTION_KIND.BROWSER,
     webSessionPersistenceModes: ['account'],
@@ -189,6 +191,7 @@ export function nodeFetchWorkflowRegistrations(): WorkflowDefinition[] {
 
   const shortIPWorkflow: WorkflowDefinition = {
     id: WORKFLOW_SHORT_IP,
+    moduleId: MODULE_NODE_FETCH,
     label: 'NexBrowser注册',
     executionKind: EXECUTION_KIND.API,
     runtimeRequirements: {

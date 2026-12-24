@@ -59,6 +59,8 @@ import {
   WORKFLOW_RESIN_IPINFO_COLLECTION,
   WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   WORKFLOW_TURNSTILE_DIAGNOSTIC,
+  MODULE_GENERAL_AUTOMATION,
+  MODULE_BROWSER_PROBE,
 } from './contract.ts';
 import {
   browserProbeSettingsSchema,
@@ -121,6 +123,7 @@ function probeWf(
   const nodeIds = [NODE_BROWSER_PROBE_INIT, businessNode, NODE_BROWSER_PROBE_COMPLETE];
   return {
     id,
+    moduleId: MODULE_BROWSER_PROBE,
     label,
     executionKind: EXECUTION_KIND.BROWSER,
     runtimeRequirements,
@@ -148,6 +151,7 @@ export function generalAutomationWorkflowRegistrations(): WorkflowDefinition[] {
   return [
     {
       id: WORKFLOW_RESIN_IPINFO_COLLECTION,
+      moduleId: MODULE_GENERAL_AUTOMATION,
       label: 'IP信息采集',
       executionKind: EXECUTION_KIND.BROWSER,
       runtimePolicy: { supportsConcurrency: true },
@@ -171,6 +175,8 @@ export function generalAutomationWorkflowRegistrations(): WorkflowDefinition[] {
     },
     {
       id: WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
+      moduleId: MODULE_GENERAL_AUTOMATION,
+      adminOnly: true,
       label: 'hCaptcha 数据集采集',
       executionKind: EXECUTION_KIND.BROWSER,
       runtimeRequirements: { browser: true, proxy: true },
@@ -193,6 +199,7 @@ export function browserProbeWorkflowRegistrations(): WorkflowDefinition[] {
 
   const turnstileWf: WorkflowDefinition = {
     id: WORKFLOW_TURNSTILE_DIAGNOSTIC,
+    moduleId: MODULE_BROWSER_PROBE,
     label: 'Cloudflare验证诊断',
     executionKind: EXECUTION_KIND.BROWSER,
     runtimeRequirements: { browser: true, proxy: true },
@@ -218,6 +225,7 @@ export function browserProbeWorkflowRegistrations(): WorkflowDefinition[] {
 
   const protocolSessionWf: WorkflowDefinition = {
     id: WORKFLOW_PROTOCOL_SESSION_CHECK,
+    moduleId: MODULE_BROWSER_PROBE,
     label: '混合会话验证',
     executionKind: EXECUTION_KIND.BROWSER,
     runtimeRequirements: { browser: true, proxy: true },

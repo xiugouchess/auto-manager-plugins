@@ -12,6 +12,7 @@
     "protocol",
     "browser",
     "controlNodes",
+    "fs",
     "proxy",
     "webSession",
     "runtime"

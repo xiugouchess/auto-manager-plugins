@@ -352,3 +352,10 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 - `whatsapp.checkLoginState`：`am.whatsapp.checkLoginState({ config, payload: Record<string, unknown> })` -> `Record<string, unknown>`
 
 - **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+# File-system capability
+
+Plugins that declare the `fs` capability can use `am.fs.mkdir`, `am.fs.writeFile`, `am.fs.appendFile`, and `am.fs.stat` to manage files on the host. `writeFile` accepts text or base64 data and supports parent-directory creation and atomic writes.
+
+# Account-pool cleanup operations
+
+The account-pool capability exposes `listCloudflareDomains` for configured Cloudflare account domains and `deleteOutlookWithAliases` for deleting an Outlook account with its aliases.

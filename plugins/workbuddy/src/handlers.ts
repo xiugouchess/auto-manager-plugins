@@ -73,7 +73,12 @@ interface TaskLike {
 }
 
 function getTask(req: NodeRequest): TaskLike {
-  return (req.task as TaskLike | undefined) ?? {};
+  const rawTask = (req.task as TaskLike | undefined) ?? {};
+  return {
+    ...rawTask,
+    runWorkerId: req.workerId ?? rawTask.runWorkerId ?? req.executionId ?? rawTask.id,
+    parentTaskId: req.parentTaskId ?? rawTask.parentTaskId,
+  };
 }
 
 function taskWorkerId(task: TaskLike): string {

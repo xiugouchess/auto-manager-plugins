@@ -109,7 +109,7 @@ function finalEdges(nodeId: string): FlowTransition[] {
   ];
 }
 
-function linearFailureTransitions(nodes: FlowNodeRef[]): FlowTransition[] {
+function linearTransitions(nodes: FlowNodeRef[]): FlowTransition[] {
   const finalNode = nodes[nodes.length - 1].id;
   const edges: FlowTransition[] = [];
   for (let i = 0; i < nodes.length; i++) {
@@ -122,12 +122,6 @@ function linearFailureTransitions(nodes: FlowNodeRef[]): FlowTransition[] {
     const skipNodeIds = nodes.slice(i + 1, nodes.length - 1).map((later) => later.id);
     edges.push(
       { from: node.id, signal: NODE_SIGNAL.DEFAULT, to: nextNode },
-      {
-        from: node.id,
-        signal: CHECKIN_SIGNAL_SITE_EXCEPTION,
-        to: nextNode,
-        intent: 'normal',
-      },
       {
         from: node.id,
         signal: NODE_SIGNAL.FAILED,
@@ -345,7 +339,7 @@ function teleAgentKeepAliveRegistration(): WorkflowRegistration {
       initializeNodeId: NODE_TELEAGENT_INITIALIZE,
       finalizeNodeId: NODE_TELEAGENT_COMPLETE,
     },
-    transitions: linearFailureTransitions(nodes),
+    transitions: linearTransitions(nodes),
     runtimeActions: [{ id: RUNTIME_ACTION_SUBMIT_INFORMATION, signal: RUNTIME_SIGNAL_CONTINUE }],
     runStatistics: statistics,
     runInfo: runInfoMetricsForStatistics(statistics),
@@ -379,7 +373,7 @@ function keyruoRegistration(): WorkflowRegistration {
       initializeNodeId: NODE_KEYRUO_INITIALIZE,
       finalizeNodeId: NODE_KEYRUO_COMPLETE,
     },
-    transitions: linearFailureTransitions(nodes),
+    transitions: linearTransitions(nodes),
     runStatistics: statistics,
     runInfo: runInfoMetricsForStatistics(statistics),
     runPolicy: {

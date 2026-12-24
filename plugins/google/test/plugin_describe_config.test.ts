@@ -222,4 +222,50 @@ describe('google plugin describe & config contracts', () => {
     );
     assert.deepEqual(googlePlugin.resetTaskState?.({}), {});
   });
+
+  it('handles protocol-/mumu- prefixed node IDs in resume signal, classifyBatchResume, and asTask(req) runGeneration forwarding', async () => {
+    const { asTask, googleResumeMaintenanceSignal } = await import('../src/runtime.ts');
+    const { SIGNAL_CHECK_REGION_REQUIRED } = await import('../src/contract.ts');
+
+    assert.deepEqual(
+      googleResumeMaintenanceSignal({ checkRegionEnabled: true }, 'protocol-check-region'),
+      { signal: SIGNAL_CHECK_REGION_REQUIRED, stageLabel: '地区查询', ok: true },
+    );
+
+    assert.deepEqual(
+      googlePlugin.classifyBatchResume?.({
+        iteration: {
+          nodes: [
+            { id: `protocol-${NODE_FILL_PASSWORD}`, status: 'failed', resultCode: 'failure', resultMessage: '账号已被停用' },
+          ],
+        },
+      }),
+      { skip: true },
+    );
+    assert.deepEqual(
+      googlePlugin.classifyBatchResume?.({
+        iteration: {
+          nodes: [
+            { id: `mumu-${NODE_FILL_PASSWORD}`, status: 'failed', resultCode: 'failure', resultMessage: '密码错误' },
+          ],
+        },
+      }),
+      { skip: true },
+    );
+
+    const task = asTask({
+      task: { id: 't-fam-1', config: {} },
+      runGeneration: 7,
+      parentTaskId: 't-fam-parent',
+      executionId: 'exec-fam-7',
+      workerId: 'w-fam-7',
+      runIndex: 2,
+      batchAccount: { id: 'acc-b' },
+    });
+    assert.equal(task.runGeneration, 7);
+    assert.equal(task.parentTaskId, 't-fam-parent');
+    assert.equal(task.executionId, 'exec-fam-7');
+    assert.equal(task.runWorkerId, 'w-fam-7');
+    assert.equal(task.runIndex, 2);
+  });
 });

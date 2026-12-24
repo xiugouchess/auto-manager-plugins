@@ -130,6 +130,8 @@ import {
   flattenTransitions,
   googleLoginNodeRefs,
   jumpTransition,
+  prefixGoogleWorkflowNodeId,
+  remapWorkflowNodeIds,
   type LoginHandlerIDs,
   type TransitionMap,
   type TransitionSpec,
@@ -622,14 +624,17 @@ export function protocolLoginWorkflow(settingsSchema: unknown[]): WorkflowDefini
     { id: NODE_KEEP_ALIVE, handler: HANDLER_PROTOCOL_KEEP_ALIVE },
     { id: NODE_COMPLETE, handler: HANDLER_PROTOCOL_COMPLETE },
   ];
-  return googleWorkflowDefinition({
-    workflow: WORKFLOW_PROTOCOL_LOGIN,
-    executionKind: EXECUTION_KIND.PROTOCOL,
-    nodes,
-    transitions: browserLoginTransitions(nodes.map((n) => n.id)),
-    statistics: loginStatistics,
-    settingsSchema,
-  });
+  return remapWorkflowNodeIds(
+    googleWorkflowDefinition({
+      workflow: WORKFLOW_PROTOCOL_LOGIN,
+      executionKind: EXECUTION_KIND.PROTOCOL,
+      nodes,
+      transitions: browserLoginTransitions(nodes.map((n) => n.id)),
+      statistics: loginStatistics,
+      settingsSchema,
+    }),
+    prefixGoogleWorkflowNodeId,
+  );
 }
 
 export function browserLoginWorkflow(settingsSchema: unknown[]): WorkflowDefinition {

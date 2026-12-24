@@ -46,6 +46,8 @@ import {
   failureTransition,
   googleLoginNodeRefs,
   jumpTransition,
+  prefixGoogleWorkflowNodeId,
+  remapWorkflowNodeIds,
   type TransitionMap,
 } from './googleauth.ts';
 
@@ -147,7 +149,7 @@ export function familySetupWorkflow(settingsSchema: unknown[]): WorkflowDefiniti
     settingsSchema,
   });
   wf.executionRanges = familyExecutionRanges();
-  return wf;
+  return remapWorkflowNodeIds(wf, prefixGoogleWorkflowNodeId);
 }
 
 export function familyProtocolWorkflow(settingsSchema: unknown[]): WorkflowDefinition {
@@ -169,5 +171,5 @@ export function familyProtocolWorkflow(settingsSchema: unknown[]): WorkflowDefin
     settingsSchema,
   });
   wf.executionRanges = familyExecutionRanges();
-  return wf;
+  return remapWorkflowNodeIds(wf, prefixGoogleWorkflowNodeId);
 }

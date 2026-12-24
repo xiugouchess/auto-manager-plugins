@@ -61,6 +61,10 @@ import {
   NODE_RESOLVE_OUTLOOK_ENTRY,
   NODE_RESOLVE_PORTAL_ENTRY,
   NODE_SEARCH_CLASSES,
+  NODE_SELECT_COURSE_COMPLETE,
+  NODE_SELECT_COURSE_INITIALIZE,
+  NODE_SET_FORWARDING_COMPLETE,
+  NODE_SET_FORWARDING_INITIALIZE,
   NODE_SETUP_AUTHENTICATOR,
   NODE_SIGN_IN,
   NODE_SUBMIT_APPLICATION,
@@ -72,6 +76,8 @@ import {
   NODE_SUBMIT_PERSONAL_PROFILE,
   NODE_SUBMIT_STUDY_PLAN,
   NODE_SUBMIT_TUITION,
+  NODE_UPDATE_STATUS_COMPLETE,
+  NODE_UPDATE_STATUS_INITIALIZE,
   NODE_VERIFY_EMAIL_CODE,
   TASK_TYPE_UMGC,
 } from './contract.ts';
@@ -223,7 +229,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
 
     // 更新申请状态
     def(
-      NODE_INITIALIZE,
+      NODE_UPDATE_STATUS_INITIALIZE,
       '初始化任务资源',
       HANDLER_UPDATE_STATUS_INITIALIZE,
       [CAPABILITY.ACCOUNT_POOL],
@@ -244,7 +250,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
 
     // 选择课程
     def(
-      NODE_INITIALIZE,
+      NODE_SELECT_COURSE_INITIALIZE,
       '初始化任务资源',
       HANDLER_SELECT_COURSE_INITIALIZE,
       [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
@@ -329,7 +335,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       failureDataContract(),
     ),
     def(
-      NODE_COMPLETE,
+      NODE_SELECT_COURSE_COMPLETE,
       '选课完成',
       HANDLER_SELECT_COURSE_COMPLETE,
       [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
@@ -340,7 +346,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       completionDataContract(),
     ),
     def(
-      NODE_COMPLETE,
+      NODE_UPDATE_STATUS_COMPLETE,
       '更新完成',
       HANDLER_UPDATE_STATUS_COMPLETE,
       [CAPABILITY.ACCOUNT_POOL],
@@ -353,7 +359,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
 
     // 设置转发邮箱
     def(
-      NODE_INITIALIZE,
+      NODE_SET_FORWARDING_INITIALIZE,
       '初始化任务资源',
       HANDLER_SET_FORWARDING_INITIALIZE,
       [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],
@@ -396,7 +402,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       failureDataContract(),
     ),
     def(
-      NODE_COMPLETE,
+      NODE_SET_FORWARDING_COMPLETE,
       '转发设置完成',
       HANDLER_SET_FORWARDING_COMPLETE,
       [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY, CAPABILITY.WEB_SESSION],

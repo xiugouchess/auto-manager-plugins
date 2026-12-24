@@ -175,7 +175,7 @@ export function isExternalGoogleAuthRequest(req: NodeRequest): boolean {
 }
 
 export function executeExternalGoogleAuthNode(req: NodeRequest): NodeOutcome {
-  const nodeId = String(req.nodeId ?? '').trim();
+  const nodeId = String(req.definitionNodeId || req.nodeId || '').trim();
   const input = (req.input ?? {}) as Record<string, unknown>;
   try {
     switch (nodeId) {

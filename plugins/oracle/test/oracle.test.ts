@@ -350,3 +350,49 @@ test('initialize validation, secret redaction wrapper, and complete cleanup exec
   assert.equal(accountsReleased, 1);
   assert.equal(state.get(RUNTIME_STATE_BROWSER_NODE), '');
 });
+
+test('executeNode forwards top-level workerId and batchAccount', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>([
+    [
+      'oracle.runtime.account',
+      JSON.stringify({ pool: 'outlook', account: { id: 'ora-1', pool: 'outlook', email: 'ora@outlook.com' } }),
+    ],
+  ]);
+  const releasedAccounts: unknown[] = [];
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'accountPool.releaseTaskAccounts': (raw) => {
+        releasedAccounts.push(raw);
+        return {};
+      },
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: { id: 'task-oracle-parent', moduleId: TASK_TYPE_ORACLE, config: {} },
+        nodeId: NODE_COMPLETE,
+        handler: HANDLER_COMPLETE,
+        workerId: 'worker-ora-2',
+        executionId: 'exec-ora-2',
+        parentTaskId: 'task-oracle-parent',
+        runGeneration: 2,
+        runIndex: 1,
+        batchAccount: { pool: 'outlook', id: 'ora-batch-1', email: 'ora@outlook.com' },
+      });
+      assert.equal(out.status, 'complete');
+    },
+  );
+
+  assert.equal(releasedAccounts.length, 1);
+  assert.equal((releasedAccounts[0] as { taskId?: string }).taskId, 'worker-ora-2');
+});

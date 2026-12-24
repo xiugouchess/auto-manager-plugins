@@ -597,7 +597,12 @@ export function preflightBatchAccounts(
 }
 
 function isGoogleLoginFailureNode(nodeID: string): boolean {
-  const trimmed = nodeID.trim();
+  const raw = nodeID.trim();
+  const trimmed = raw.startsWith('protocol-')
+    ? raw.slice('protocol-'.length)
+    : raw.startsWith('mumu-')
+      ? raw.slice('mumu-'.length)
+      : raw;
   return (
     trimmed === NODE_OPEN_LOGIN_PAGE ||
     trimmed === NODE_FILL_IDENTIFIER ||

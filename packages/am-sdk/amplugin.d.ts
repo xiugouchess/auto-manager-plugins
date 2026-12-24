@@ -20,7 +20,7 @@ export type Manifest = { schemaVersion: 1; id: string; name: string; version: st
 export type TickResult = { sleep?: boolean };
 export type PluginDefinition = { describe(): DescribeResponse; executeNode?(request: NodeRequest): NodeOutcome; action?(request: ActionRequest): unknown; defaultConfig?(request: unknown): unknown; normalizeConfig?(request: unknown): unknown; validateConfig?(request: unknown): unknown; settingConfigValues?(request: unknown): unknown; runtimeRequirements?(request: unknown): unknown; settingOptions?(request: unknown): unknown; preflightBatchAccounts?(request: unknown): unknown; classifyBatchResume?(request: unknown): unknown; classifyFailureSnapshot?(request: unknown): unknown; resetTaskState?(request: unknown): unknown; mergeAccountField?(request: unknown): unknown; onTick?(request: ActionRequest): TickResult | void | Promise<TickResult | void>; onTaskFinished?(request: ActionRequest): unknown };
 export type DescribeResponse = { taskTypes?: TaskTypeDefinition[]; modules?: ModuleDefinition[]; workflows?: WorkflowDefinition[]; nodes?: TaskNodeRegistration[]; accountFields?: AccountFieldDefinition[]; metadata?: Record<string, unknown>; workbench?: WorkbenchDescriptor };
-export type NodeRequest = { task?: unknown; nodeId?: string; handler?: string; input?: Record<string, unknown>; stepOutputs?: Record<string, unknown>; batchAccount?: unknown; executionId?: string; workerId?: string };
+export type NodeRequest = { task?: unknown; nodeId?: string; definitionNodeId?: string; handler?: string; input?: Record<string, unknown>; stepOutputs?: Record<string, unknown>; batchAccount?: unknown; parentTaskId?: string; executionId?: string; workerId?: string; runGeneration?: number; runIndex?: number };
 export type ActionRequest = { action: string; payload?: unknown; task?: Record<string, unknown> };
 
 export interface HttpCapability {
@@ -125,6 +125,8 @@ export interface ControlNodesCapability {
   };
 }
 export interface AccountPoolCapability {
+  listCloudflareDomains(params?: Record<string, unknown>): { domains: string[] };
+  deleteOutlookWithAliases(params: { accountId: string }): { deleted: boolean; deletedAliases: number };
   resolvePool(params?: Record<string, unknown>): unknown;
   listAccounts(params?: Record<string, unknown>): unknown;
   listOutlookAccounts(params?: Record<string, unknown>): unknown;
@@ -333,7 +335,6 @@ export interface DomainCapability {
 export interface SandboxCapability {
   eval(params: { scripts: string[]; globals?: Record<string, unknown>; timeoutMs?: number }): { result: unknown };
 }
-
 export type AMCapabilities = {
   readonly http: HttpCapability;
   readonly protocol: ProtocolCapability;

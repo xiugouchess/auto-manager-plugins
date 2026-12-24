@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { WorkflowDefinition } from '@am/sdk';
 import { withMockAm, type MockHandlers } from '@am/sdk/testing';
 import internPlugin from '../src/index.ts';
@@ -72,6 +74,8 @@ function baseRuntimeHandlers(extra: MockHandlers = {}): MockHandlers {
 }
 
 test('intern describe exposes contract, accountFields, and workflow transitions', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../manifest.json'), 'utf8')) as { capabilities: string[] };
+  assert.equal(manifest.capabilities.includes('controlNodes'), true);
   const desc = internPlugin.describe();
   assert.equal(desc.taskTypes?.length, 1);
   assert.equal(desc.modules?.length, 1);

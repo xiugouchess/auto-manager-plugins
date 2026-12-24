@@ -46,6 +46,7 @@ import {
   outlookReauthorizeCodeFromProbe,
   outlookReauthorizeErrorFromProbe,
   outlookReauthorizeExternalRecoveryDomain,
+  OutlookExternalRecoveryDeletedError,
   outlookReauthorizePageForProbe,
   outlookSignInPageForProbe,
   reauthorizeOutlookAccountWithCode,
@@ -374,6 +375,101 @@ describe('outlook OAuth URL, callback parsing, HTTP exchange & persistence', () 
 });
 
 describe('outlook refresh token, token check & alias helpers', () => {
+  it('deletes account before verification submission when recovery domain is external', async () => {
+    const calls: string[] = [];
+    await withMockAm(
+      {
+        'runtime.stateGet': (params) => {
+          const key = String((params as { key?: string }).key ?? '');
+          if (key === 'microsoft.runtime.account_record') return { value: JSON.stringify({ id: 'out-1', pool: 'outlook', email: '{{EMAIL_microsoft1}}', status: 'invalid' }), exists: true };
+          if (key === 'microsoft.runtime.browser_node') return { value: JSON.stringify({ id: 'browser-1' }), exists: true };
+          return { value: '', exists: false };
+        },
+        'runtime.stateSet': () => undefined,
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'accountPool.listCloudflareDomains': () => ({ domains: ['internal.example'] }),
+        'accountPool.deleteOutlookWithAliases': (params) => { calls.push(String((params as { accountId: string }).accountId)); return { deleted: true, deletedAliases: 3 }; },
+        'browser.getState': () => ({ url: 'https://login.live.com/verify', title: 'Verify your email', readyState: 'complete', text: 'Verify your email. To verify this is your email, enter it below. The correct email starts with x***@external.example', navigationHistory: [] }),
+      },
+      () => {
+        const outcome = microsoftPlugin.executeNode!({ task: { id: 't-delete-1', moduleId: MODULE_MICROSOFT, config: { runtime: { workflow: WORKFLOW_OUTLOOK_REAUTHORIZE, executionRange: 'full' }, module: {} } }, handler: 'microsoft.outlook.reauthorize.verify_identity', input: {}, stepOutputs: {} });
+        assert.equal(outcome.status, 'complete');
+        assert.equal(outcome.signal, SIGNAL_OUTLOOK_REAUTHORIZE_ACCOUNT_DELETED);
+        assert.deepEqual(outcome.data, { email: '{{EMAIL_microsoft1}}', recoveryDomain: 'external.example', deletedAliases: 3 });
+        assert.deepEqual(calls, ['out-1']);
+      },
+    );
+  });
+
+  it('maps post-submit verification mismatch to the external recovery deletion signal', () => {
+    const probe = { url: 'https://login.live.com/verify', title: 'Verify', readyState: 'complete', text: 'The correct email starts with x***@external.example', lowerText: 'the correct email starts with x***@external.example', navigationHistory: [] };
+    const match = outlookReauthorizeExternalRecoveryDomain(probe, ['internal.example'], '{{EMAIL_microsoft2}}');
+    assert.deepEqual(match, { domain: 'external.example', external: true });
+    const control = new OutlookExternalRecoveryDeletedError({ email: '{{EMAIL_microsoft2}}', recoveryDomain: match.domain, deletedAliases: 2 });
+    assert.equal(control.name, 'OutlookExternalRecoveryDeletedError');
+    assert.equal(SIGNAL_OUTLOOK_REAUTHORIZE_ACCOUNT_DELETED, 'outlook_reauthorize_account_deleted');
+  });
+
+  it('keeps internal Cloudflare recovery domains and reports no external match', () => {
+    const probe = { url: '', title: '', readyState: 'complete', text: 'The correct email starts with x***@internal.example', lowerText: 'the correct email starts with x***@internal.example', navigationHistory: [] };
+    assert.deepEqual(outlookReauthorizeExternalRecoveryDomain(probe, ['internal.example'], '{{EMAIL_microsoft3}}'), { domain: '', external: false });
+  });
+
+  it('continues the normal flow when Cloudflare domains are empty or unconfigured', async () => {
+    const probe = { url: '', title: '', readyState: 'complete', text: 'The correct email starts with x***@external.example', lowerText: 'the correct email starts with x***@external.example', navigationHistory: [] };
+    assert.deepEqual(outlookReauthorizeExternalRecoveryDomain(probe, [], '{{EMAIL_microsoft4}}'), { domain: '', external: false });
+    const deleteCalls: string[] = [];
+    const fillCalls: unknown[] = [];
+    await withMockAm(
+      {
+        'runtime.stateGet': (params) => {
+          const key = String((params as { key?: string }).key ?? '');
+          if (key === 'microsoft.runtime.account_record') {
+            return { value: JSON.stringify({ id: 'out-unconf', pool: 'outlook', email: 'user@outlook.com', recoveryEmail: 'rec@external.example', status: 'invalid' }), exists: true };
+          }
+          if (key === 'microsoft.runtime.browser_node') return { value: JSON.stringify({ id: 'browser-1' }), exists: true };
+          return { value: '', exists: false };
+        },
+        'runtime.stateSet': () => undefined,
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'accountPool.listOutlookAccounts': () => [
+          { id: 'out-unconf', pool: 'outlook', email: 'user@outlook.com', recoveryEmail: 'rec@external.example', status: 'invalid' },
+        ],
+        'accountPool.listCloudflareDomains': () => {
+          throw new Error('cloudflare domains are not configured');
+        },
+        'accountPool.deleteOutlookWithAliases': (params) => {
+          deleteCalls.push(String((params as { accountId: string }).accountId));
+          return { deleted: true, deletedAliases: 0 };
+        },
+        'browser.getState': () => ({
+          url: 'https://login.live.com/verify',
+          title: 'Verify your email',
+          readyState: 'complete',
+          text: 'Verify your email. To verify this is your email, enter it below. The correct email starts with x***@external.example',
+          navigationHistory: [],
+        }),
+        'browser.fill': (params) => {
+          fillCalls.push(params);
+          return {};
+        },
+        'browser.click': () => {
+          throw new Error('STOP_AFTER_SEND_ATTEMPT');
+        },
+      },
+      () => {
+        const outcome = microsoftPlugin.executeNode!({
+          task: { id: 't-unconf', moduleId: MODULE_MICROSOFT, config: { runtime: { workflow: WORKFLOW_OUTLOOK_REAUTHORIZE, executionRange: 'full' }, module: {} } },
+          handler: 'microsoft.outlook.reauthorize.verify_identity',
+          input: {},
+          stepOutputs: {},
+        });
+        assert.deepEqual(deleteCalls, []);
+        assert.equal(fillCalls.length, 1);
+        assert.notEqual(outcome.signal, SIGNAL_OUTLOOK_REAUTHORIZE_ACCOUNT_DELETED);
+      },
+    );
+  });
   it('refreshes due Outlook accounts and detects rotation vs unchanged', async () => {
     const nowMs = Date.UTC(2026, 5, 15, 0, 0, 0);
     const dayMs = 24 * 60 * 60 * 1000;

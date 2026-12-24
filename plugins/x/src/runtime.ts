@@ -86,6 +86,8 @@ export interface TaskLike {
   executionId?: string;
   runWorkerId?: string;
   runGeneration?: number;
+  runIndex?: number;
+  batchAccount?: unknown;
   moduleId?: string;
   config?: Record<string, unknown>;
 }

@@ -507,7 +507,6 @@ const created = am.tasks.createTask({
 }) as { id: string };
 am.tasks.startTask({ id: created.id });
 ```
-
 ---
 
 ## 6. `fs` 命名空间（4 项，仅管理员可用）

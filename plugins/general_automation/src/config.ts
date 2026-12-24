@@ -128,12 +128,12 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
       label: 'hCaptcha 数据集采集',
       layout: 'inline',
       items: [
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL}`, label: '目标页面 URL', flowLabel: '目标页面 URL', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'https://example.com/page', validation: { required: true } }),
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY}`, label: 'hCaptcha sitekey', flowLabel: 'hCaptcha sitekey', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'sitekey', validation: { required: true } }),
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR}`, label: '数据集保存目录', flowLabel: 'backend 主机保存目录', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: '宿主机保存适配器使用的绝对路径', validation: { required: true } }),
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_LOOPS}`, label: '成功样本数上限', flowLabel: '成功样本数上限', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS}`, label: '运行时间上限（秒）', flowLabel: '运行时间上限（秒）', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
-        settingsField({ key: `module.\${MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES}`, label: '题目类型', flowLabel: '空表示全部类型', controlType: SETTING_CONTROL.MULTI_SELECT, layout: 'wide', width: 'wide', options: [
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL}`, label: '目标页面 URL', flowLabel: '目标页面 URL', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'https://example.com/page', validation: { required: true } }),
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY}`, label: 'hCaptcha sitekey', flowLabel: 'hCaptcha sitekey', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'sitekey', validation: { required: true } }),
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR}`, label: '数据集保存目录', flowLabel: 'backend 主机保存目录', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: '宿主机保存适配器使用的绝对路径', validation: { required: true } }),
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LOOPS}`, label: '成功样本数上限', flowLabel: '成功样本数上限', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS}`, label: '运行时间上限（秒）', flowLabel: '运行时间上限（秒）', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
+        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES}`, label: '题目类型', flowLabel: '空表示全部类型', controlType: SETTING_CONTROL.MULTI_SELECT, layout: 'wide', width: 'wide', options: [
           { value: 'image_drag_drop', label: 'image_drag_drop' },
           { value: 'image_label_area_select', label: 'image_label_area_select' },
           { value: 'image_label_binary', label: 'image_label_binary' },
@@ -373,7 +373,9 @@ export function generalAutomationModuleDefinitions(): ModuleDefinition[] {
       type: gaType.id,
       typeDefinition: gaType,
       defaultWorkflow: WORKFLOW_RESIN_IPINFO_COLLECTION,
-      workflows: generalAutomationWorkflowRegistrations(),
+      workflows: generalAutomationWorkflowRegistrations().map((workflow) =>
+        workflow.id === WORKFLOW_HCAPTCHA_DATASET_COLLECTION ? { ...workflow, adminOnly: true } : workflow,
+      ),
     },
     {
       id: MODULE_BROWSER_PROBE,

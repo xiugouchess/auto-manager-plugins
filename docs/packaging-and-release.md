@@ -10,7 +10,7 @@
 # 安装工作区依赖（包含 esbuild、typescript、tsx）
 npm ci
 
-# 类型检查与单元测试
+# 类型检查、单元测试与全仓语义契约门禁（verify-contracts）
 npm run typecheck
 npm test
 
@@ -114,6 +114,20 @@ curl -X POST http://127.0.0.1:8080/api/plugins/upload \
 
 - 传 `expectedPluginId` 可防止误把 A 插件包覆盖到 B 插件位置。
 - 若存在运行中任务会返回 `409 PLUGIN_TASKS_RUNNING`；先等待任务停止或按需指定 `force=true`。
+
+### 滚动发布与不可变资产文件名（`latest` / `beta`）
+
+GitHub Actions（`.github/workflows/build-plugins.yml`）在保持 Release Tag 为 `latest` / `beta` 的前提下，为每个 `.amplugin` 产物生成内容寻址的不可变文件名：
+
+```text
+<id>-<sha256前12位>.amplugin
+```
+
+上传顺序严格遵循：
+
+1. 先上传全部新的不可变 `*-<hash>.amplugin` 资产；
+2. 再上传更新后的 `SHA256SUMS.txt` 与 `plugins.json`（其中 `file` 与 `downloadUrl` 指向新不可变文件名）；
+3. 最后清理不再被本次 `plugins.json` 引用的旧版 `*.amplugin` 资产，消除覆盖上传（`--clobber`）期间的 CDN SHA 竞态。
 
 ### 方式 B：从远程制品 URL 原地升级
 

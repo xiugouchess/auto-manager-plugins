@@ -62,6 +62,7 @@ import {
   WORKFLOW_OUTLOOK_CREATE_ALIAS,
   WORKFLOW_OUTLOOK_REAUTHORIZE,
   WORKFLOW_OUTLOOK_TOKEN_CHECK,
+  MODULE_MICROSOFT,
 } from './contract.ts';
 import {
   outlookCreateAliasSettingsSchema,
@@ -121,6 +122,7 @@ export function microsoftWorkflowRegistrations(): WorkflowDefinition[] {
 
   const refreshTokenWorkflow: WorkflowDefinition = {
     id: WORKFLOW_OUTLOOK_AUTO_REFRESH_TOKEN,
+    moduleId: MODULE_MICROSOFT,
     label: 'Outlook 自动刷新令牌',
     executionKind: EXECUTION_KIND.API,
     runtimeRequirements: {
@@ -157,6 +159,7 @@ export function microsoftWorkflowRegistrations(): WorkflowDefinition[] {
 
   const createAliasWorkflow: WorkflowDefinition = {
     id: WORKFLOW_OUTLOOK_CREATE_ALIAS,
+    moduleId: MODULE_MICROSOFT,
     label: '建立别名',
     executionKind: EXECUTION_KIND.BROWSER,
     webSessionPersistenceModes: ['account', 'task'],
@@ -285,6 +288,7 @@ export function microsoftWorkflowRegistrations(): WorkflowDefinition[] {
 
   const reauthorizeWorkflow: WorkflowDefinition = {
     id: WORKFLOW_OUTLOOK_REAUTHORIZE,
+    moduleId: MODULE_MICROSOFT,
     label: '重新授权',
     executionKind: EXECUTION_KIND.BROWSER,
     webSessionPersistenceModes: ['account', 'task'],
@@ -549,6 +553,7 @@ export function microsoftWorkflowRegistrations(): WorkflowDefinition[] {
 
   const tokenCheckWorkflow: WorkflowDefinition = {
     id: WORKFLOW_OUTLOOK_TOKEN_CHECK,
+    moduleId: MODULE_MICROSOFT,
     label: '检测令牌有效性',
     executionKind: EXECUTION_KIND.API,
     runtimeRequirements: {

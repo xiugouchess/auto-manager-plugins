@@ -29,6 +29,7 @@ import {
   WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   normalizeRequesterExamples,
   normalizeHcaptchaPrompt,
+  executeHcaptchaDatasetCollection,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
   normalizeResinIPInfoSources,
@@ -63,6 +64,7 @@ describe('general_automation manifest, describe & config', () => {
     assert.equal(manifest.audience, 'all');
     assert.ok(!manifest.description.includes('管理员专属'));
     assert.ok(manifest.capabilities.includes('controlNodes'));
+    assert.ok(manifest.capabilities.includes('fs'));
     assert.ok(manifest.capabilities.includes('protocol'));
   });
 
@@ -74,6 +76,8 @@ describe('general_automation manifest, describe & config', () => {
       [MODULE_GENERAL_AUTOMATION, MODULE_BROWSER_PROBE],
     );
     assert.equal(desc.workflows?.length, 12);
+    assert.deepEqual(desc.workflows?.map((workflow) => workflow.moduleId), [MODULE_GENERAL_AUTOMATION, MODULE_GENERAL_AUTOMATION, ...Array(10).fill(MODULE_BROWSER_PROBE)]);
+    assert.equal(desc.workflows?.find((workflow) => workflow.id === WORKFLOW_HCAPTCHA_DATASET_COLLECTION)?.adminOnly, true);
     assert.equal(desc.nodes?.length, 19);
 
     const resinWf = desc.modules?.[0].workflows?.[0] as {
@@ -110,6 +114,156 @@ describe('general_automation manifest, describe & config', () => {
     assert.deepEqual(normalizeRequesterExamples('https://imgs.test/example.png'), ['https://imgs.test/example.png']);
     assert.deepEqual(normalizeRequesterExamples(['a', 'b']), ['a', 'b']);
     assert.equal(normalizeHcaptchaPrompt({ requester_question: { en: ' Choose all ' } }), 'Choose all');
+  });
+
+  it('collects 2-page hCaptcha dataset with examples and verifies 1:1 fs.writeFile vs meta.json paths and missing .result rejection', async () => {
+    const req = {
+      task: {
+        id: 't-hc-1',
+        config: {
+          runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+          module: {
+            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hc',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-1',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-out',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
+            [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
+            [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: ['image_label_binary'],
+          },
+        },
+      },
+      nodeId: 'hcaptcha-dataset-collect',
+      handler: 'general_automation.hcaptcha_dataset.collect',
+    };
+
+    // Missing .result envelope must fail explicitly
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) =>
+          (p as { key?: string }).key === 'general_automation.runtime.browser_node'
+            ? { exists: true, value: JSON.stringify({ id: 'bn-hc-1' }) }
+            : { exists: false, value: '' },
+        'runtime.now': () => ({ unixMs: 1_000 }),
+        'browser.executeAction': () => ({ captureId: 'flat-invalid' }),
+      },
+      () => {
+        const out = executeHcaptchaDatasetCollection(req);
+        assert.equal(out.status, 'failed');
+        assert.match(out.resultMessage ?? '', /result envelope missing/);
+      },
+    );
+
+    const payloadObj = {
+      requester_question: { en: 'Click each bus' },
+      requester_question_example: ['https://imgs.test/example1.png'],
+      tasklist: [
+        { datapoint_uri: 'https://imgs.test/p1.png' },
+        { datapoint_uri: 'https://imgs.test/p2.png' },
+      ],
+    };
+    const manifestObj = {
+      requestType: 'image_label_binary',
+      payloadResourceId: 'res-payload',
+      captureMetadata: { source: 'mock' },
+      pages: [
+        { index: 0, questionResourceId: 'res-q1', media: [{ role: 'tile', order: 0, uri: 'https://imgs.test/p1.png' }] },
+        { index: 1, questionResourceId: 'res-q2', media: [{ role: 'tile', order: 0, uri: 'https://imgs.test/p2.png' }] },
+      ],
+      resources: [
+        { resourceId: 'res-q1', url: 'https://imgs.test/q1.png', mimeType: 'image/png' },
+        { resourceId: 'res-q2', url: 'https://imgs.test/q2.png', mimeType: 'image/png' },
+        { resourceId: 'res-p1', url: 'https://imgs.test/p1.png', mimeType: 'image/png' },
+        { resourceId: 'res-p2', url: 'https://imgs.test/p2.png', mimeType: 'image/png' },
+        { resourceId: 'res-ex1', url: 'https://imgs.test/example1.png', mimeType: 'image/png' },
+      ],
+    };
+    const blobs = new Map<string, string>([
+      ['res-manifest', JSON.stringify(manifestObj)],
+      ['res-payload', JSON.stringify(payloadObj)],
+      ['res-q1', 'PNGQ1'],
+      ['res-q2', 'PNGQ2'],
+      ['res-p1', 'PNGP1'],
+      ['res-p2', 'PNGP2'],
+      ['res-ex1', 'PNGEX1'],
+    ]);
+    const written = new Map<string, string>();
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) =>
+          (p as { key?: string }).key === 'general_automation.runtime.browser_node'
+            ? { exists: true, value: JSON.stringify({ id: 'bn-hc-1' }) }
+            : { exists: false, value: '' },
+        'runtime.now': () => ({ unixMs: 1_000 }),
+        'crypto.randomBytes': () => ({ data: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' }),
+        'crypto.hash': (p) => {
+          const data = String((p as { dataBase64?: string }).dataBase64 ?? '');
+          return { digest: `h_${data.slice(0, 8)}` };
+        },
+        'browser.executeAction': (p) => {
+          const action = (p as { commandType?: string }).commandType;
+          const params = (p as { params?: { captureId?: string; resourceId?: string } }).params ?? {};
+          if (action === 'capture_hcaptcha_dataset') {
+            return { result: { captureId: 'cap-1', manifestResourceId: 'res-manifest' } };
+          }
+          if (action === 'read_hcaptcha_dataset_chunk') {
+            const data = Buffer.from(blobs.get(String(params.resourceId ?? '')) ?? '', 'utf8');
+            return {
+              result: {
+                captureId: 'cap-1',
+                resourceId: params.resourceId,
+                offset: 0,
+                nextOffset: data.length,
+                totalBytes: data.length,
+                done: true,
+                data: data.toString('base64'),
+              },
+            };
+          }
+          return { result: { released: true } };
+        },
+        'fs.writeFile': (p) => {
+          const fp = String((p as { path?: string }).path ?? '');
+          const b64 = String((p as { dataBase64?: string }).dataBase64 ?? '');
+          written.set(fp, b64);
+          return { path: fp, bytesWritten: Buffer.from(b64, 'base64').length, sha256: 'ok' };
+        },
+      },
+      () => {
+        const out = executeHcaptchaDatasetCollection(req);
+        assert.equal(out.status, 'complete', out.resultMessage);
+      },
+    );
+
+    const expectedPrefix = '/tmp/hc-out/image_label_binary/Click each bus/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/';
+    for (const fullPath of written.keys()) {
+      assert.ok(fullPath.startsWith(expectedPrefix), `unexpected prompt path: ${fullPath}`);
+    }
+    const relWritten = new Set([...written.keys()].map((k) => k.slice(expectedPrefix.length)));
+    assert.ok(relWritten.has('meta.json'));
+    const meta = JSON.parse(Buffer.from(written.get(expectedPrefix + 'meta.json')!, 'base64').toString('utf8')) as {
+      retained_unit_count: number;
+      capture_metadata: Array<{ path: string }>;
+      tasks: Array<{
+        resources: Array<{ path: string }>;
+        question_pages: Array<{ path: string }>;
+        captcha_sources: Array<{ path: string }>;
+        examples: Array<{ path: string }>;
+      }>;
+    };
+    assert.equal(meta.retained_unit_count, 2);
+    const metaRefs = new Set<string>(['meta.json']);
+    for (const cm of meta.capture_metadata) metaRefs.add(cm.path);
+    for (const task of meta.tasks) {
+      for (const r of task.resources) metaRefs.add(r.path);
+      for (const q of task.question_pages) metaRefs.add(q.path);
+      for (const c of task.captcha_sources) metaRefs.add(c.path);
+      for (const ex of task.examples) metaRefs.add(ex.path);
+    }
+    assert.deepEqual([...relWritten].sort(), [...metaRefs].sort());
+    assert.ok(relWritten.has('tasks/01/question.png'));
+    assert.ok(relWritten.has('tasks/02/question.png'));
+    assert.ok(relWritten.has('tasks/01/examples/01.png'));
+    assert.ok(relWritten.has('tasks/02/examples/01.png'));
   });
 
   it('normalizes resin & browser_probe configs and computes dynamic captcha requirements', () => {

@@ -145,7 +145,20 @@ export const googlePlugin: PluginDefinition = {
         resultMessage: `未注册的 Google 节点处理器: ${handlerName}`,
       };
     }
-    return handler(req);
+    const rawTask =
+      req.task && typeof req.task === 'object' ? (req.task as Record<string, unknown>) : {};
+    return handler({
+      ...req,
+      task: {
+        ...rawTask,
+        runGeneration: req.runGeneration ?? rawTask.runGeneration,
+        parentTaskId: req.parentTaskId ?? rawTask.parentTaskId,
+        executionId: req.executionId ?? rawTask.executionId,
+        runWorkerId: req.workerId ?? rawTask.runWorkerId,
+        runIndex: req.runIndex ?? rawTask.runIndex,
+        batchAccount: req.batchAccount ?? rawTask.batchAccount,
+      },
+    });
   },
 
   action(req) {

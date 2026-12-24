@@ -62,6 +62,10 @@ import {
   NODE_RESOLVE_OUTLOOK_ENTRY,
   NODE_RESOLVE_PORTAL_ENTRY,
   NODE_SEARCH_CLASSES,
+  NODE_SELECT_COURSE_COMPLETE,
+  NODE_SELECT_COURSE_INITIALIZE,
+  NODE_SET_FORWARDING_COMPLETE,
+  NODE_SET_FORWARDING_INITIALIZE,
   NODE_SETUP_AUTHENTICATOR,
   NODE_SIGN_IN,
   NODE_SUBMIT_APPLICATION,
@@ -73,6 +77,8 @@ import {
   NODE_SUBMIT_PERSONAL_PROFILE,
   NODE_SUBMIT_STUDY_PLAN,
   NODE_SUBMIT_TUITION,
+  NODE_UPDATE_STATUS_COMPLETE,
+  NODE_UPDATE_STATUS_INITIALIZE,
   NODE_VERIFY_EMAIL_CODE,
   SIGNAL_ENTRY_ACKNOWLEDGMENT,
   SIGNAL_ENTRY_ALREADY_APPLIED,
@@ -235,16 +241,16 @@ function updateStatusRegistration(): WorkflowDefinition {
     { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
   ];
   const nodes: FlowNodeRef[] = [
-    { id: NODE_INITIALIZE, handler: HANDLER_UPDATE_STATUS_INITIALIZE },
+    { id: NODE_UPDATE_STATUS_INITIALIZE, handler: HANDLER_UPDATE_STATUS_INITIALIZE },
     { id: NODE_PROCESS_WELCOME_MAIL, handler: HANDLER_PROCESS_WELCOME_MAIL },
-    { id: NODE_COMPLETE, handler: HANDLER_UPDATE_STATUS_COMPLETE },
+    { id: NODE_UPDATE_STATUS_COMPLETE, handler: HANDLER_UPDATE_STATUS_COMPLETE },
   ];
   const edges = linearTransitions(nodes);
   edges.push({
-    from: NODE_INITIALIZE,
+    from: NODE_UPDATE_STATUS_INITIALIZE,
     signal: SIGNAL_UPDATE_STATUS_NO_ACCOUNTS,
     intent: 'jump',
-    to: NODE_COMPLETE,
+    to: NODE_UPDATE_STATUS_COMPLETE,
     skipNodeIds: [NODE_PROCESS_WELCOME_MAIL],
   });
   return {
@@ -253,8 +259,8 @@ function updateStatusRegistration(): WorkflowDefinition {
     executionKind: EXECUTION_KIND.API,
     nodes,
     lifecycle: {
-      initializeNodeId: NODE_INITIALIZE,
-      finalizeNodeId: NODE_COMPLETE,
+      initializeNodeId: NODE_UPDATE_STATUS_INITIALIZE,
+      finalizeNodeId: NODE_UPDATE_STATUS_COMPLETE,
     },
     transitions: workflowTransitions(edges),
     runStatistics: statistics,
@@ -280,7 +286,7 @@ function selectCourseRegistration(): WorkflowDefinition {
     { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
   ];
   const nodes: FlowNodeRef[] = [
-    { id: NODE_INITIALIZE, handler: HANDLER_SELECT_COURSE_INITIALIZE },
+    { id: NODE_SELECT_COURSE_INITIALIZE, handler: HANDLER_SELECT_COURSE_INITIALIZE },
     { id: NODE_RESOLVE_PORTAL_ENTRY, handler: HANDLER_RESOLVE_PORTAL_ENTRY },
     { id: NODE_SIGN_IN, handler: HANDLER_SIGN_IN },
     { id: NODE_SETUP_AUTHENTICATOR, handler: HANDLER_SETUP_AUTHENTICATOR },
@@ -289,7 +295,7 @@ function selectCourseRegistration(): WorkflowDefinition {
     { id: NODE_ADD_TO_CART, handler: HANDLER_ADD_TO_CART },
     { id: NODE_REGISTER_CLASSES, handler: HANDLER_REGISTER_CLASSES },
     { id: NODE_PERSIST_ENROLLED, handler: HANDLER_PERSIST_ENROLLED },
-    { id: NODE_COMPLETE, handler: HANDLER_SELECT_COURSE_COMPLETE },
+    { id: NODE_SELECT_COURSE_COMPLETE, handler: HANDLER_SELECT_COURSE_COMPLETE },
   ];
   const order = nodes.map((n) => n.id);
   const edges = linearTransitions(nodes);
@@ -328,8 +334,8 @@ function selectCourseRegistration(): WorkflowDefinition {
     defaultWebSessionPersistenceMode: 'account',
     nodes,
     lifecycle: {
-      initializeNodeId: NODE_INITIALIZE,
-      finalizeNodeId: NODE_COMPLETE,
+      initializeNodeId: NODE_SELECT_COURSE_INITIALIZE,
+      finalizeNodeId: NODE_SELECT_COURSE_COMPLETE,
     },
     transitions: workflowTransitions(edges),
     runStatistics: statistics,
@@ -354,14 +360,14 @@ function setForwardingRegistration(): WorkflowDefinition {
     { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
   ];
   const nodes: FlowNodeRef[] = [
-    { id: NODE_INITIALIZE, handler: HANDLER_SET_FORWARDING_INITIALIZE },
+    { id: NODE_SET_FORWARDING_INITIALIZE, handler: HANDLER_SET_FORWARDING_INITIALIZE },
     { id: NODE_RESOLVE_OUTLOOK_ENTRY, handler: HANDLER_RESOLVE_OUTLOOK_ENTRY },
     { id: NODE_SIGN_IN, handler: HANDLER_SIGN_IN },
     { id: NODE_SETUP_AUTHENTICATOR, handler: HANDLER_SETUP_AUTHENTICATOR },
     { id: NODE_OPEN_FORWARDING_SETTINGS, handler: HANDLER_OPEN_FORWARDING_SETTINGS },
     { id: NODE_SUBMIT_FORWARDING, handler: HANDLER_SUBMIT_FORWARDING },
     { id: NODE_PERSIST_FORWARDED, handler: HANDLER_PERSIST_FORWARDED },
-    { id: NODE_COMPLETE, handler: HANDLER_SET_FORWARDING_COMPLETE },
+    { id: NODE_SET_FORWARDING_COMPLETE, handler: HANDLER_SET_FORWARDING_COMPLETE },
   ];
   const order = nodes.map((n) => n.id);
   const edges = linearTransitions(nodes);
@@ -385,8 +391,8 @@ function setForwardingRegistration(): WorkflowDefinition {
     defaultWebSessionPersistenceMode: 'account',
     nodes,
     lifecycle: {
-      initializeNodeId: NODE_INITIALIZE,
-      finalizeNodeId: NODE_COMPLETE,
+      initializeNodeId: NODE_SET_FORWARDING_INITIALIZE,
+      finalizeNodeId: NODE_SET_FORWARDING_COMPLETE,
     },
     transitions: workflowTransitions(edges),
     runStatistics: statistics,

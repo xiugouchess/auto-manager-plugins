@@ -170,7 +170,6 @@ export function taskTypeDefinition(): TaskTypeDefinition {
     label: 'X',
     accountPluginId: TASK_TYPE_X,
     accountPluginPools: [...X_ACCOUNT_POOLS],
-    accountPluginFields: accountFields(),
     persistenceNamespace: TASK_TYPE_X,
     runtimePolicy: {
       supportsConcurrency: true,

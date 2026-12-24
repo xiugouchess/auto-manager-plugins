@@ -7,6 +7,8 @@ import type { TaskConfig } from '@am/compat';
 import {
   ACCOUNT_FIELD_NEXBROWSER_ACTIVITY_CLAIMED,
   ACCOUNT_FIELD_NEXBROWSER_REGISTRATION_STATUS,
+  ACCOUNT_FIELD_NEXBROWSER_QUOTA_TOTAL,
+  ACCOUNT_FIELD_NEXBROWSER_QUOTA_USED,
   ACCOUNT_FIELD_PROXYSCRAPE_REGISTRATION_STATUS,
   EXECUTION_RANGE_CLAIM_ONLY,
   EXECUTION_RANGE_EXTRACT_ONLY,
@@ -276,11 +278,11 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
       email: 'n1@outlook.com',
       status: 'normal',
       pluginData: {
-        nexbrowser: {
+        node_fetch: {
           [ACCOUNT_FIELD_NEXBROWSER_REGISTRATION_STATUS]: 'registered',
           [ACCOUNT_FIELD_NEXBROWSER_ACTIVITY_CLAIMED]: 'true',
-          quota_total: '5',
-          quota_used: '2',
+          [ACCOUNT_FIELD_NEXBROWSER_QUOTA_TOTAL]: '5',
+          [ACCOUNT_FIELD_NEXBROWSER_QUOTA_USED]: '2',
         },
       },
     });

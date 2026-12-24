@@ -1,5 +1,13 @@
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
 
+export function fsMkdir(path: string): { path: string; created: boolean } {
+  return am.fs.mkdir({ path });
+}
+
+export function fsWriteFile(params: { path: string; data?: string; dataBase64?: string; createParents?: boolean; atomic?: boolean }): { path: string; bytesWritten: number; sha256: string } {
+  return am.fs.writeFile(params);
+}
+
 // --- Mail ---
 
 export interface MailMessageSummary {

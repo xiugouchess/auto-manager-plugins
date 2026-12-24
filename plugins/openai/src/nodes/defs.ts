@@ -78,12 +78,15 @@ import {
   HANDLER_OPENAI_SELECT_DEACTIVATED_CHECK_ACCOUNT,
   HANDLER_OPENAI_TARGET_WORKSPACE_PLATFORM_ACCOUNT_RESOLVE,
   NODE_OPENAI_BROWSER_AT_OPERATIONS_INITIALIZE,
+  NODE_OPENAI_BROWSER_AT_OPERATIONS_REGISTRATION_SUCCESS,
+  NODE_OPENAI_BROWSER_COMPLETE,
   NODE_OPENAI_BROWSER_CONFIRM_OAUTH_WORKSPACE,
   NODE_OPENAI_BROWSER_FILL_AUTHORIZATION_LOGIN,
   NODE_OPENAI_BROWSER_FILL_AUTHORIZATION_REGISTRATION,
   NODE_OPENAI_BROWSER_FILL_LOGIN_INFORMATION,
   NODE_OPENAI_BROWSER_FILL_REGISTRATION_INFORMATION,
   NODE_OPENAI_BROWSER_IDENTITY_AUTHORIZATION,
+  NODE_OPENAI_BROWSER_INITIALIZE,
   NODE_OPENAI_BROWSER_K12_AUTHORIZATION,
   NODE_OPENAI_BROWSER_K12_JOIN,
   NODE_OPENAI_BROWSER_K12_SESSION,
@@ -103,11 +106,9 @@ import {
   NODE_OPENAI_CHECK_ACCESS_DEACTIVATED_MAIL,
   NODE_OPENAI_CLEAN_PLATFORM_ABNORMAL_ACCOUNTS,
   NODE_OPENAI_CLEAN_PLATFORM_ABNORMAL_COMPLETE,
-  NODE_OPENAI_COMPLETE,
   NODE_OPENAI_DEACTIVATED_CHECK_COMPLETE,
   NODE_OPENAI_EXTRACT_SHORT_LINK,
   NODE_OPENAI_FREE_REFRESH_DAYS,
-  NODE_OPENAI_INITIALIZE,
   NODE_OPENAI_PAYPAL_AUTHORIZE,
   NODE_OPENAI_PAYPAL_BOOTSTRAP,
   NODE_OPENAI_PAYPAL_EXTRACT_LINK,
@@ -120,12 +121,15 @@ import {
   NODE_OPENAI_PLATFORM_ACCOUNT_PROCESSING,
   NODE_OPENAI_PREPARE_LINK_PROXY,
   NODE_OPENAI_PROTOCOL_AT_OPERATIONS_INITIALIZE,
+  NODE_OPENAI_PROTOCOL_AT_OPERATIONS_REGISTRATION_SUCCESS,
+  NODE_OPENAI_PROTOCOL_COMPLETE,
   NODE_OPENAI_PROTOCOL_CONFIRM_OAUTH_WORKSPACE,
   NODE_OPENAI_PROTOCOL_FILL_AUTHORIZATION_LOGIN,
   NODE_OPENAI_PROTOCOL_FILL_AUTHORIZATION_REGISTRATION,
   NODE_OPENAI_PROTOCOL_FILL_LOGIN_INFORMATION,
   NODE_OPENAI_PROTOCOL_FILL_REGISTRATION_INFORMATION,
   NODE_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION,
+  NODE_OPENAI_PROTOCOL_INITIALIZE,
   NODE_OPENAI_PROTOCOL_K12_AUTHORIZATION,
   NODE_OPENAI_PROTOCOL_K12_JOIN,
   NODE_OPENAI_PROTOCOL_K12_SESSION,
@@ -265,7 +269,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     ),
 
     // Protocol Registration & Authorization
-    def(NODE_OPENAI_INITIALIZE, '初始化', HANDLER_OPENAI_PROTOCOL_INITIALIZE, ['account_pool', 'protocol', 'proxy'], [
+    def(NODE_OPENAI_PROTOCOL_INITIALIZE, '初始化', HANDLER_OPENAI_PROTOCOL_INITIALIZE, ['account_pool', 'protocol', 'proxy'], [
       obs('database_state', 'task_config', 'account_binding'),
       obs('internal_calculation', 'runtime_client'),
       obs('remote_api', 'proxy_binding'),
@@ -355,7 +359,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('database_state', 'account_status'),
     ]),
     def(
-      NODE_OPENAI_COMPLETE,
+      NODE_OPENAI_PROTOCOL_COMPLETE,
       '完成',
       HANDLER_OPENAI_PROTOCOL_COMPLETE,
       ['account_pool', 'protocol', 'proxy'],
@@ -369,7 +373,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('internal_calculation', 'runtime_client'),
       obs('remote_api', 'proxy_binding'),
     ]),
-    def(NODE_OPENAI_PROTOCOL_REGISTRATION_SUCCESS, '注册成功', HANDLER_OPENAI_PROTOCOL_AT_OPERATIONS_REGISTRATION_SUCCESS, ['account_pool', 'protocol'], [
+    def(NODE_OPENAI_PROTOCOL_AT_OPERATIONS_REGISTRATION_SUCCESS, '注册成功', HANDLER_OPENAI_PROTOCOL_AT_OPERATIONS_REGISTRATION_SUCCESS, ['account_pool', 'protocol'], [
       obs('database_state', 'account_status'),
     ]),
     def(NODE_OPENAI_PROTOCOL_PREPARE_AT, '准备AT', HANDLER_OPENAI_PROTOCOL_PREPARE_AT, ['account_pool', 'protocol'], [
@@ -417,7 +421,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
     ),
 
     // Browser Registration & Authorization
-    def(NODE_OPENAI_INITIALIZE, '初始化', HANDLER_OPENAI_BROWSER_INITIALIZE, ['account_pool', 'browser', 'proxy'], [
+    def(NODE_OPENAI_BROWSER_INITIALIZE, '初始化', HANDLER_OPENAI_BROWSER_INITIALIZE, ['account_pool', 'browser', 'proxy'], [
       obs('database_state', 'task_config', 'account_binding'),
       obs('internal_calculation', 'runtime_client'),
       obs('remote_api', 'proxy_binding'),
@@ -479,7 +483,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('database_state', 'account_status'),
     ]),
     def(
-      NODE_OPENAI_COMPLETE,
+      NODE_OPENAI_BROWSER_COMPLETE,
       '完成',
       HANDLER_OPENAI_BROWSER_COMPLETE,
       ['account_pool', 'browser', 'proxy'],
@@ -493,7 +497,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       obs('internal_calculation', 'runtime_client'),
       obs('remote_api', 'proxy_binding'),
     ]),
-    def(NODE_OPENAI_BROWSER_REGISTRATION_SUCCESS, '注册成功', HANDLER_OPENAI_BROWSER_AT_OPERATIONS_REGISTRATION_SUCCESS, ['account_pool', 'browser'], [
+    def(NODE_OPENAI_BROWSER_AT_OPERATIONS_REGISTRATION_SUCCESS, '注册成功', HANDLER_OPENAI_BROWSER_AT_OPERATIONS_REGISTRATION_SUCCESS, ['account_pool', 'browser'], [
       obs('database_state', 'account_status'),
     ]),
     def(NODE_OPENAI_BROWSER_PREPARE_AT, '准备AT', HANDLER_OPENAI_BROWSER_PREPARE_AT, ['account_pool', 'browser'], [

@@ -16,7 +16,13 @@ import {
   googleWorkflowDefinition,
   loginStatistics,
 } from './browser_login.ts';
-import { failureTransition, googleLoginNodeRefs, jumpTransition } from './googleauth.ts';
+import {
+  failureTransition,
+  googleLoginNodeRefs,
+  jumpTransition,
+  prefixGoogleWorkflowNodeId,
+  remapWorkflowNodeIds,
+} from './googleauth.ts';
 
 export function antigravityAppealWorkflow(settingsSchema: unknown[]): WorkflowDefinition {
   const nodes: TaskFlowNodeRef[] = [
@@ -37,12 +43,15 @@ export function antigravityAppealWorkflow(settingsSchema: unknown[]): WorkflowDe
     [NODE_SIGNAL.DEFAULT]: { nextNode: NODE_COMPLETE },
     [NODE_SIGNAL.FAILED]: failureTransition(nodeIDs, NODE_ANTIGRAVITY_APPEAL, NODE_COMPLETE),
   };
-  return googleWorkflowDefinition({
-    workflow: WORKFLOW_ANTIGRAVITY_APPEAL,
-    executionKind: EXECUTION_KIND.PROTOCOL,
-    nodes,
-    transitions,
-    statistics: loginStatistics,
-    settingsSchema,
-  });
+  return remapWorkflowNodeIds(
+    googleWorkflowDefinition({
+      workflow: WORKFLOW_ANTIGRAVITY_APPEAL,
+      executionKind: EXECUTION_KIND.PROTOCOL,
+      nodes,
+      transitions,
+      statistics: loginStatistics,
+      settingsSchema,
+    }),
+    prefixGoogleWorkflowNodeId,
+  );
 }

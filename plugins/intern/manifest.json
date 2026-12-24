@@ -10,6 +10,7 @@
   "capabilities": [
     "accountPool",
     "browser",
+    "controlNodes",
     "mail",
     "proxy",
     "webSession",

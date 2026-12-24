@@ -217,6 +217,14 @@ export function recordProfileLaunch(
   return am.accountPool.recordProfileLaunch({ account, entry }) as Record<string, unknown>;
 }
 
+export function accountPoolListCloudflareDomains(params: Record<string, unknown> = {}): { domains: string[] } {
+  return am.accountPool.listCloudflareDomains(params) as { domains: string[] };
+}
+
+export function accountPoolDeleteOutlookWithAliases(accountId: string): { deleted: boolean; deletedAliases: number } {
+  return am.accountPool.deleteOutlookWithAliases({ accountId });
+}
+
 // --- WebSession persistence key & snapshot helpers ---
 
 export function accountWebSessionKey(pool: string, accountId: string): string {

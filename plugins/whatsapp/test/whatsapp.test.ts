@@ -400,3 +400,52 @@ test('submit-phone retries short sms cooldown (<180s) via runtime.sleep and emit
   assert.equal(probeCall, 2);
   assert.deepEqual(reportedUsage, [{ leaseId: 'lease-2', result: 'rejected' }]);
 });
+
+test('executeNode isolates concurrent workerId and parentTaskId when resolving proxy', async () => {
+  const { plugin } = loadPluginForTest(whatsappPlugin);
+  const state = new Map<string, string>();
+  const proxyCalls: Array<Record<string, unknown>> = [];
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'whatsapp.health': () => ({ ok: true }),
+      'proxy.resolveBrowser': (raw) => {
+        proxyCalls.push(raw as Record<string, unknown>);
+        return { enabled: true, scheme: 'socks5', host: '127.0.0.1', port: 10809, identity: 'p-w2' };
+      },
+      'runtime.setRunProxy': () => ({}),
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: {
+          id: 'task-wa-parent',
+          config: {
+            module: { baseUrl: 'http://127.0.0.1:8082' },
+            proxy: { source: 'pool' },
+            sms: { enabled: true, service: 'wa' },
+          },
+        },
+        nodeId: NODE_INITIALIZE,
+        handler: HANDLER_INITIALIZE,
+        workerId: 'worker-wa-2',
+        executionId: 'exec-wa-2',
+        parentTaskId: 'task-wa-parent',
+      });
+      assert.equal(out.status, 'complete');
+    },
+  );
+
+  assert.equal(proxyCalls.length, 1);
+  const proxyReq = (proxyCalls[0].request ?? proxyCalls[0]) as Record<string, unknown>;
+  assert.equal(proxyReq.workerId, 'worker-wa-2');
+  assert.equal(proxyReq.parentTaskId, 'task-wa-parent');
+});

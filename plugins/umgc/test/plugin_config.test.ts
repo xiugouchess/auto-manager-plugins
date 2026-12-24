@@ -31,6 +31,7 @@ import {
   MODULE_UMGC,
   NODE_COMPLETE,
   NODE_PROCESS_WELCOME_MAIL,
+  NODE_UPDATE_STATUS_COMPLETE,
   NODE_VERIFY_EMAIL_CODE,
   SIGNAL_ENTRY_LOCATION,
   SIGNAL_PORTAL_CART_READY,
@@ -157,7 +158,7 @@ describe('umgc manifest, describe, config & pure utilities', () => {
     assert.ok(
       Array.isArray(updateWf?.transitions) &&
         updateWf.transitions.some(
-          (t) => t.signal === SIGNAL_UPDATE_STATUS_NO_ACCOUNTS && t.to === NODE_COMPLETE,
+          (t) => t.signal === SIGNAL_UPDATE_STATUS_NO_ACCOUNTS && t.to === NODE_UPDATE_STATUS_COMPLETE,
         ),
     );
     const courseWf = desc.workflows?.find((w) => w.id === WORKFLOW_UMGC_SELECT_COURSE);
@@ -464,5 +465,52 @@ describe('umgc manifest, describe, config & pure utilities', () => {
         assert.equal(savedStudents[0].studentId, '3496483');
       },
     );
+  });
+
+  it('releases task proxy for serial task using top-level executionId/parentTaskId and skips for child worker', async () => {
+    const { completeCleanup } = await import('../src/runtime.ts');
+    const releasedSerial: string[] = [];
+    await withMockAm(
+      {
+        'runtime.stateGet': () => ({ exists: false, value: '' }),
+        'runtime.stateSet': () => ({}),
+        'runtime.setLastProxy': () => ({}),
+        'proxy.reportResult': () => ({}),
+        'proxy.releaseLease': () => ({}),
+        'accountPool.releaseTaskAccounts': () => ({}),
+        'proxy.releaseTask': (p) => {
+          releasedSerial.push(String((p as { taskId?: string }).taskId ?? ''));
+          return {};
+        },
+      },
+      () => {
+        const makeStore = () => ({ data: { proxy: { enabled: true, key: 'k1' } }, clear() {}, flush() {} });
+        completeCleanup(
+          {
+            handler: 'umgc.apply.complete',
+            workerId: 'w-serial',
+            executionId: 't-serial',
+            parentTaskId: 't-serial',
+            task: { id: 't-serial', nodes: [] },
+          },
+          makeStore() as never,
+          false,
+          '',
+        );
+        completeCleanup(
+          {
+            handler: 'umgc.apply.complete',
+            workerId: 'w-child-1',
+            executionId: 'exec-child-1',
+            parentTaskId: 't-parent',
+            task: { id: 't-parent', nodes: [] },
+          },
+          makeStore() as never,
+          false,
+          '',
+        );
+      },
+    );
+    assert.deepEqual(releasedSerial, ['w-serial']);
   });
 });

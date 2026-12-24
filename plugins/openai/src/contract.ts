@@ -29,11 +29,14 @@ export const OPENAI_EXECUTION_RANGE_PAYPAL_STRIPE_LINK = 'stripe_link';
 export const OPENAI_EXECUTION_RANGE_PAYPAL_FULL = 'paypal_full';
 export const OPENAI_EXECUTION_RANGE_TEAM_AUTHORIZATION = 'team_authorization';
 
-export const NODE_OPENAI_INITIALIZE = 'initialize';
-export const NODE_OPENAI_COMPLETE = 'complete';
+export const NODE_OPENAI_PROTOCOL_INITIALIZE = 'protocol-initialize';
+export const NODE_OPENAI_PROTOCOL_COMPLETE = 'protocol-complete';
+export const NODE_OPENAI_BROWSER_INITIALIZE = 'browser-initialize';
+export const NODE_OPENAI_BROWSER_COMPLETE = 'browser-complete';
 export const NODE_OPENAI_PLATFORM_ACCOUNT_PROCESSING = 'platform-account-processing';
 
 export const NODE_OPENAI_PROTOCOL_AT_OPERATIONS_INITIALIZE = 'protocol-at-initialize';
+export const NODE_OPENAI_PROTOCOL_AT_OPERATIONS_REGISTRATION_SUCCESS = 'protocol-at-registration-success';
 export const NODE_OPENAI_PROTOCOL_OPEN_REGISTRATION = 'protocol-open-registration';
 export const NODE_OPENAI_PROTOCOL_SUBMIT_REGISTRATION_EMAIL = 'protocol-submit-registration-email';
 export const NODE_OPENAI_PROTOCOL_FILL_LOGIN_INFORMATION = 'protocol-fill-login-information';
@@ -66,6 +69,7 @@ export const NODE_OPENAI_PROTOCOL_IDENTITY_AUTHORIZATION = 'protocol-identity-au
 export const NODE_OPENAI_FREE_REFRESH_DAYS = 'free-refresh-days';
 
 export const NODE_OPENAI_BROWSER_AT_OPERATIONS_INITIALIZE = 'browser-at-initialize';
+export const NODE_OPENAI_BROWSER_AT_OPERATIONS_REGISTRATION_SUCCESS = 'browser-at-registration-success';
 export const NODE_OPENAI_BROWSER_OPEN_REGISTRATION = 'browser-open-registration';
 export const NODE_OPENAI_BROWSER_SUBMIT_REGISTRATION_EMAIL = 'browser-submit-registration-email';
 export const NODE_OPENAI_BROWSER_FILL_LOGIN_INFORMATION = 'browser-fill-login-information';

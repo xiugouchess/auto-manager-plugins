@@ -11,6 +11,10 @@ import {
   snapshotHasCookies,
   snapshotHasSessionData,
   taskWebSessionKey,
+  accountPoolListCloudflareDomains,
+  accountPoolDeleteOutlookWithAliases,
+  fsMkdir,
+  fsWriteFile,
 } from '../src/index.ts';
 
 test('browserQueryElements unwraps host BrowserElementSnapshot { url, title, elements }', () => {
@@ -34,6 +38,38 @@ test('browserQueryElements unwraps host BrowserElementSnapshot { url, title, ele
   }
   assert.equal(mock.calls.length, 1);
   assert.equal(mock.calls[0]?.cap, 'browser.queryElements');
+});
+
+test('accountPool Cloudflare and Outlook cleanup helpers preserve wire contracts', () => {
+  const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
+  const mock = createMockAm({
+    'accountPool.listCloudflareDomains': (params) => { calls.push({ cap: 'accountPool.listCloudflareDomains', params: params as Record<string, unknown> }); return { domains: ['example.test'] }; },
+    'accountPool.deleteOutlookWithAliases': (params) => { calls.push({ cap: 'accountPool.deleteOutlookWithAliases', params: params as Record<string, unknown> }); return { deleted: true, deletedAliases: 2 }; },
+  });
+  const restore = mock.install();
+  try {
+    assert.deepEqual(accountPoolListCloudflareDomains(), { domains: ['example.test'] });
+    assert.deepEqual(accountPoolDeleteOutlookWithAliases('outlook-1'), { deleted: true, deletedAliases: 2 });
+  } finally { restore(); }
+  assert.deepEqual(calls, [
+    { cap: 'accountPool.listCloudflareDomains', params: {} },
+    { cap: 'accountPool.deleteOutlookWithAliases', params: { accountId: 'outlook-1' } },
+  ]);
+});
+
+test('fs helpers pass mkdir and writeFile parameters through', () => {
+  const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
+  const mock = createMockAm({
+    'fs.mkdir': (params) => { calls.push({ cap: 'fs.mkdir', params: params as Record<string, unknown> }); return {}; },
+    'fs.writeFile': (params) => { calls.push({ cap: 'fs.writeFile', params: params as Record<string, unknown> }); return {}; },
+  });
+  const restore = mock.install();
+  try { fsMkdir('/dataset'); fsWriteFile({ path: '/dataset/meta.json', data: '{}', createParents: true, atomic: true }); }
+  finally { restore(); }
+  assert.deepEqual(calls, [
+    { cap: 'fs.mkdir', params: { path: '/dataset' } },
+    { cap: 'fs.writeFile', params: { path: '/dataset/meta.json', data: '{}', createParents: true, atomic: true } },
+  ]);
 });
 
 test('buildAccountPoolRequest matches host AccountPoolRequest wire schema', () => {

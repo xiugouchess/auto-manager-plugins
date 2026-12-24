@@ -1,4 +1,4 @@
-import type { FlowTransition, TaskFlowNodeRef } from '@am/sdk';
+import type { FlowTransition, TaskFlowNodeRef, WorkflowDefinition } from '@am/sdk';
 import { NODE_SIGNAL, workflowTransitions } from '@am/compat';
 import {
   NODE_COMPLETE,
@@ -154,4 +154,65 @@ export function flattenTransitions(tMap: TransitionMap): FlowTransition[] {
     }
   }
   return workflowTransitions(edges);
+}
+
+export function remapWorkflowNodeIds(
+  wf: WorkflowDefinition,
+  resolveId: (node: TaskFlowNodeRef) => string,
+): WorkflowDefinition {
+  const idMap = new Map<string, string>();
+  const nodes = (wf.nodes ?? []).map((node) => {
+    const nextId = resolveId(node);
+    idMap.set(node.id, nextId);
+    return nextId === node.id ? node : { ...node, id: nextId };
+  });
+  const mapId = (id: string): string => idMap.get(id) ?? id;
+  const mapInputRef = (val: string): string => {
+    const m = /^step\.([^.]+)\.(.+)$/.exec(val);
+    if (!m) return val;
+    const mapped = mapId(m[1]);
+    return mapped === m[1] ? val : `step.${mapped}.${m[2]}`;
+  };
+  const remappedNodes = nodes.map((node) => {
+    if (!node.inputMapping) return node;
+    const nextMapping: Record<string, string> = {};
+    for (const [k, v] of Object.entries(node.inputMapping)) {
+      nextMapping[k] = typeof v === 'string' ? mapInputRef(v) : v;
+    }
+    return { ...node, inputMapping: nextMapping };
+  });
+  const rawTransitions = Array.isArray(wf.transitions) ? wf.transitions : [];
+  const transitions = rawTransitions.map((edge) => ({
+    ...edge,
+    from: mapId(edge.from),
+    ...(edge.to !== undefined ? { to: mapId(edge.to) } : {}),
+    ...(edge.skipNodeIds ? { skipNodeIds: edge.skipNodeIds.map(mapId) } : {}),
+    ...(edge.resetNodeIds ? { resetNodeIds: edge.resetNodeIds.map(mapId) } : {}),
+  }));
+  const rawLifecycle = wf.lifecycle as { initializeNodeId?: string; finalizeNodeId?: string } | undefined;
+  const lifecycle = rawLifecycle?.initializeNodeId && rawLifecycle?.finalizeNodeId
+    ? {
+        initializeNodeId: mapId(rawLifecycle.initializeNodeId),
+        finalizeNodeId: mapId(rawLifecycle.finalizeNodeId),
+      }
+    : undefined;
+  const executionRanges = wf.executionRanges?.map((range) => ({
+    ...range,
+    nodeIds: (range.nodeIds ?? []).map(mapId),
+  }));
+  return {
+    ...wf,
+    nodes: remappedNodes,
+    transitions,
+    ...(lifecycle ? { lifecycle } : {}),
+    ...(executionRanges ? { executionRanges } : {}),
+  };
+}
+
+export function prefixGoogleWorkflowNodeId(node: TaskFlowNodeRef): string {
+  const h = String(node.handler ?? '');
+  if (h.startsWith('google.protocol_login.') || h === 'google.antigravity_appeal.submit') return `protocol-${node.id}`;
+  if (h.startsWith('google.family_protocol.')) return `family-protocol-${node.id}`;
+  if (h.startsWith('google.mumu_login.')) return `mumu-${node.id}`;
+  return node.id;
 }

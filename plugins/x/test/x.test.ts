@@ -520,3 +520,68 @@ test('initialize skips already_registered accounts, and persist-account/complete
   );
   assert.deepEqual(failSaved, [{ [ACCOUNT_FIELD_REGISTRATION_STATUS]: ACCOUNT_REGISTRATION_FAILED }]);
 });
+
+test('executeNode forwards concurrent workerId/executionId/parentTaskId and avoids releasing global proxy for child worker', async () => {
+  const { plugin } = loadPluginForTest(xPlugin);
+  const desc = plugin.describe();
+  assert.equal((desc.taskTypes?.[0] as Record<string, unknown> | undefined)?.accountPluginFields, undefined);
+
+  const state = new Map<string, string>([
+    [RUNTIME_STATE_REGISTRATION, JSON.stringify({ runMode: RUN_MODE_SINGLE })],
+    [
+      RUNTIME_STATE_ACCOUNT,
+      JSON.stringify({ pool: 'outlook', account: { id: 'x-1', pool: 'outlook', email: 'x@outlook.com' } }),
+    ],
+    [RUNTIME_STATE_PROXY, JSON.stringify({ enabled: true, identity: 'px-child' })],
+  ]);
+  const releasedAccounts: unknown[] = [];
+  let releasedLease = 0;
+  let releasedTaskProxy = 0;
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'accountPool.setPluginData': () => ({}),
+      'accountPool.releaseTaskAccounts': (raw) => {
+        releasedAccounts.push(raw);
+        return {};
+      },
+      'proxy.releaseLease': () => {
+        releasedLease += 1;
+        return {};
+      },
+      'proxy.releaseTask': () => {
+        releasedTaskProxy += 1;
+        return {};
+      },
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: { id: 'task-x-parent', moduleId: MODULE_X, config: defaultConfig() },
+        nodeId: NODE_COMPLETE,
+        handler: HANDLER_COMPLETE,
+        workerId: 'worker-x-2',
+        executionId: 'exec-x-2',
+        parentTaskId: 'task-x-parent',
+        runGeneration: 3,
+        runIndex: 1,
+        batchAccount: { pool: 'outlook', id: 'acc-batch-1', email: 'batch@outlook.com' },
+      });
+      assert.equal(out.status, 'complete');
+      assert.equal(out.resultCode, 'success');
+    },
+  );
+
+  assert.equal(releasedLease, 1);
+  assert.equal(releasedTaskProxy, 0);
+  assert.equal(releasedAccounts.length, 1);
+  assert.equal((releasedAccounts[0] as { taskId?: string }).taskId, 'worker-x-2');
+});

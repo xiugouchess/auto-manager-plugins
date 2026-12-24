@@ -242,3 +242,6 @@ executionRanges: [
 | `missingSignal` | `string` | 配合 `onMissing: "skip"` 使用，指定目标节点缺失时发出的信号名；**当 `missingSignal` 为空字符串 `""` 或省略时，宿主机默认触发 `NodeSignalDefault`（`"default"`），而不是 `"skipped"`**。 |
 
 > **最佳实践**：若工作流仅在目标插件已安装时附加步骤（如 Google 开通后可选同步 WorkBuddy 授权），配置 `onMissing: "skip"` 与 `missingSignal: ""` 后，应在 `transitions['authorize_workbuddy']` 中为 `default`（或你指定的非空 `missingSignal`）配置正常后继流转（例如 `{ from: 'authorize_workbuddy', to: 'auto-provision', signal: 'default' }`），确保目标插件未安装时主流程依然完整闭环。
+# Workflow ownership and visibility
+
+Each workflow declares its owning `moduleId`. Workflows may declare `adminOnly: true` when their availability is restricted to administrators. Runtime requests also carry definition-node and run identity fields including `definitionNodeId`, `parentTaskId`, `runGeneration`, and `runIndex`.

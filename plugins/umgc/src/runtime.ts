@@ -409,21 +409,16 @@ export function taskWorkerId(req: ExecuteNodeRequest): string {
   );
 }
 
+export function taskExecutionId(req: ExecuteNodeRequest): string {
+  return String(req.executionId ?? req.task?.executionId ?? req.task?.id ?? '').trim();
+}
+
 export function parentTaskId(req: ExecuteNodeRequest): string {
-  return (
-    String(req.task?.executionId ?? '').trim() ||
-    String(req.executionId ?? '').trim() ||
-    String(req.task?.id ?? '').trim() ||
-    taskWorkerId(req)
-  );
+  return String(req.parentTaskId ?? req.task?.parentTaskId ?? req.task?.id ?? '').trim();
 }
 
 export function taskLeaseId(req: ExecuteNodeRequest): string {
-  return (
-    String(req.task?.executionId ?? '').trim() ||
-    String(req.executionId ?? '').trim() ||
-    taskWorkerId(req)
-  );
+  return taskExecutionId(req);
 }
 
 export function taskWebSessionPersistenceMode(req: ExecuteNodeRequest, fallback = 'account'): string {
@@ -1034,7 +1029,7 @@ export function completeCleanup(
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err));
     }
-    if (String(req.task?.executionId ?? '').trim() === parentTaskId(req)) {
+    if (taskExecutionId(req) === parentTaskId(req)) {
       try {
         proxyReleaseTask(workerId);
       } catch (err) {

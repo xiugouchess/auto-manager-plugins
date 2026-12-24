@@ -142,11 +142,9 @@ export function accountFieldDefinitions(): AccountFieldDefinition[] {
   ];
 
   const defs: AccountFieldDefinition[] = [];
-  for (const pool of pools) {
-    for (const item of specs) {
+  for (const item of specs) {
       defs.push(
         accountField({
-          pool,
           pools: [...pools],
           pluginId: ACCOUNT_PLUGIN_ID,
           key: item.key,
@@ -161,7 +159,6 @@ export function accountFieldDefinitions(): AccountFieldDefinition[] {
           display: item.display,
         }),
       );
-    }
   }
   return defs;
 }
@@ -176,7 +173,6 @@ export function taskTypeDefinition(): TaskTypeDefinition {
     accountPluginPools: [...SUPPORTED_ACCOUNT_POOLS],
     persistenceNamespace: TASK_TYPE_WORKBUDDY,
     runtimePolicy: { supportsConcurrency: true },
-    accountPluginFields: accountFieldDefinitions(),
   };
 }
 
@@ -261,6 +257,7 @@ export function workflow(): WorkflowDefinition {
       proxy: true,
       controlNodes: true,
     },
+    lifecycle: { initializeNodeId: NODE_INITIALIZE, finalizeNodeId: NODE_COMPLETE },
     settingsSchema: authorizeSettingsSchema(),
     nodes: [
       {
@@ -276,8 +273,7 @@ export function workflow(): WorkflowDefinition {
       },
       {
         id: NODE_AUTHORIZE_STEP,
-        nodeId: NODE_AUTHORIZE_EXPORTED,
-        handler: HANDLER_AUTHORIZE,
+        nodeRef: PUBLIC_NODE_AUTHORIZE,
         inputMapping: {
           gatewayUrl: `config.module.${MODULE_SETTING_GATEWAY_URL}`,
           apiToken: `config.module.${MODULE_SETTING_API_TOKEN}`,

@@ -63,8 +63,8 @@ test('describe exports workbuddy workflow, workbuddy:authorize node, and account
 
   const authStep = wf.nodes?.find((n) => n.id === NODE_AUTHORIZE_STEP);
   assert.ok(authStep);
-  assert.equal(authStep.nodeId, NODE_AUTHORIZE_EXPORTED);
-  assert.equal(authStep.nodeRef, undefined);
+  assert.equal(authStep.nodeId, undefined);
+  assert.equal(authStep.nodeRef, PUBLIC_NODE_AUTHORIZE);
   for (const key of ['gatewayUrl', 'apiToken', 'region', 'loginMethod', 'pool', 'accountId', 'email', 'pluginData']) {
     assert.ok(authStep.inputMapping?.[key]);
   }
@@ -79,7 +79,7 @@ test('describe exports workbuddy workflow, workbuddy:authorize node, and account
   assert.ok(outcomeSignals.has(SIGNAL_ALREADY_AUTHORIZED));
   assert.ok(outcomeSignals.has(SIGNAL_FAILED));
 
-  assert.equal(described.accountFields?.length, SUPPORTED_ACCOUNT_POOLS.length * 4);
+  assert.equal(described.accountFields?.length, 4);
   assert.equal(described.metadata?.exportedNode, PUBLIC_NODE_AUTHORIZE);
   assert.equal(JSON.stringify(described).includes('workbuddyauth'), false);
 });
@@ -406,4 +406,46 @@ test('account field helpers, settingOptions, and isAccountAuthorized', () => {
   };
   assert.equal(regOpts.handled, true);
   assert.equal(regOpts.options.length, INTERNATIONAL_REGIONS.length);
+});
+
+test('workbuddy prefers req.workerId and deduplicates accountFields / uses nodeRef', async () => {
+  const desc = workbuddyPlugin.describe();
+  assert.equal(desc.accountFields?.length, 4);
+  assert.equal((desc.taskTypes?.[0] as Record<string, unknown> | undefined)?.accountPluginFields, undefined);
+  const wf = desc.workflows?.[0];
+  assert.deepEqual(wf?.lifecycle, { initializeNodeId: NODE_INITIALIZE, finalizeNodeId: NODE_COMPLETE });
+  const authStep = wf?.nodes?.find((n) => n.id === 'workbuddy-authorize');
+  assert.equal(authStep?.nodeRef, 'workbuddy:authorize');
+  assert.equal(authStep?.handler, undefined);
+
+  const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
+  await withMockAm(
+    {
+      'controlNodes.releaseBrowser': (p) => {
+        calls.push({ cap: 'controlNodes.releaseBrowser', params: p as Record<string, unknown> });
+        return { released: true };
+      },
+      'proxy.releaseTask': (p) => {
+        calls.push({ cap: 'proxy.releaseTask', params: p as Record<string, unknown> });
+        return null;
+      },
+      'accountPool.releaseTaskAccounts': (p) => {
+        calls.push({ cap: 'accountPool.releaseTaskAccounts', params: p as Record<string, unknown> });
+        return null;
+      },
+    },
+    () => {
+      const res = workbuddyPlugin.executeNode!({
+        nodeId: NODE_COMPLETE,
+        handler: HANDLER_COMPLETE,
+        workerId: 'worker-wb-top',
+        parentTaskId: 'task-wb-parent',
+        task: { id: 'task-wb-parent', runWorkerId: 'stale-worker', nodes: [] },
+        input: {},
+      });
+      assert.equal(res.status, 'complete');
+    },
+  );
+  const releaseAcc = calls.find((c) => c.cap === 'accountPool.releaseTaskAccounts');
+  assert.equal(releaseAcc?.params.taskId, 'worker-wb-top');
 });

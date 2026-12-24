@@ -6,7 +6,7 @@ export const WORKFLOW_UMGC_UPDATE_STATUS = 'umgc_update_status';
 export const WORKFLOW_UMGC_SELECT_COURSE = 'umgc_select_course';
 export const WORKFLOW_UMGC_SET_FORWARDING = 'umgc_set_forwarding';
 
-export const NODE_INITIALIZE = 'initialize';
+export const NODE_INITIALIZE = 'umgc-apply-initialize';
 export const NODE_FETCH_IDENTITY = 'fetch-identity';
 export const NODE_RESOLVE_ENTRY = 'resolve-entry';
 export const NODE_SUBMIT_INTEREST = 'submit-interest';
@@ -21,10 +21,13 @@ export const NODE_CONFIRM_REVIEW = 'confirm-review';
 export const NODE_SUBMIT_APPLICATION = 'submit-application';
 export const NODE_AWAIT_SUBMISSION = 'await-submission';
 export const NODE_PERSIST_APPLY = 'persist-apply';
-export const NODE_COMPLETE = 'complete';
+export const NODE_COMPLETE = 'umgc-apply-complete';
 
+export const NODE_UPDATE_STATUS_INITIALIZE = 'umgc-update-status-initialize';
 export const NODE_PROCESS_WELCOME_MAIL = 'process-welcome-mail';
+export const NODE_UPDATE_STATUS_COMPLETE = 'umgc-update-status-complete';
 
+export const NODE_SELECT_COURSE_INITIALIZE = 'umgc-select-course-initialize';
 export const NODE_RESOLVE_PORTAL_ENTRY = 'resolve-portal-entry';
 export const NODE_SIGN_IN = 'sign-in';
 export const NODE_SETUP_AUTHENTICATOR = 'setup-authenticator';
@@ -33,11 +36,14 @@ export const NODE_SEARCH_CLASSES = 'search-classes';
 export const NODE_ADD_TO_CART = 'add-to-cart';
 export const NODE_REGISTER_CLASSES = 'register-classes';
 export const NODE_PERSIST_ENROLLED = 'persist-enrolled';
+export const NODE_SELECT_COURSE_COMPLETE = 'umgc-select-course-complete';
 
+export const NODE_SET_FORWARDING_INITIALIZE = 'umgc-set-forwarding-initialize';
 export const NODE_RESOLVE_OUTLOOK_ENTRY = 'resolve-outlook-entry';
 export const NODE_OPEN_FORWARDING_SETTINGS = 'open-forwarding-settings';
 export const NODE_SUBMIT_FORWARDING = 'submit-forwarding';
 export const NODE_PERSIST_FORWARDED = 'persist-forwarded';
+export const NODE_SET_FORWARDING_COMPLETE = 'umgc-set-forwarding-complete';
 
 export const HANDLER_INITIALIZE = 'umgc.apply.initialize';
 export const HANDLER_FETCH_IDENTITY = 'umgc.apply.fetch_identity';

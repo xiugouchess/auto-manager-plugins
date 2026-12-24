@@ -102,6 +102,8 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'recognizeRecaptchaGridBatch',
   ],
   accountPool: [
+    'listCloudflareDomains',
+    'deleteOutlookWithAliases',
     'resolvePool',
     'listAccounts',
     'listOutlookAccounts',

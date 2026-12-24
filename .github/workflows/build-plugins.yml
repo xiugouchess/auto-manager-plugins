@@ -143,15 +143,18 @@ jobs:
             const id = file.slice(0, -'.amplugin'.length);
             const meta = manifestsById.get(id) || {};
             const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-            const downloadUrl = `https://github.com/${repo}/releases/download/${tag}/${file}`;
-            checksumLines.push(`${sha256}  ${file}`);
+            const immutableFile = `${id}-${sha256.slice(0, 12)}.amplugin`;
+            const immutablePath = path.join(distDir, immutableFile);
+            fs.copyFileSync(fullPath, immutablePath);
+            const downloadUrl = `https://github.com/${repo}/releases/download/${tag}/${immutableFile}`;
+            checksumLines.push(`${sha256}  ${immutableFile}`);
             records.push({
               id,
               name: meta.name || id,
               version: meta.version || '1.0.0',
               channel,
               description: meta.description || '',
-              file,
+              file: immutableFile,
               sizeBytes: buf.length,
               sha256,
               downloadUrl,
@@ -242,19 +245,31 @@ jobs:
           fi
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            existing_assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
-            for asset in $existing_assets; do
-              if [[ "$asset" == *.amplugin && ! -f "dist/$asset" ]]; then
-                gh release delete-asset "$RELEASE_TAG" "$asset" --yes
-              fi
-            done
-            gh release upload "$RELEASE_TAG" dist/*.amplugin dist/SHA256SUMS.txt dist/plugins.json --clobber
+            mapfile -t referenced_assets < <(node -e "const fs=require('fs');const idx=JSON.parse(fs.readFileSync('dist/plugins.json','utf8'));console.log(idx.plugins.map(p=>p.file).join('\n'));")
+            gh release upload "$RELEASE_TAG" "${referenced_assets[@]/#/dist/}" --clobber
+            gh release upload "$RELEASE_TAG" dist/SHA256SUMS.txt dist/plugins.json --clobber
             gh release edit "$RELEASE_TAG" \
               --title "$RELEASE_TITLE" \
               --notes-file dist/RELEASE_NOTES.md \
               "${RELEASE_FLAGS[@]}"
+            existing_assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            for asset in $existing_assets; do
+              if [[ "$asset" == *.amplugin ]]; then
+                keep=false
+                for ref in "${referenced_assets[@]}"; do
+                  if [ "$asset" = "$ref" ]; then
+                    keep=true
+                    break
+                  fi
+                done
+                if [ "$keep" != "true" ]; then
+                  gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+                fi
+              fi
+            done
           else
-            gh release create "$RELEASE_TAG" dist/*.amplugin dist/SHA256SUMS.txt dist/plugins.json \
+            mapfile -t referenced_assets < <(node -e "const fs=require('fs');const idx=JSON.parse(fs.readFileSync('dist/plugins.json','utf8'));console.log(idx.plugins.map(p=>p.file).join('\n'));")
+            gh release create "$RELEASE_TAG" "${referenced_assets[@]/#/dist/}" dist/SHA256SUMS.txt dist/plugins.json \
               --target "$COMMIT_SHA" \
               --title "$RELEASE_TITLE" \
               --notes-file dist/RELEASE_NOTES.md \

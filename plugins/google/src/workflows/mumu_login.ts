@@ -22,7 +22,14 @@ import {
   WORKFLOW_MUMU_LOGIN,
 } from '../contract.ts';
 import { googleLoginCoreTransitions, loginStatistics } from './browser_login.ts';
-import { failureTransition, flattenTransitions, googleLoginNodeRefs, type LoginHandlerIDs } from './googleauth.ts';
+import {
+  failureTransition,
+  flattenTransitions,
+  googleLoginNodeRefs,
+  prefixGoogleWorkflowNodeId,
+  remapWorkflowNodeIds,
+  type LoginHandlerIDs,
+} from './googleauth.ts';
 
 export const googleMuMuLoginHandlerIDs: LoginHandlerIDs = {
   initialize: HANDLER_MUMU_INITIALIZE,
@@ -45,27 +52,30 @@ export function mumuLoginWorkflow(settingsSchema: unknown[]): WorkflowDefinition
     [NODE_SIGNAL.DEFAULT]: { nextNode: NODE_COMPLETE },
     [NODE_SIGNAL.FAILED]: failureTransition(nodeIDs, NODE_LOGIN_SUCCESS, NODE_COMPLETE),
   };
-  return {
-    id: WORKFLOW_MUMU_LOGIN,
-    moduleId: MODULE_GOOGLE,
-    executionKind: EXECUTION_KIND.EMULATOR,
-    nodes,
-    lifecycle: {
-      initializeNodeId: NODE_INITIALIZE,
-      finalizeNodeId: NODE_COMPLETE,
-    },
-    transitions: flattenTransitions(transitions),
-    runtimeActions: [
-      {
-        id: RUNTIME_ACTION_CONTINUE,
-        signal: RUNTIME_SIGNAL_CONTINUE,
+  return remapWorkflowNodeIds(
+    {
+      id: WORKFLOW_MUMU_LOGIN,
+      moduleId: MODULE_GOOGLE,
+      executionKind: EXECUTION_KIND.EMULATOR,
+      nodes,
+      lifecycle: {
+        initializeNodeId: NODE_INITIALIZE,
+        finalizeNodeId: NODE_COMPLETE,
       },
-    ],
-    runStatistics: loginStatistics.map((s) => ({ ...s, resultCodes: [...s.resultCodes] })),
-    runInfo: loginStatistics.map((s) => ({ ...s, resultCodes: [...s.resultCodes] })),
-    runPolicy: {
-      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+      transitions: flattenTransitions(transitions),
+      runtimeActions: [
+        {
+          id: RUNTIME_ACTION_CONTINUE,
+          signal: RUNTIME_SIGNAL_CONTINUE,
+        },
+      ],
+      runStatistics: loginStatistics.map((s) => ({ ...s, resultCodes: [...s.resultCodes] })),
+      runInfo: loginStatistics.map((s) => ({ ...s, resultCodes: [...s.resultCodes] })),
+      runPolicy: {
+        statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+      },
+      settingsSchema,
     },
-    settingsSchema,
-  };
+    prefixGoogleWorkflowNodeId,
+  );
 }

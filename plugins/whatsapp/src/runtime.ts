@@ -70,7 +70,11 @@ export interface ProxyBinding {
 export interface TaskLike {
   id?: string;
   parentTaskId?: string;
+  executionId?: string;
   runWorkerId?: string;
+  runGeneration?: number;
+  runIndex?: number;
+  batchAccount?: unknown;
   moduleId?: string;
   config?: Record<string, unknown>;
   nodes?: Array<{

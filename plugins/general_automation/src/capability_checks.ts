@@ -177,7 +177,7 @@ function createCheckerContext(node: ControlNode) {
         ? { ...(capRes.result as Record<string, unknown>), timeoutMs }
         : { timeoutMs };
     const followRes = browserExecuteAction(
-      'follow_click_context',
+      'wait_follow',
       ctxParams,
       timeoutMs + 5000,
       topNode,

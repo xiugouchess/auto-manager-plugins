@@ -477,7 +477,16 @@ export function withScopedRuntimeState<T>(fn: () => T): T {
 // --- Task Helpers ---
 
 export function asTask(req: NodeRequest): RuntimeTask {
-  return (req.task && typeof req.task === 'object' ? req.task : {}) as RuntimeTask;
+  const rawTask = (req.task && typeof req.task === 'object' ? req.task : {}) as RuntimeTask;
+  return {
+    ...rawTask,
+    ...(req.runGeneration !== undefined ? { runGeneration: req.runGeneration } : {}),
+    ...(req.parentTaskId !== undefined ? { parentTaskId: req.parentTaskId } : {}),
+    ...(req.executionId !== undefined ? { executionId: req.executionId } : {}),
+    ...(req.workerId !== undefined ? { runWorkerId: req.workerId } : {}),
+    ...(req.runIndex !== undefined ? { runIndex: req.runIndex } : {}),
+    ...(req.batchAccount !== undefined ? { batchAccount: req.batchAccount } : {}),
+  } as RuntimeTask;
 }
 
 export function taskModuleConfig(task: RuntimeTask): Record<string, unknown> {
@@ -839,7 +848,8 @@ export function googleResumeMaintenanceSignal(
   mod: Record<string, unknown> | undefined,
   resumeNodeId: string,
 ): { signal: string; stageLabel: string; ok: boolean } {
-  const id = String(resumeNodeId ?? '').trim();
+  const rawId = String(resumeNodeId ?? '').trim();
+  const id = rawId.startsWith('protocol-') ? rawId.slice('protocol-'.length) : rawId;
   if (!id) return { signal: '', stageLabel: '', ok: false };
   const passwordMode = googleModuleString(mod, MODULE_SETTING_PASSWORD_CHANGE_MODE);
   switch (id) {

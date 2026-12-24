@@ -1399,7 +1399,7 @@ function resolveAccountCandidates(
   const cached = rt.getStateJson<{ generation?: number; candidates?: AccountCandidate[] }>(
     STATE_ACCOUNT_CANDIDATES,
   );
-  const gen = Number(rt.task.runGeneration ?? 0);
+  const gen = Number(rt.req.runGeneration ?? rt.task.runGeneration ?? 0);
   if (cached?.candidates && (!gen || cached.generation === gen)) {
     return cached.candidates;
   }

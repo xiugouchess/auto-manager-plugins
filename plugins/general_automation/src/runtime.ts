@@ -382,7 +382,7 @@ export function resolveNexRecaptchaDiagnosticSiteKey(): string {
 }
 
 export function getBrowserEnvironmentDiagnostics(node: ControlNode): Record<string, unknown> {
-  const res = browserExecuteAction('environment_diagnostics', {}, 60_000, node) as
+  const res = browserExecuteAction('get_environment_diagnostics', {}, 60_000, node) as
     | Record<string, unknown>
     | undefined;
   if (res && typeof res.result === 'object' && res.result !== null) {

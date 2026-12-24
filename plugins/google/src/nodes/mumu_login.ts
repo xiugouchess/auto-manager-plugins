@@ -743,7 +743,7 @@ export function executeMumuComplete(req: NodeRequest): NodeOutcome {
   const previousFailed = taskHasFailureBeforeNode(task, nodeId);
   const previousException = taskHasExceptionBeforeNode(task, nodeId);
   const loginCompleted = Boolean(
-    task.nodes?.some((n) => n.id === NODE_LOGIN_SUCCESS && n.status === 'complete'),
+    task.nodes?.some((n) => n.id === `mumu-${NODE_LOGIN_SUCCESS}` && n.status === 'complete'),
   );
   const stoppedBeforeSuccess = String(task.status ?? '').trim().toLowerCase() === 'stopping' && !loginCompleted;
 

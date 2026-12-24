@@ -5,13 +5,13 @@ export const WORKFLOW_PROXYSCRAPE_REGISTRATION = 'proxyscrape_registration';
 export const WORKFLOW_SHORT_IP = 'short_ip';
 
 // ProxyScrape node IDs
-export const NODE_INITIALIZE = 'initialize';
+export const NODE_INITIALIZE = 'proxyscrape-initialize';
 export const NODE_REGISTER_PROXYSCRAPE = 'register-proxyscrape';
 export const NODE_VERIFY_PROXYSCRAPE_EMAIL = 'verify-proxyscrape-email';
 export const NODE_FETCH_PROXYSCRAPE_NODES = 'fetch-proxyscrape-nodes';
 export const NODE_CREATE_RESIN_LOCAL_SUBSCRIPTION = 'create-resin-local-subscription';
 export const NODE_PERSIST_REGISTRATION = 'persist-registration';
-export const NODE_COMPLETE = 'complete';
+export const NODE_COMPLETE = 'proxyscrape-complete';
 
 export const HANDLER_INITIALIZE = 'node_fetch.proxyscrape_registration.initialize';
 export const HANDLER_REGISTER_PROXYSCRAPE = 'node_fetch.proxyscrape_registration.register';
@@ -47,7 +47,7 @@ export const EXECUTION_RANGE_CLAIM_ONLY = 'claim_only';
 export const EXECUTION_RANGE_EXTRACT_ONLY = 'extract_only';
 export const EXECUTION_RANGE_REGISTER_AND_CLAIM = 'register_and_claim';
 
-export const NODE_NEX_INITIALIZE = 'initialize';
+export const NODE_NEX_INITIALIZE = 'short-ip-initialize';
 export const NODE_NEX_SUBMIT_REGISTER = 'submit-register';
 export const NODE_NEX_READ_CAPTCHA = 'read-captcha-config';
 export const NODE_NEX_SOLVE_CAPTCHA = 'solve-register-captcha';
@@ -59,7 +59,7 @@ export const NODE_NEX_SYNC_ENTITLEMENT = 'sync-entitlement';
 export const NODE_NEX_EXTRACT_PROXIES = 'extract-proxies';
 export const NODE_NEX_PUBLISH_RESULT = 'publish-result';
 export const NODE_NEX_MARK_RISK = 'mark-risk';
-export const NODE_NEX_COMPLETE = 'complete';
+export const NODE_NEX_COMPLETE = 'short-ip-complete';
 
 export const HANDLER_NEX_INITIALIZE = 'nexbrowser.short_ip.initialize';
 export const HANDLER_NEX_SUBMIT_REGISTER = 'nexbrowser.short_ip.submit_register';
@@ -85,7 +85,7 @@ export const SIGNAL_ACCOUNT_RISK = 'account_risk';
 
 export const RUNTIME_STATE_SHORT_IP = 'nexbrowser.short_ip.runtime';
 export const PERSISTENT_DATA_KEY_NEXBROWSER = 'nexbrowser';
-export const NEXBROWSER_ACCOUNT_PLUGIN_ID = 'nexbrowser';
+export const NEXBROWSER_ACCOUNT_PLUGIN_ID = 'node_fetch';
 
 // NexBrowser settings
 export const MODULE_SETTING_API_BASE_URL = 'apiBaseUrl';
@@ -101,19 +101,19 @@ export const MODULE_SETTING_NEXBROWSER_ACTIVITY_CLAIMED_FILTERS =
   'nexbrowserActivityClaimedFilters';
 
 // NexBrowser account fields
-export const ACCOUNT_FIELD_NEXBROWSER_REGISTRATION_STATUS = 'registration_status';
-export const ACCOUNT_FIELD_NEXBROWSER_PASSWORD = 'password';
-export const ACCOUNT_FIELD_NEXBROWSER_UID = 'uid';
-export const ACCOUNT_FIELD_NEXBROWSER_TEAM_ID = 'team_id';
-export const ACCOUNT_FIELD_NEXBROWSER_TOKEN = 'token';
-export const ACCOUNT_FIELD_NEXBROWSER_DEVICE_NAME = 'device_name';
-export const ACCOUNT_FIELD_NEXBROWSER_DEVICE_ID = 'device_id';
-export const ACCOUNT_FIELD_NEXBROWSER_ACTIVITY_CLAIMED = 'activity_claimed';
-export const ACCOUNT_FIELD_NEXBROWSER_LAST_ORDER_ID = 'last_order_id';
-export const ACCOUNT_FIELD_NEXBROWSER_QUOTA_TOTAL = 'quota_total';
-export const ACCOUNT_FIELD_NEXBROWSER_QUOTA_USED = 'quota_used';
-export const ACCOUNT_FIELD_NEXBROWSER_REGISTERED_AT = 'registered_at';
-export const ACCOUNT_FIELD_NEXBROWSER_LAST_EXTRACTED_AT = 'last_extracted_at';
+export const ACCOUNT_FIELD_NEXBROWSER_REGISTRATION_STATUS = 'nexbrowserRegistrationStatus';
+export const ACCOUNT_FIELD_NEXBROWSER_PASSWORD = 'nexbrowserPassword';
+export const ACCOUNT_FIELD_NEXBROWSER_UID = 'nexbrowserUid';
+export const ACCOUNT_FIELD_NEXBROWSER_TEAM_ID = 'nexbrowserTeamId';
+export const ACCOUNT_FIELD_NEXBROWSER_TOKEN = 'nexbrowserToken';
+export const ACCOUNT_FIELD_NEXBROWSER_DEVICE_NAME = 'nexbrowserDeviceName';
+export const ACCOUNT_FIELD_NEXBROWSER_DEVICE_ID = 'nexbrowserDeviceId';
+export const ACCOUNT_FIELD_NEXBROWSER_ACTIVITY_CLAIMED = 'nexbrowserActivityClaimed';
+export const ACCOUNT_FIELD_NEXBROWSER_LAST_ORDER_ID = 'nexbrowserLastOrderId';
+export const ACCOUNT_FIELD_NEXBROWSER_QUOTA_TOTAL = 'nexbrowserQuotaTotal';
+export const ACCOUNT_FIELD_NEXBROWSER_QUOTA_USED = 'nexbrowserQuotaUsed';
+export const ACCOUNT_FIELD_NEXBROWSER_REGISTERED_AT = 'nexbrowserRegisteredAtUnixMilli';
+export const ACCOUNT_FIELD_NEXBROWSER_LAST_EXTRACTED_AT = 'nexbrowserLastExtractedAtUnixMilli';
 
 export const NEXBROWSER_REGISTRATION_PENDING = 'pending';
 export const NEXBROWSER_REGISTRATION_REGISTERED = 'registered';
@@ -124,10 +124,10 @@ export const NEXBROWSER_ACTIVITY_CLAIMED = 'true';
 export const CAPTCHA_SOLVE_TIMEOUT_SECONDS = 600;
 export const CAPTCHA_CHALLENGE_URL = 'http://127.0.0.1:45535/';
 
-export const DEFAULT_API_BASE_URL = 'https://api.nexbrowser.com';
+export const DEFAULT_API_BASE_URL = 'https://api.nexbrowser.net';
 export const DEFAULT_APP_VERSION = '2.0.7';
 export const DEFAULT_COUNTRY_CODE = 'US';
 export const DEFAULT_NUM_PER_ACCOUNT = 10;
-export const DEFAULT_ORDER_TIMEOUT_SECONDS = 120;
+export const DEFAULT_ORDER_TIMEOUT_SECONDS = 60;
 export const DEFAULT_ORDER_POLL_SECONDS = 3;
 export const DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS = 120;

@@ -5,6 +5,8 @@ import {
   browserFill,
   browserOpenURL,
   buildAccountPoolRequest,
+  accountPoolListCloudflareDomains,
+  accountPoolDeleteOutlookWithAliases,
   controlNodesInitBrowser,
   releaseTaskAccounts,
   resolveAccountPool,
@@ -102,6 +104,35 @@ const EMAIL_DOMAIN_PATTERN =
   /@([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)/i;
 
 export type ReauthorizeSpecialPage = '' | 'consent' | 'callback';
+
+export class OutlookExternalRecoveryDeletedError extends Error {
+  readonly email: string;
+  readonly recoveryDomain: string;
+  readonly deletedAliases: number;
+  constructor(input: { email: string; recoveryDomain: string; deletedAliases: number }) {
+    super(`Outlook account recovery domain is external: ${input.recoveryDomain}`);
+    this.name = 'OutlookExternalRecoveryDeletedError';
+    this.email = input.email;
+    this.recoveryDomain = input.recoveryDomain;
+    this.deletedAliases = input.deletedAliases;
+  }
+}
+
+function checkExternalRecoveryDomain(account: AccountRecord, probe: OutlookPageProbe): OutlookExternalRecoveryDeletedError | null {
+  let domains: string[];
+  try {
+    domains = accountPoolListCloudflareDomains().domains;
+  } catch (err) {
+    if (String(err instanceof Error ? err.message : err).includes('cloudflare domains are not configured')) return null;
+    throw err;
+  }
+  if (domains.length === 0) return null;
+  const match = outlookReauthorizeExternalRecoveryDomain(probe, domains, account.email);
+  if (!match.external) return null;
+  const deleted = accountPoolDeleteOutlookWithAliases(account.id);
+  setStateString(STATE_REAUTH_DELETED_ACCOUNT, account.email);
+  return new OutlookExternalRecoveryDeletedError({ email: account.email, recoveryDomain: match.domain, deletedAliases: deleted.deletedAliases });
+}
 
 export function outlookReauthorizePageForProbe(probe: OutlookPageProbe): ReauthorizeSpecialPage {
   if (isMicrosoftCallbackURL(probe.url)) {
@@ -504,7 +535,6 @@ export function executeOutlookReauthorizeVerifyIdentity(req: NodeRequest): NodeO
     let mailbox: AccountRecord | null = null;
     let codeRequestedAtMs = 0;
     let proofSkipAttempted = false;
-    let mismatchError: VerificationEmailMismatchError | null = null;
 
     const getVerificationEmail = (): string => {
       if (!verificationEmail) {
@@ -525,10 +555,11 @@ export function executeOutlookReauthorizeVerifyIdentity(req: NodeRequest): NodeO
       return advanceReauthorize({
         [PAGE.PROOF_TILES]: () => outlookSelectEmailProofTile(),
         [PAGE.VERIFY_EMAIL]: () => {
+          const externalRecovery = checkExternalRecoveryDomain(account, probeCurrentPage());
+          if (externalRecovery) throw externalRecovery;
           const target = getVerificationEmail();
           codeRequestedAtMs = runtimeNow().unixMs;
-          try {
-            const node = getStoredBrowserNode();
+          const node = getStoredBrowserNode();
             browserFill('#proof-confirmation-email-input', target, node);
             appendLog('info', `输入验证恢复邮箱:${target}。`);
             let rejected = false;
@@ -551,12 +582,6 @@ export function executeOutlookReauthorizeVerifyIdentity(req: NodeRequest): NodeO
             if (!tr.matched) {
               throw transitionTimeoutError(tr.observation);
             }
-          } catch (err) {
-            if (err instanceof VerificationEmailMismatchError) {
-              mismatchError = err;
-            }
-            throw err;
-          }
         },
         [PAGE.LOGIN_CODE]: () => {
           const reqAt = codeRequestedAtMs || runtimeNow().unixMs;
@@ -608,8 +633,13 @@ export function executeOutlookReauthorizeVerifyIdentity(req: NodeRequest): NodeO
         },
       });
     } catch (err) {
+      if (err instanceof OutlookExternalRecoveryDeletedError) {
+        return { status: 'complete', signal: SIGNAL_OUTLOOK_REAUTHORIZE_ACCOUNT_DELETED, data: { email: err.email, recoveryDomain: err.recoveryDomain, deletedAliases: err.deletedAliases } };
+      }
       if (err instanceof VerificationEmailMismatchError) {
         capturePage(err.probe, '恢复邮箱不匹配');
+        const externalRecovery = checkExternalRecoveryDomain(account, err.probe);
+        if (externalRecovery) return { status: 'complete', signal: SIGNAL_OUTLOOK_REAUTHORIZE_ACCOUNT_DELETED, data: { email: externalRecovery.email, recoveryDomain: externalRecovery.recoveryDomain, deletedAliases: externalRecovery.deletedAliases } };
         return failedOutcome(err);
       }
       throw err;

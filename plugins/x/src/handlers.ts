@@ -1105,7 +1105,16 @@ const WRAPPED_HANDLERS: Record<string, (task: TaskLike) => NodeOutcome> = {
 };
 
 export function executeNode(req: NodeRequest): NodeOutcome {
-  const task = (req.task as TaskLike | undefined) ?? {};
+  const rawTask = (req.task as TaskLike | undefined) ?? {};
+  const task: TaskLike = {
+    ...rawTask,
+    runWorkerId: req.workerId ?? rawTask.runWorkerId,
+    executionId: req.executionId ?? rawTask.executionId,
+    parentTaskId: req.parentTaskId ?? rawTask.parentTaskId,
+    runGeneration: req.runGeneration ?? rawTask.runGeneration,
+    runIndex: req.runIndex ?? rawTask.runIndex,
+    batchAccount: req.batchAccount ?? rawTask.batchAccount,
+  };
   const handler = String(req.handler ?? '').trim();
   if (handler === HANDLER_COMPLETE) {
     return executeComplete(task);
