@@ -1,6 +1,6 @@
 # 网络、浏览器与会话 API 参考
 
-本文档涵盖以下 6 个命名空间共 **76 项**主机能力：`http` (1)、`protocol` (5)、`proxy` (10)、`browser` (38)、`controlNodes` (12)、`webSession` (10)。
+本文档涵盖以下 6 个命名空间共 **94 项**主机能力：`http` (1)、`protocol` (5)、`proxy` (10)、`browser` (56)、`controlNodes` (12)、`webSession` (10)。
 
 ---
 
@@ -335,15 +335,18 @@ try {
 
 ---
 
-## 4. `browser` 命名空间（38 项）
+## 4. `browser` 命名空间（56 项）
 
-需声明 `"browser"`。所有方法均通过可选的 `node` 对象（`ControlNode`，如省略则回退读取当前运行线程绑定的活动浏览器节点）定位目标控制节点。
+需声明 `"browser"`。所有方法均通过可选的 `node` 对象（`ControlNode`，如省略则回退读取当前运行线程绑定的活动浏览器节点）定位目标控制节点。全量清空整个浏览器档案的 `ClearWebSession` 仅在底座档案管理中执行；插件按明确域名清理站点数据请使用 `browser.clearCookies` / `browser.removeLocalStorage` / `webSession.saveWithRemovedSites`，且全部操作严格受 `ownerScope` 租户隔离约束。
 
-### 导航与输入控制（12 项）
+### 导航与输入控制（15 项）
 - `browser.openURL`：`am.browser.openURL({ node?, url: string })` -> `{ url, title, status, followedContext }`
 - `browser.openURLNoWait`：`am.browser.openURLNoWait({ node?, url: string })` -> `{ url, title, status, followedContext }`
 - `browser.goBack`：`am.browser.goBack({ node? })` -> `{ url, title, status, followedContext }`
 - `browser.click`：`am.browser.click({ node?, request: { selector?: string; text?: string; pattern?: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
+- `browser.clickAndFollow`：`am.browser.clickAndFollow({ node?, request: { selector?: string; text?: string; pattern?: string; method?: 'dom' | 'native' | 'human' | 'vnc' }; timeoutMs?: number })` -> `{ url, title, status, followedContext }`（传入 `timeoutMs > 0` 时使用显式超时）
+- `browser.captureFollowContext`：`am.browser.captureFollowContext({ node? })` -> `{ sourceTabId: string; beforeUrl: string }`
+- `browser.restoreFollowContext`：`am.browser.restoreFollowContext({ node?, source: { sourceTabId: string; beforeUrl: string } })` -> `{ url, title, status, followedContext }`
 - `browser.fill`：`am.browser.fill({ node?, selector: string; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
 - `browser.append`：`am.browser.append({ node?, selector: string; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
 - `browser.fillFirst`：`am.browser.fillFirst({ node?, selectors: string[]; value: string })` -> `{ url, tagName, id, name, text, value, valueLength }`
@@ -353,14 +356,15 @@ try {
 - `browser.selectOption`：`am.browser.selectOption({ node?, request: { selector: string; value?: string; label?: string; pattern?: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
 - `browser.submitForm`：`am.browser.submitForm({ node?, request: { selector: string; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, tagName, id, name, text, value, valueLength }`
 
-### DOM 查询与页面状态采集（5 项）
+### DOM 查询与页面状态采集（6 项）
 - `browser.getState`：`am.browser.getState({ node? })` -> `{ url, pendingUrl, title, readyState, text, lastNavigationError, lastNavigationErrorUrl, navigationHistory }`
 - `browser.getNetworkState`：`am.browser.getNetworkState({ node?, idleMs?: number })` -> `{ url, title, status, pendingRequests, idleForMs, idle, requests }`
 - `browser.getNetworkRequests`：`am.browser.getNetworkRequests({ node?, idleMs?: number; limit?: number })` -> `{ url, title, status, pendingRequests, idleForMs, idle, requests: Array<{ url, method, status, finished, failed }> }`
+- `browser.getEnvironmentDiagnostics`：`am.browser.getEnvironmentDiagnostics({ node? })` -> `BrowserEnvironmentDiagnostics`（包含浏览器版本、二进制摘要、Runtime/Agent 架构、UA、平台、语言、时区、屏幕/视口尺寸、WebGL 与可用字体等诊断信息）
 - `browser.getHTML`：`am.browser.getHTML({ node?, maxLength?: number })` -> `{ url, title, readyState, html, htmlLength, truncated }`
 - `browser.screenshot`：`am.browser.screenshot({ node? })` -> `{ format: string; data: string }`（`data` 为 Base64 图片字节）
 
-### 页面上下文请求、Cookie 与会话存储（7 项）
+### 页面上下文请求、Cookie 与会话存储（11 项）
 - `browser.pageFetch`：`am.browser.pageFetch({ node?, request: { url: string; method?: string; headers?: Record<string, string>; body?: string; credentials?: string; redirect?: string; maxTextLength?: number; cookieHeaders?: Record<string, string>; languageHeader?: string; timeoutMs?: number } })` -> `{ url, status, statusText, type, ok, redirected, headers, text, textLength, truncated, json }`
 - `browser.fetchJSON`：`am.browser.fetchJSON({ node?, request: { url: string; method?: string; headers?: Record<string, string>; storageHeaders?: Record<string, { storageKey: string; jsonField?: string }>; body?: string; authStorageOrigin?: string; authStorageKey?: string; requireSameOrigin?: boolean; timeoutMs?: number } })` -> `{ url: string; statusCode: number; ok: boolean; body?: Record<string, unknown>; text?: string }`
 - `browser.setCookie`：`am.browser.setCookie({ node?, name: string; value: string; maxAge?: number })` -> `{ url, name, value }`
@@ -368,6 +372,10 @@ try {
 - `browser.removeLocalStorage`：`am.browser.removeLocalStorage({ node?, origin: string; key: string })` -> `null`
 - `browser.exportWebSession`：`am.browser.exportWebSession({ node? })` -> `WebSessionSnapshot`
 - `browser.importWebSession`：`am.browser.importWebSession({ node?, snapshot: WebSessionSnapshot })` -> `null`
+- `browser.exportBrowserPlaces`：`am.browser.exportBrowserPlaces({ node? })` -> `{ bookmarks?: BrowserBookmark[]; history?: BrowserHistoryEntry[] }`
+- `browser.waitControlNodeReady`：`am.browser.waitControlNodeReady({ node? })` -> `null`（等待目标控制节点就绪，受 `ownerScope` 租户隔离约束）
+- `browser.ensureLoopbackPage`：`am.browser.ensureLoopbackPage({ node?, url: string })` -> `{ url?, origin?, opened?, address?, status? }`
+- `browser.prepareChallengePageContext`：`am.browser.prepareChallengePageContext({ node?, pageMode?: string; url?: string })` -> `{ pageMode, requestedUrl, currentUrl, origin, status }`
 
 ### 代理、扩展动作与坐标操作（7 项）
 - `browser.setProxy`：`am.browser.setProxy({ node?, proxy: Record<string, unknown> })` -> `null`
@@ -376,15 +384,25 @@ try {
 - `browser.clickPoint`：`am.browser.clickPoint({ node?, request: { x: number; y: number; coordinateSpace?: 'viewport' | 'screen'; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, title, status, followedContext }`
 - `browser.hoverPoint`：`am.browser.hoverPoint({ node?, request: { selector?: string; text?: string; pattern?: string; x?: number; y?: number; durationMs?: number } })` -> `{ x: number; y: number }`
 - `browser.wheel`：`am.browser.wheel({ node?, request: { x?: number; y?: number; deltaX?: number; deltaY?: number; durationMs?: number } })` -> `{ x: number; y: number; deltaX: number; deltaY: number }`
-- `browser.locateElement`：`am.browser.locateElement({ node?, query: { selector?: string; text?: string; pattern?: string; visibleAncestor?: boolean; requireClickable?: boolean; timeoutMs?: number } })` -> `{ url, viewportX, viewportY, viewportLeft, viewportTop, screenX, screenY, screenLeft, screenTop, width, height, visible, enabled, clickable }`
+- `browser.locateElement`：`am.browser.locateElement({ node?, query: { selector?: string; text?: string; pattern?: string; visibleAncestor?: boolean; requireClickable?: boolean; timeoutMs?: number } })` -> `{ url, viewportX, viewportY, viewportLeft, viewportTop, screenX, screenY, screenLeft, screenTop, width, height, visible, enabled, clickable, element?: { url, tagName, id, name, text, value, valueLength } }`
 
-### 验证码求解、嵌套 Frame 与扩展调用（7 项）
+### 验证码求解、嵌套 Frame 与扩展调用（17 项）
+- `browser.prepareTurnstile`：`am.browser.prepareTurnstile({ node?, siteKey: string })` -> `null`
 - `browser.solveTurnstile`：`am.browser.solveTurnstile({ node?, request: { mode: 'existing_page' | 'prepared_widget'; presentation?: 'embedded' | 'popup'; popupSelector?: string; allowNotPresent?: boolean; appearanceTimeoutMs?: number; challengeObserved?: boolean; clickMethod: 'dom' | 'native' | 'human' | 'vnc'; siteKey?: string; allowedOrigin?: string; timeoutMs?: number; maxClicks?: number } })` -> `{ url, token, tokenLength, phase, mode, classification, acceptance, requestedMethod, actualInteraction, interacted, frameCount, clickAttempts, effectiveClickAttempts, rejectedCount, generations, actionCompleted, verifyingObserved, transitionObserved, firstTransitionMs, tokenReadyMs, phaseEvents }`（`mode` 与 `clickMethod` 必填；`existing_page` 严禁传 `siteKey`/`allowedOrigin` 且成功后清空 `token`，需按 `phase === 'token_ready'` 判定；`prepared_widget` 必填 `siteKey`/`allowedOrigin`；`popup` 必填 `popupSelector`；整页无响应框挑战与人工接管详见 [Cloudflare 验证与人工手动接管指南](../guides/cloudflare-and-manual-takeover.md)）
+- `browser.prepareRecaptchaV2`：`am.browser.prepareRecaptchaV2({ node?, siteKey: string })` -> `{ url?, status?, apiLoadAttempt? }`
+- `browser.getRecaptchaToken`：`am.browser.getRecaptchaToken({ node? })` -> `{ url?, token?, tokenLength?, frameCount?, challengeFrameCount?, selector? }`
+- `browser.clickRecaptchaCheckbox`：`am.browser.clickRecaptchaCheckbox({ node? })` -> `{ url?, frameUrl?, state?, clicked?, frameCount?, timing? }`
+- `browser.captureRecaptchaGrid`：`am.browser.captureRecaptchaGrid({ node? })` -> `BrowserRecaptchaGridChallenge`（包含 `found, status?, challengeId?, gridId?, tileURLs?: string[], url?, frameUrl?, prompt?, errorText?, errorType?, rows?, cols?, selected?, dynamic?, imageBase64?, imageSource?, imageWidth?, imageHeight?, timing?`）
+- `browser.clickRecaptchaGridCells`：`am.browser.clickRecaptchaGridCells({ node?, challenge: BrowserRecaptchaGridChallenge; cells: number[]; clickVerify?: boolean; dynamic?: boolean })` -> `BrowserRecaptchaGridClickResult`
+- `browser.reloadRecaptchaGrid`：`am.browser.reloadRecaptchaGrid({ node?, challenge: BrowserRecaptchaGridChallenge })` -> `BrowserRecaptchaGridClickResult`
 - `browser.solveRecaptchaV2`：`am.browser.solveRecaptchaV2({ node?, request: { siteKey?: string; pageMode?: 'current_page' | 'navigate_page' | 'loopback_page'; pageUrl?: string; timeoutMs?: number; initialWaitMs?: number; pollIntervalMs?: number; maxRounds?: number; maxAttempts?: number; stopAfterRounds?: number; allowNotPresent?: boolean }; profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ provider?, completionReason?, rejectReason?, message?, pageMode?, requestedUrl?, currentUrl?, currentOrigin?, token?, tokenLength?, interacted?, frameCount?, rounds?, attempts?, pageDurationMs?, prepareDurationMs?, inferenceDurationMs?, durationMs?, timing? }`
+- `browser.getHcaptchaToken`：`am.browser.getHcaptchaToken({ node? })` -> `{ url, token, checked, present, challengeVisible }`
+- `browser.captureHcaptchaChallenge`：`am.browser.captureHcaptchaChallenge({ node? })` -> `HcaptchaChallenge`
+- `browser.refreshHcaptchaChallenge`：`am.browser.refreshHcaptchaChallenge({ node?, challengeId: string })` -> `{ refreshed: boolean }`
 - `browser.solveHcaptcha`：`am.browser.solveHcaptcha({ node?, request: { pageMode?: 'current_page' | 'navigate_page'; pageUrl?: string; timeoutMs?: number; recognitionTimeoutMs?: number; pollIntervalMs?: number; maxRounds?: number; stopAfterRounds?: number; allowNotPresent?: boolean; refreshUnsupported?: boolean; maxRefreshes?: number; keepWaitingWhenClosed?: boolean } })` -> `{ type: 'hcaptcha', phase: string; rejectReason?: string; token?: string; rounds: number; attempts: number; durationMs: number; message?: string }`
 - `browser.inspectHcaptcha`：`am.browser.inspectHcaptcha({ node?, request?: { pageMode?: 'current_page' | 'navigate_page'; pageUrl?: string; timeoutMs?: number; recognitionTimeoutMs?: number; pollIntervalMs?: number; maxRounds?: number; stopAfterRounds?: number; allowNotPresent?: boolean; refreshUnsupported?: boolean; maxRefreshes?: number; keepWaitingWhenClosed?: boolean } })` -> `{ result: CaptchaChallengeResult; challenge: HcaptchaChallenge }`
-- `browser.frames.inspect`：`am.browser.frames.inspect({ node?, request: { hostname?: string; includeSubdomains?: boolean; selectors?: string[]; maxTextLength?: number } })` -> `{ url, frameCount, frames: Array<{ url, readable, text, matchedSelectors, viewportWidth, viewportHeight, targetFound, targetSelector, targetX, targetY, targetWidth, targetHeight }> }`
-- `browser.frames.click`：`am.browser.frames.click({ node?, request: { hostname: string; includeSubdomains?: boolean; selectors?: string[]; method: 'dom' | 'native' | 'human' | 'vnc'; fallbackX?: number; fallbackY?: number; allowFallback?: boolean; fallbackMinWidth?: number; fallbackMaxWidth?: number; fallbackMinHeight?: number; fallbackMaxHeight?: number; screenAnchor?: string; screenOffsetX?: number; screenOffsetY?: number; screenCenterY?: boolean } })` -> `{ url, frameUrl, frameCount, clicked, targetFound, targetSelector, x, y, frameWidth, frameHeight }`
+- `browser.frames.inspect`：`am.browser.frames.inspect({ node?, request: { hostname?: string; includeSubdomains?: boolean; selectors?: string[]; maxTextLength?: number; targetIds?: string[]; excludedTargetIds?: string[] } })` -> `{ url, frameCount, frames: Array<{ url, readable, text, matchedSelectors, viewportWidth, viewportHeight, targetFound, targetSelector, targetX, targetY, targetWidth, targetHeight, targetId?, lifecycleId? }> }`
+- `browser.frames.click`：`am.browser.frames.click({ node?, request: { hostname: string; includeSubdomains?: boolean; selectors?: string[]; method: 'dom' | 'native' | 'human' | 'vnc'; fallbackX?: number; fallbackY?: number; allowFallback?: boolean; fallbackMinWidth?: number; fallbackMaxWidth?: number; fallbackMinHeight?: number; fallbackMaxHeight?: number; screenAnchor?: string; screenOffsetX?: number; screenOffsetY?: number; screenCenterY?: boolean; targetIds?: string[]; excludedTargetIds?: string[] } })` -> `{ url, frameUrl, frameCount, clicked, targetFound, targetSelector, x, y, frameWidth, frameHeight }`
 - `browser.addons.call`：
   - 列表查询：`am.browser.addons.call({ node?, action: 'list'; types?: string[]; includeBuiltins?: boolean })` -> `BrowserAddonInfo[]`
   - 启停扩展：`am.browser.addons.call({ node?, action: 'setEnabled'; addonId: string; enabled: boolean })` -> `BrowserAddonInfo`

@@ -119,7 +119,7 @@
 
 ## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（27 个宿主命名空间，223 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
+- **区分 `manifest.capabilities`（27 个宿主命名空间，252 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
   - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 27 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 21 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **11 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。

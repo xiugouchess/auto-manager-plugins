@@ -8,7 +8,7 @@
 
 ### `withMockAm` 与 `loadPluginForTest` 用法
 
-`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与异步/同步回调，并在回调执行期间向 `globalThis.am` 安装冻结的模拟运行时（覆盖全部 27 个能力命名空间与 223 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
+`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与异步/同步回调，并在回调执行期间向 `globalThis.am` 安装冻结的模拟运行时（覆盖全部 27 个能力命名空间与 252 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
 
 ```ts
 import test from 'node:test';
@@ -68,7 +68,7 @@ npm test
 
 `npm test` 会在全部单元测试完成后自动执行全仓语义契约门禁 `node --import tsx ./scripts/verify-contracts.mjs`，校验全部 14 个插件 / 54 个工作流的唯一 ID/handler/`accountPluginId`/`publicId`、显式 `moduleId`/`executionKind`/`lifecycle`、transition 闭环与无重边、`settingsSchema` 与 `defaultConfig().module` 对齐、`inputMapping` 与跨插件 `nodeRef` 导出契约、`accountFields` 归属去重、受控 `am.*` 能力声明及 `browserExecuteAction` 动作白名单。
 
-`@am/sdk/testing` 内置与宿主机一致的 27 个命名空间、223 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
+`@am/sdk/testing` 内置与宿主机一致的 27 个命名空间、252 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
 
 ---
 

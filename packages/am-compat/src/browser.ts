@@ -340,6 +340,131 @@ export function browserAddonsSetEnabled(
   }) as Record<string, unknown>;
 }
 
+export function browserGetEnvironmentDiagnostics(node?: ControlNode): Record<string, unknown> {
+  return am.browser.getEnvironmentDiagnostics(nodePayload(node)) as unknown as Record<string, unknown>;
+}
+
+export function browserClickAndFollow(
+  request: BrowserClickRequest | string,
+  timeoutMs?: number,
+  node?: ControlNode,
+): BrowserActionResult {
+  const reqObj = typeof request === 'string' ? { selector: request } : request;
+  const payload: {
+    node?: ControlNode;
+    request: BrowserClickRequest;
+    timeoutMs?: number;
+  } = {
+    ...nodePayload(node),
+    request: reqObj,
+  };
+  if (timeoutMs !== undefined) {
+    payload.timeoutMs = timeoutMs;
+  }
+  return am.browser.clickAndFollow(payload) as unknown as BrowserActionResult;
+}
+
+export function browserCaptureFollowContext(node?: ControlNode): { sourceTabId: string; beforeUrl: string } {
+  return am.browser.captureFollowContext(nodePayload(node));
+}
+
+export function browserRestoreFollowContext(
+  source: { sourceTabId: string; beforeUrl: string },
+  node?: ControlNode,
+): BrowserActionResult {
+  return am.browser.restoreFollowContext({ ...nodePayload(node), source }) as unknown as BrowserActionResult;
+}
+
+export function browserEnsureLoopbackPage(
+  url: string,
+  node?: ControlNode,
+): Record<string, unknown> {
+  return am.browser.ensureLoopbackPage({ ...nodePayload(node), url }) as Record<string, unknown>;
+}
+
+export function browserPrepareChallengePageContext(
+  pageMode?: string,
+  url?: string,
+  node?: ControlNode,
+): Record<string, unknown> {
+  return am.browser.prepareChallengePageContext({
+    ...nodePayload(node),
+    ...(pageMode !== undefined ? { pageMode } : {}),
+    ...(url !== undefined ? { url } : {}),
+  }) as unknown as Record<string, unknown>;
+}
+
+export function browserPrepareTurnstile(siteKey: string, node?: ControlNode): void {
+  am.browser.prepareTurnstile({ ...nodePayload(node), siteKey });
+}
+
+export function browserPrepareRecaptchaV2(
+  siteKey: string,
+  node?: ControlNode,
+): Record<string, unknown> {
+  return am.browser.prepareRecaptchaV2({ ...nodePayload(node), siteKey }) as Record<string, unknown>;
+}
+
+export function browserGetRecaptchaToken(node?: ControlNode): Record<string, unknown> {
+  return am.browser.getRecaptchaToken(nodePayload(node)) as Record<string, unknown>;
+}
+
+export function browserClickRecaptchaCheckbox(node?: ControlNode): Record<string, unknown> {
+  return am.browser.clickRecaptchaCheckbox(nodePayload(node)) as Record<string, unknown>;
+}
+
+export function browserCaptureRecaptchaGrid(node?: ControlNode): Record<string, unknown> {
+  return am.browser.captureRecaptchaGrid(nodePayload(node)) as unknown as Record<string, unknown>;
+}
+
+export function browserClickRecaptchaGridCells(
+  challenge: Record<string, unknown>,
+  cells: number[],
+  options?: { clickVerify?: boolean; dynamic?: boolean },
+  node?: ControlNode,
+): Record<string, unknown> {
+  return am.browser.clickRecaptchaGridCells({
+    ...nodePayload(node),
+    challenge: challenge as unknown as Parameters<typeof am.browser.clickRecaptchaGridCells>[0]['challenge'],
+    cells,
+    ...(options?.clickVerify !== undefined ? { clickVerify: options.clickVerify } : {}),
+    ...(options?.dynamic !== undefined ? { dynamic: options.dynamic } : {}),
+  }) as Record<string, unknown>;
+}
+
+export function browserReloadRecaptchaGrid(
+  challenge: Record<string, unknown>,
+  node?: ControlNode,
+): Record<string, unknown> {
+  return am.browser.reloadRecaptchaGrid({
+    ...nodePayload(node),
+    challenge: challenge as unknown as Parameters<typeof am.browser.reloadRecaptchaGrid>[0]['challenge'],
+  }) as Record<string, unknown>;
+}
+
+export function browserGetHcaptchaToken(node?: ControlNode): Record<string, unknown> {
+  return am.browser.getHcaptchaToken(nodePayload(node)) as unknown as Record<string, unknown>;
+}
+
+export function browserCaptureHcaptchaChallenge(node?: ControlNode): Record<string, unknown> {
+  return am.browser.captureHcaptchaChallenge(nodePayload(node)) as unknown as Record<string, unknown>;
+}
+
+export function browserRefreshHcaptchaChallenge(
+  challengeId: string,
+  node?: ControlNode,
+): { refreshed: boolean } {
+  return am.browser.refreshHcaptchaChallenge({ ...nodePayload(node), challengeId });
+}
+
+export function browserExportBrowserPlaces(node?: ControlNode): Record<string, unknown> {
+  return am.browser.exportBrowserPlaces(nodePayload(node)) as Record<string, unknown>;
+}
+
+export function browserWaitControlNodeReady(node?: ControlNode): void {
+  am.browser.waitControlNodeReady(nodePayload(node));
+}
+
 // --- ControlNodes wrappers ---
 
 export function controlNodesAcquire(request: Record<string, unknown>): ControlNode {

@@ -63,11 +63,208 @@ export interface ProxyCapability {
   listResinCountries(params?: Record<string, unknown>): unknown;
   listResinSubscriptions(params?: Record<string, unknown>): unknown;
 }
+export interface BrowserEnvironmentDiagnostics {
+  url: string;
+  browserName?: string;
+  browserVersion?: string;
+  browserProject?: string;
+  browserBinarySha256?: string;
+  browserBinaryPath?: string;
+  runtimeSource?: string;
+  runtimeArch?: string;
+  agentSource?: string;
+  agentArch?: string;
+  agentTransport?: string;
+  userAgent?: string;
+  platform?: string;
+  oscpu?: string;
+  language?: string;
+  languages?: string[];
+  timezone?: string;
+  hardwareConcurrency?: number;
+  deviceMemory?: number;
+  screenWidth?: number;
+  screenHeight?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  devicePixelRatio?: number;
+  colorDepth?: number;
+  webdriver: boolean;
+  webglVendor?: string;
+  webglRenderer?: string;
+  webglVersion?: string;
+  availableFonts?: string[];
+  runtimeError?: string;
+}
+export interface BrowserFollowContext {
+  sourceTabId: string;
+  beforeUrl: string;
+}
+export interface BrowserLoopbackPageResult {
+  url?: string;
+  origin?: string;
+  opened?: boolean;
+  address?: string;
+  status?: string;
+}
+export interface BrowserChallengePageContextResult {
+  pageMode: string;
+  requestedUrl: string;
+  currentUrl: string;
+  origin: string;
+  status: string;
+}
+export interface BrowserRecaptchaPrepareResult {
+  url?: string;
+  status?: string;
+  apiLoadAttempt?: number;
+}
+export interface BrowserRecaptchaTokenResult {
+  url?: string;
+  token?: string;
+  tokenLength?: number;
+  frameCount?: number;
+  challengeFrameCount?: number;
+  selector?: string;
+}
+export interface BrowserRecaptchaActionTiming {
+  durationMs?: number;
+  frameLookupMs?: number;
+  targetWaitMs?: number;
+  postClickWaitMs?: number;
+  imageMs?: number;
+  cellClickMs?: number;
+  cellPauseMs?: number;
+  selectionWaitMs?: number;
+  dynamicWaitMs?: number;
+  verifyMs?: number;
+  reloadMs?: number;
+}
+export interface BrowserRecaptchaCheckboxResult {
+  url?: string;
+  frameUrl?: string;
+  state?: string;
+  clicked?: boolean;
+  frameCount?: number;
+  timing?: BrowserRecaptchaActionTiming;
+}
+export interface BrowserRecaptchaGridChallenge {
+  found: boolean;
+  status?: string;
+  challengeId?: string;
+  gridId?: string;
+  tileURLs?: string[];
+  url?: string;
+  frameUrl?: string;
+  prompt?: string;
+  errorText?: string;
+  errorType?: string;
+  rows?: number;
+  cols?: number;
+  selected?: number;
+  dynamic?: boolean;
+  imageBase64?: string;
+  imageSource?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  timing?: BrowserRecaptchaActionTiming;
+}
+export interface BrowserRecaptchaGridClickResult {
+  stale?: boolean;
+  url?: string;
+  frameUrl?: string;
+  rows?: number;
+  cols?: number;
+  cells?: number[];
+  clicked?: number;
+  selected?: number;
+  verifyClick?: boolean;
+  reloadClick?: boolean;
+  dynamicUpdated?: boolean;
+  timing?: BrowserRecaptchaActionTiming;
+}
+export interface HcaptchaTokenState {
+  url: string;
+  token: string;
+  checked: boolean;
+  present: boolean;
+  challengeVisible: boolean;
+}
+export interface HcaptchaChallenge {
+  found: boolean;
+  status: string;
+  challengeId: string;
+  url: string;
+  frameUrl: string;
+  kind: string;
+  prompt: string;
+  rows: number;
+  cols: number;
+  imageBase64: string;
+  imageHash?: string;
+  exampleImageBase64?: string;
+  imageWidth: number;
+  imageHeight: number;
+  rect: { x: number; y: number; width: number; height: number };
+  submitLabel: string;
+  crumbs: number;
+  currentCrumb: number;
+  errorText?: string;
+  refresh?: { x: number; y: number };
+  dynamic: boolean;
+  frames?: string[];
+  frameTimesMs?: number[];
+}
+export interface BrowserBookmark {
+  guid: string;
+  parentGuid: string;
+  type: number;
+  index: number;
+  title?: string;
+  url?: string;
+  dateAdded: number;
+  lastModified: number;
+}
+export interface BrowserHistoryEntry {
+  id: string;
+  url: string;
+  title?: string;
+  visitTime: number;
+  visitType: number;
+}
+export interface BrowserPlacesSnapshot {
+  bookmarks?: BrowserBookmark[];
+  history?: BrowserHistoryEntry[];
+}
+export interface BrowserElementResult {
+  url: string;
+  tagName: string;
+  id: string;
+  name: string;
+  text: string;
+  value: string;
+  valueLength: number;
+}
+export interface BrowserActionResult {
+  url: string;
+  title: string;
+  status: string;
+  followedContext: boolean;
+}
+export interface BrowserClickRequest {
+  selector?: string;
+  text?: string;
+  pattern?: string;
+  method?: 'dom' | 'native' | 'human' | 'vnc' | string;
+}
 export interface BrowserCapability {
   openURL(params?: Record<string, unknown>): unknown;
   openURLNoWait(params?: Record<string, unknown>): unknown;
   goBack(params?: Record<string, unknown>): unknown;
   click(params?: Record<string, unknown>): unknown;
+  clickAndFollow(params: { node?: Record<string, unknown>; request: BrowserClickRequest; timeoutMs?: number }): BrowserActionResult;
+  captureFollowContext(params?: { node?: Record<string, unknown> }): BrowserFollowContext;
+  restoreFollowContext(params: { node?: Record<string, unknown>; source: BrowserFollowContext }): BrowserActionResult;
   fill(params?: Record<string, unknown>): unknown;
   append(params?: Record<string, unknown>): unknown;
   fillFirst(params?: Record<string, unknown>): unknown;
@@ -79,6 +276,7 @@ export interface BrowserCapability {
   getState(params?: Record<string, unknown>): unknown;
   getNetworkState(params?: Record<string, unknown>): unknown;
   getNetworkRequests(params?: Record<string, unknown>): unknown;
+  getEnvironmentDiagnostics(params?: { node?: Record<string, unknown> }): BrowserEnvironmentDiagnostics;
   getHTML(params?: Record<string, unknown>): unknown;
   screenshot(params?: Record<string, unknown>): unknown;
   pageFetch(params?: Record<string, unknown>): unknown;
@@ -88,6 +286,10 @@ export interface BrowserCapability {
   removeLocalStorage(params?: Record<string, unknown>): unknown;
   exportWebSession(params?: Record<string, unknown>): unknown;
   importWebSession(params?: Record<string, unknown>): unknown;
+  exportBrowserPlaces(params?: { node?: Record<string, unknown> }): BrowserPlacesSnapshot;
+  waitControlNodeReady(params?: { node?: Record<string, unknown> }): null;
+  ensureLoopbackPage(params: { node?: Record<string, unknown>; url: string }): BrowserLoopbackPageResult;
+  prepareChallengePageContext(params?: { node?: Record<string, unknown>; pageMode?: string; url?: string }): BrowserChallengePageContextResult;
   setProxy(params?: Record<string, unknown>): unknown;
   clearProxy(params?: Record<string, unknown>): unknown;
   executeAction(params?: Record<string, unknown>): unknown;
@@ -95,8 +297,18 @@ export interface BrowserCapability {
   hoverPoint(params?: Record<string, unknown>): unknown;
   wheel(params?: Record<string, unknown>): unknown;
   locateElement(params?: Record<string, unknown>): unknown;
+  prepareTurnstile(params: { node?: Record<string, unknown>; siteKey: string }): null;
   solveTurnstile(params?: Record<string, unknown>): unknown;
+  prepareRecaptchaV2(params: { node?: Record<string, unknown>; siteKey: string }): BrowserRecaptchaPrepareResult;
+  getRecaptchaToken(params?: { node?: Record<string, unknown> }): BrowserRecaptchaTokenResult;
+  clickRecaptchaCheckbox(params?: { node?: Record<string, unknown> }): BrowserRecaptchaCheckboxResult;
+  captureRecaptchaGrid(params?: { node?: Record<string, unknown> }): BrowserRecaptchaGridChallenge;
+  clickRecaptchaGridCells(params: { node?: Record<string, unknown>; challenge: BrowserRecaptchaGridChallenge; cells: number[]; clickVerify?: boolean; dynamic?: boolean }): BrowserRecaptchaGridClickResult;
+  reloadRecaptchaGrid(params: { node?: Record<string, unknown>; challenge: BrowserRecaptchaGridChallenge }): BrowserRecaptchaGridClickResult;
   solveRecaptchaV2(params?: Record<string, unknown>): unknown;
+  getHcaptchaToken(params?: { node?: Record<string, unknown> }): HcaptchaTokenState;
+  captureHcaptchaChallenge(params?: { node?: Record<string, unknown> }): HcaptchaChallenge;
+  refreshHcaptchaChallenge(params: { node?: Record<string, unknown>; challengeId: string }): { refreshed: boolean };
   solveHcaptcha(params?: Record<string, unknown>): unknown;
   inspectHcaptcha(params?: Record<string, unknown>): unknown;
   frames: {
@@ -142,8 +354,13 @@ export interface AccountPoolCapability {
   findUMGC(params?: Record<string, unknown>): unknown;
   listOAuthClients(params?: Record<string, unknown>): unknown;
   findOAuthClient(params?: Record<string, unknown>): unknown;
+  incrementOAuthClientAuthorizedCount(params: { clientId: string }): null;
   listICloudReceivers(params?: Record<string, unknown>): unknown;
   createOutlookAlias(params?: Record<string, unknown>): unknown;
+  outlookAliasParentCandidates(params: { maxAliasCount: number; generatedBefore: number }): { ids: string[] };
+  outlookAliasCount(params: { accountId: string }): { count: number };
+  markOutlookAliasRoundCompleted(params: { accountId: string; generatedAt: number }): null;
+  outlookRecoveryEmail(params: { accountId: string }): { recoveryEmail: string };
   updateOutlookRecovery(params?: Record<string, unknown>): unknown;
   updateOutlookToken(params: { ref?: { pool: string; id: string }; account?: { pool: string; id: string }; refreshToken: string }): { updated: boolean };
   recordProfileLaunch(params?: Record<string, unknown>): unknown;
@@ -180,15 +397,51 @@ export interface WebSessionCapability {
   syncIdentity(params?: Record<string, unknown>): unknown;
   delete(params?: Record<string, unknown>): unknown;
 }
+export interface PlatformAPIConfig {
+  platform: string;
+  url: string;
+  adminKey: string;
+}
+export interface PlatformAccount {
+  id: number;
+  email: string;
+  chatgptAccountId: string;
+  status: string;
+  errorMessage: string;
+  atOnly: boolean;
+  groupIds: number[];
+  createdAt: string;
+}
+export interface PlatformCreateAPIKeyAccountRequest {
+  name: string;
+  platform: string;
+  baseUrl: string;
+  apiKey: string;
+  proxyId?: number | null;
+  concurrency?: number;
+  priority?: number;
+  rateMultiplier?: number | null;
+}
+export interface PlatformCreateAPIKeyAccountResponse {
+  id: number;
+  name: string;
+  platform: string;
+}
 export interface PlatformApiCapability {
   generateOAuthAuthURL(params?: Record<string, unknown>): unknown;
   exchangeOAuthCallback(params?: Record<string, unknown>): unknown;
   authorizeGrokSSO(params?: Record<string, unknown>): unknown;
   importAccounts(params?: Record<string, unknown>): unknown;
+  batchCreateAPIKeyAccounts(params: { config: PlatformAPIConfig; requests: PlatformCreateAPIKeyAccountRequest[] }): PlatformCreateAPIKeyAccountResponse[];
   listAccounts(params?: Record<string, unknown>): unknown;
   listAccountGroups(params?: Record<string, unknown>): unknown;
   updateAccount(params?: Record<string, unknown>): unknown;
+  bulkSetAccountsSchedulable(params: { config: PlatformAPIConfig; accountIds: number[]; schedulable: boolean }): null;
+  findAccountByEmail(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; found: boolean };
+  findAbnormalAccountByEmail(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; found: boolean };
+  findAbnormalCleanupCandidate(params: { config: PlatformAPIConfig; email: string }): { account: PlatformAccount; reason: string; found: boolean };
   deleteAccount(params?: Record<string, unknown>): unknown;
+  deleteAccountsByEmail(params: { config: PlatformAPIConfig; email: string }): PlatformAccount[];
   mirasimLogin(params?: Record<string, unknown>): unknown;
   listProxies(params?: Record<string, unknown>): unknown;
 }

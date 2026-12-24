@@ -371,6 +371,72 @@ export function platformListProxies(
   return (am.platformApi.listProxies({ config }) as Array<Record<string, unknown>>) ?? [];
 }
 
+export function platformBatchCreateAPIKeyAccounts(
+  config: Record<string, unknown>,
+  requests: Array<Record<string, unknown>>,
+): Array<{ id: number; name: string; platform: string }> {
+  return (
+    am.platformApi.batchCreateAPIKeyAccounts({
+      config: config as unknown as Parameters<typeof am.platformApi.batchCreateAPIKeyAccounts>[0]['config'],
+      requests: requests as unknown as Parameters<typeof am.platformApi.batchCreateAPIKeyAccounts>[0]['requests'],
+    }) ?? []
+  );
+}
+
+export function platformBulkSetAccountsSchedulable(
+  config: Record<string, unknown>,
+  accountIds: number[],
+  schedulable: boolean,
+): void {
+  am.platformApi.bulkSetAccountsSchedulable({
+    config: config as unknown as Parameters<typeof am.platformApi.bulkSetAccountsSchedulable>[0]['config'],
+    accountIds,
+    schedulable,
+  });
+}
+
+export function platformFindAccountByEmail(
+  config: Record<string, unknown>,
+  email: string,
+): { account: Record<string, unknown>; found: boolean } {
+  return am.platformApi.findAccountByEmail({
+    config: config as unknown as Parameters<typeof am.platformApi.findAccountByEmail>[0]['config'],
+    email,
+  }) as unknown as { account: Record<string, unknown>; found: boolean };
+}
+
+export function platformFindAbnormalAccountByEmail(
+  config: Record<string, unknown>,
+  email: string,
+): { account: Record<string, unknown>; found: boolean } {
+  return am.platformApi.findAbnormalAccountByEmail({
+    config: config as unknown as Parameters<typeof am.platformApi.findAbnormalAccountByEmail>[0]['config'],
+    email,
+  }) as unknown as { account: Record<string, unknown>; found: boolean };
+}
+
+export function platformFindAbnormalCleanupCandidate(
+  config: Record<string, unknown>,
+  email: string,
+): { account: Record<string, unknown>; reason: string; found: boolean } {
+  return am.platformApi.findAbnormalCleanupCandidate({
+    config: config as unknown as Parameters<typeof am.platformApi.findAbnormalCleanupCandidate>[0]['config'],
+    email,
+  }) as unknown as { account: Record<string, unknown>; reason: string; found: boolean };
+}
+
+export function platformDeleteAccountsByEmail(
+  config: Record<string, unknown>,
+  email: string,
+): Array<Record<string, unknown>> {
+  return (
+    (am.platformApi.deleteAccountsByEmail({
+      config: config as unknown as Parameters<typeof am.platformApi.deleteAccountsByEmail>[0]['config'],
+      email,
+    }) as unknown as Array<Record<string, unknown>>) ?? []
+  );
+}
+
 // --- Emulator ---
 
 export function emulatorListAgents(): Array<Record<string, unknown>> {

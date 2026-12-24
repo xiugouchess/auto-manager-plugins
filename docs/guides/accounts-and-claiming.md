@@ -85,6 +85,13 @@ am.accountPool.releaseTaskAccounts({ taskId });
 
 > 若在节点中使用 `accountPool.listAccounts({ request })` 查询非常规状态（例如 `"disabled"` 或 `"invalid"`）的账号（如封禁、失效待申诉账号），应显式传入 `includeUnavailableAccounts: true` 与目标 `accountStatusFilters`；若需要分组列表，可调用 `am.accountPool.listGroups({ pool: 'google' })`。
 
+### 专用池与授权平台常用辅助能力
+
+除通用的取号租约与侧载字段读写外，专用账号池与外部授权平台还提供以下常用能力（完整签名见 [业务资源与自动化设备 API](../api-reference/resources.md)）：
+
+- **Google OAuth 与 Outlook / Cloudflare 专用池能力**：`accountPool.incrementOAuthClientAuthorizedCount`（记录 OAuth 客户端授权次数用于均衡选型）、`accountPool.listCloudflareDomains`、`accountPool.outlookAliasParentCandidates`、`accountPool.outlookAliasCount`、`accountPool.markOutlookAliasRoundCompleted`、`accountPool.outlookRecoveryEmail`、`accountPool.deleteOutlookWithAliases`。
+- **外部授权平台（`platformApi`）批量与检索清理能力**：`platformApi.batchCreateAPIKeyAccounts`、`platformApi.bulkSetAccountsSchedulable`、`platformApi.findAccountByEmail`、`platformApi.findAbnormalAccountByEmail`、`platformApi.findAbnormalCleanupCandidate`、`platformApi.deleteAccountsByEmail`。
+
 ---
 
 ## 账号侧载数据块（`accountFields`）

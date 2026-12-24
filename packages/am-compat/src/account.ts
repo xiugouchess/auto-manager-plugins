@@ -225,6 +225,32 @@ export function accountPoolDeleteOutlookWithAliases(accountId: string): { delete
   return am.accountPool.deleteOutlookWithAliases({ accountId });
 }
 
+export function accountPoolIncrementOAuthClientAuthorizedCount(clientId: string): void {
+  am.accountPool.incrementOAuthClientAuthorizedCount({ clientId });
+}
+
+export function accountPoolOutlookAliasParentCandidates(
+  maxAliasCount: number,
+  generatedBefore: number,
+): { ids: string[] } {
+  return am.accountPool.outlookAliasParentCandidates({ maxAliasCount, generatedBefore });
+}
+
+export function accountPoolOutlookAliasCount(accountId: string): { count: number } {
+  return am.accountPool.outlookAliasCount({ accountId });
+}
+
+export function accountPoolMarkOutlookAliasRoundCompleted(
+  accountId: string,
+  generatedAt: number,
+): void {
+  am.accountPool.markOutlookAliasRoundCompleted({ accountId, generatedAt });
+}
+
+export function accountPoolOutlookRecoveryEmail(accountId: string): { recoveryEmail: string } {
+  return am.accountPool.outlookRecoveryEmail({ accountId });
+}
+
 // --- WebSession persistence key & snapshot helpers ---
 
 export function accountWebSessionKey(pool: string, accountId: string): string {

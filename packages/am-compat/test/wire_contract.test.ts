@@ -4,6 +4,26 @@ import { createMockAm } from '@am/sdk/testing';
 import {
   accountWebSessionKey,
   browserQueryElements,
+  browserFramesInspect,
+  browserFramesClick,
+  browserGetEnvironmentDiagnostics,
+  browserClickAndFollow,
+  browserCaptureFollowContext,
+  browserRestoreFollowContext,
+  browserEnsureLoopbackPage,
+  browserPrepareChallengePageContext,
+  browserPrepareTurnstile,
+  browserPrepareRecaptchaV2,
+  browserGetRecaptchaToken,
+  browserClickRecaptchaCheckbox,
+  browserCaptureRecaptchaGrid,
+  browserClickRecaptchaGridCells,
+  browserReloadRecaptchaGrid,
+  browserGetHcaptchaToken,
+  browserCaptureHcaptchaChallenge,
+  browserRefreshHcaptchaChallenge,
+  browserExportBrowserPlaces,
+  browserWaitControlNodeReady,
   buildAccountPoolRequest,
   buildProxyRequest,
   openProtocolClient,
@@ -13,6 +33,17 @@ import {
   taskWebSessionKey,
   accountPoolListCloudflareDomains,
   accountPoolDeleteOutlookWithAliases,
+  accountPoolIncrementOAuthClientAuthorizedCount,
+  accountPoolOutlookAliasParentCandidates,
+  accountPoolOutlookAliasCount,
+  accountPoolMarkOutlookAliasRoundCompleted,
+  accountPoolOutlookRecoveryEmail,
+  platformBatchCreateAPIKeyAccounts,
+  platformBulkSetAccountsSchedulable,
+  platformFindAccountByEmail,
+  platformFindAbnormalAccountByEmail,
+  platformFindAbnormalCleanupCandidate,
+  platformDeleteAccountsByEmail,
   fsMkdir,
   fsWriteFile,
 } from '../src/index.ts';
@@ -202,4 +233,147 @@ test('openProtocolClient forwards config.snapshot to protocol.open', () => {
   assert.equal(calls[0]?.cap, 'protocol.open');
   assert.equal((calls[0]?.params.config as Record<string, unknown>).snapshot, undefined);
   assert.deepEqual(calls[0]?.params.snapshot, snap);
+});
+
+test('new browser wrappers and frame target/lifecycle IDs preserve wire contracts', () => {
+  const node = { id: 'node-1', scopeId: 'scope-1' };
+  const challenge = { found: true, challengeId: 'c-1', tileURLs: ['https://example.com/t1.png'] };
+  const mock = createMockAm({
+    'browser.getEnvironmentDiagnostics': () => ({ url: 'https://example.com', webdriver: false }),
+    'browser.clickAndFollow': () => ({ url: 'https://example.com/next', title: 'Next', status: 'ok', followedContext: true }),
+    'browser.captureFollowContext': () => ({ sourceTabId: 'tab-1', beforeUrl: 'https://example.com' }),
+    'browser.restoreFollowContext': () => ({ url: 'https://example.com', title: 'Home', status: 'ok', followedContext: false }),
+    'browser.ensureLoopbackPage': () => ({ url: 'http://127.0.0.1:8080/cb', origin: 'http://127.0.0.1:8080', opened: true }),
+    'browser.prepareChallengePageContext': () => ({ pageMode: 'loopback_page', requestedUrl: '', currentUrl: 'http://127.0.0.1:8080', origin: 'http://127.0.0.1:8080', status: 'ready' }),
+    'browser.prepareTurnstile': () => null,
+    'browser.prepareRecaptchaV2': () => ({ url: 'https://example.com', status: 'ready', apiLoadAttempt: 1 }),
+    'browser.getRecaptchaToken': () => ({ token: 'tok', tokenLength: 3 }),
+    'browser.clickRecaptchaCheckbox': () => ({ clicked: true, state: 'challenge' }),
+    'browser.captureRecaptchaGrid': () => challenge,
+    'browser.clickRecaptchaGridCells': () => ({ clicked: 2, verifyClick: true }),
+    'browser.reloadRecaptchaGrid': () => ({ reloadClick: true }),
+    'browser.getHcaptchaToken': () => ({ url: 'https://example.com', token: 'htok', checked: true, present: true, challengeVisible: false }),
+    'browser.captureHcaptchaChallenge': () => ({ found: true, challengeId: 'hc-1' }),
+    'browser.refreshHcaptchaChallenge': () => ({ refreshed: true }),
+    'browser.exportBrowserPlaces': () => ({ bookmarks: [], history: [] }),
+    'browser.waitControlNodeReady': () => null,
+    'browser.frames.inspect': () => ({
+      url: 'https://example.com',
+      frameCount: 1,
+      frames: [{ url: 'https://challenges.cloudflare.com', targetId: 't-1', lifecycleId: 'l-1' }],
+    }),
+    'browser.frames.click': () => ({ clicked: true, targetFound: true }),
+  });
+  const restore = mock.install();
+  try {
+    assert.deepEqual(browserGetEnvironmentDiagnostics(node), { url: 'https://example.com', webdriver: false });
+    assert.equal(browserClickAndFollow({ selector: 'a.next' }, 5000, node).followedContext, true);
+    const followCtx = browserCaptureFollowContext(node);
+    assert.deepEqual(followCtx, { sourceTabId: 'tab-1', beforeUrl: 'https://example.com' });
+    assert.equal(browserRestoreFollowContext(followCtx, node).url, 'https://example.com');
+    assert.equal(browserEnsureLoopbackPage('http://127.0.0.1:8080/cb', node).opened, true);
+    assert.equal(browserPrepareChallengePageContext('loopback_page', 'http://127.0.0.1:8080', node).status, 'ready');
+    browserPrepareTurnstile('site-key', node);
+    assert.equal(browserPrepareRecaptchaV2('site-key', node).status, 'ready');
+    assert.equal(browserGetRecaptchaToken(node).token, 'tok');
+    assert.equal(browserClickRecaptchaCheckbox(node).clicked, true);
+    assert.deepEqual(browserCaptureRecaptchaGrid(node).tileURLs, ['https://example.com/t1.png']);
+    assert.equal(browserClickRecaptchaGridCells(challenge, [0, 3], { clickVerify: true, dynamic: false }, node).clicked, 2);
+    assert.equal(browserReloadRecaptchaGrid(challenge, node).reloadClick, true);
+    assert.equal(browserGetHcaptchaToken(node).token, 'htok');
+    assert.equal(browserCaptureHcaptchaChallenge(node).challengeId, 'hc-1');
+    assert.deepEqual(browserRefreshHcaptchaChallenge('hc-1', node), { refreshed: true });
+    assert.deepEqual(browserExportBrowserPlaces(node), { bookmarks: [], history: [] });
+    browserWaitControlNodeReady(node);
+
+    const inspectRes = browserFramesInspect(
+      { hostname: 'challenges.cloudflare.com', targetIds: ['t-1'], excludedTargetIds: ['t-2'] },
+      node,
+    );
+    const frames = inspectRes.frames as Array<{ targetId?: string; lifecycleId?: string }>;
+    assert.equal(frames[0]?.targetId, 't-1');
+    assert.equal(frames[0]?.lifecycleId, 'l-1');
+
+    const clickRes = browserFramesClick(
+      { hostname: 'challenges.cloudflare.com', method: 'native', targetIds: ['t-1'], excludedTargetIds: ['t-2'] },
+      node,
+    );
+    assert.equal(clickRes.clicked, true);
+  } finally {
+    restore();
+  }
+
+  const byCap = new Map(mock.calls.map((c) => [c.cap, c.params as Record<string, unknown>]));
+  assert.equal(byCap.size, 20);
+  assert.deepEqual(byCap.get('browser.clickAndFollow'), { node, request: { selector: 'a.next' }, timeoutMs: 5000 });
+  assert.deepEqual(byCap.get('browser.restoreFollowContext'), { node, source: { sourceTabId: 'tab-1', beforeUrl: 'https://example.com' } });
+  assert.deepEqual(byCap.get('browser.ensureLoopbackPage'), { node, url: 'http://127.0.0.1:8080/cb' });
+  assert.deepEqual(byCap.get('browser.prepareChallengePageContext'), { node, pageMode: 'loopback_page', url: 'http://127.0.0.1:8080' });
+  assert.deepEqual(byCap.get('browser.prepareTurnstile'), { node, siteKey: 'site-key' });
+  assert.deepEqual(byCap.get('browser.prepareRecaptchaV2'), { node, siteKey: 'site-key' });
+  assert.deepEqual(byCap.get('browser.clickRecaptchaGridCells'), { node, challenge, cells: [0, 3], clickVerify: true, dynamic: false });
+  assert.deepEqual(byCap.get('browser.reloadRecaptchaGrid'), { node, challenge });
+  assert.deepEqual(byCap.get('browser.refreshHcaptchaChallenge'), { node, challengeId: 'hc-1' });
+  assert.deepEqual(byCap.get('browser.waitControlNodeReady'), { node });
+  assert.deepEqual((byCap.get('browser.frames.inspect')?.request as Record<string, unknown>).targetIds, ['t-1']);
+  assert.deepEqual((byCap.get('browser.frames.inspect')?.request as Record<string, unknown>).excludedTargetIds, ['t-2']);
+  assert.deepEqual((byCap.get('browser.frames.click')?.request as Record<string, unknown>).targetIds, ['t-1']);
+  assert.deepEqual((byCap.get('browser.frames.click')?.request as Record<string, unknown>).excludedTargetIds, ['t-2']);
+});
+
+test('new accountPool and platformApi wrappers preserve wire contracts', () => {
+  const config = { platform: 'sub2api', url: 'https://api.example.com', adminKey: 'secret' };
+  const account = {
+    id: 42,
+    email: 'user@example.com',
+    chatgptAccountId: 'cg-1',
+    status: 'active',
+    errorMessage: '',
+    atOnly: false,
+    groupIds: [1],
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const mock = createMockAm({
+    'accountPool.incrementOAuthClientAuthorizedCount': () => null,
+    'accountPool.outlookAliasParentCandidates': () => ({ ids: ['p-1', 'p-2'] }),
+    'accountPool.outlookAliasCount': () => ({ count: 3 }),
+    'accountPool.markOutlookAliasRoundCompleted': () => null,
+    'accountPool.outlookRecoveryEmail': () => ({ recoveryEmail: 'rec@example.com' }),
+    'platformApi.batchCreateAPIKeyAccounts': () => [{ id: 101, name: 'k1', platform: 'openai' }],
+    'platformApi.bulkSetAccountsSchedulable': () => null,
+    'platformApi.findAccountByEmail': () => ({ account, found: true }),
+    'platformApi.findAbnormalAccountByEmail': () => ({ account, found: true }),
+    'platformApi.findAbnormalCleanupCandidate': () => ({ account, reason: 'banned', found: true }),
+    'platformApi.deleteAccountsByEmail': () => [account],
+  });
+  const restore = mock.install();
+  try {
+    accountPoolIncrementOAuthClientAuthorizedCount('client-1');
+    assert.deepEqual(accountPoolOutlookAliasParentCandidates(5, 1700000000), { ids: ['p-1', 'p-2'] });
+    assert.deepEqual(accountPoolOutlookAliasCount('outlook-1'), { count: 3 });
+    accountPoolMarkOutlookAliasRoundCompleted('outlook-1', 1700001000);
+    assert.deepEqual(accountPoolOutlookRecoveryEmail('outlook-1'), { recoveryEmail: 'rec@example.com' });
+
+    const created = platformBatchCreateAPIKeyAccounts(config, [{ name: 'k1', platform: 'openai', baseUrl: 'https://x.test', apiKey: 'sk-1' }]);
+    assert.deepEqual(created, [{ id: 101, name: 'k1', platform: 'openai' }]);
+    platformBulkSetAccountsSchedulable(config, [1, 2], false);
+    assert.equal(platformFindAccountByEmail(config, 'user@example.com').found, true);
+    assert.equal(platformFindAbnormalAccountByEmail(config, 'user@example.com').found, true);
+    assert.equal(platformFindAbnormalCleanupCandidate(config, 'user@example.com').reason, 'banned');
+    assert.equal(platformDeleteAccountsByEmail(config, 'user@example.com').length, 1);
+  } finally {
+    restore();
+  }
+
+  const byCap = new Map(mock.calls.map((c) => [c.cap, c.params]));
+  assert.deepEqual(byCap.get('accountPool.incrementOAuthClientAuthorizedCount'), { clientId: 'client-1' });
+  assert.deepEqual(byCap.get('accountPool.outlookAliasParentCandidates'), { maxAliasCount: 5, generatedBefore: 1700000000 });
+  assert.deepEqual(byCap.get('accountPool.outlookAliasCount'), { accountId: 'outlook-1' });
+  assert.deepEqual(byCap.get('accountPool.markOutlookAliasRoundCompleted'), { accountId: 'outlook-1', generatedAt: 1700001000 });
+  assert.deepEqual(byCap.get('accountPool.outlookRecoveryEmail'), { accountId: 'outlook-1' });
+  assert.deepEqual(byCap.get('platformApi.bulkSetAccountsSchedulable'), { config, accountIds: [1, 2], schedulable: false });
+  assert.deepEqual(byCap.get('platformApi.findAccountByEmail'), { config, email: 'user@example.com' });
+  assert.deepEqual(byCap.get('platformApi.findAbnormalAccountByEmail'), { config, email: 'user@example.com' });
+  assert.deepEqual(byCap.get('platformApi.findAbnormalCleanupCandidate'), { config, email: 'user@example.com' });
+  assert.deepEqual(byCap.get('platformApi.deleteAccountsByEmail'), { config, email: 'user@example.com' });
 });

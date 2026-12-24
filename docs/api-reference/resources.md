@@ -1,10 +1,10 @@
 # 业务资源与自动化设备 API 参考
 
-本文档涵盖以下 9 个命名空间共 **84 项**主机能力：`accountPool` (22)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (10)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
+本文档涵盖以下 9 个命名空间共 **95 项**主机能力：`accountPool` (27)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (16)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
 
 ---
 
-## 1. `accountPool` 命名空间（22 项）
+## 1. `accountPool` 命名空间（27 项）
 
 需在 `manifest.capabilities` 声明 `"accountPool"`。
 
@@ -83,7 +83,7 @@
 - `accountPool.setPluginData`：`am.accountPool.setPluginData({ account: { pool: string; id: string }; pluginId: string; values: Record<string, string> })` -> `null`
 - `accountPool.touchAccount`：`am.accountPool.touchAccount({ account: { pool: string; id: string } })` -> `null`
 
-### 专用池扩展读写（13 项）
+### 专用池扩展读写（18 项）
 - `accountPool.listCloudflareDomains`：`am.accountPool.listCloudflareDomains(params?: Record<string, unknown>)` -> `{ domains: string[] }`（获取当前已配置的 Cloudflare 邮箱域名列表）
 - `accountPool.deleteOutlookWithAliases`：`am.accountPool.deleteOutlookWithAliases({ accountId: string })` -> `{ deleted: boolean; deletedAliases: number }`（删除指定 Outlook 账号及其关联别名；`accountId` 为空时返 `INVALID_ARGUMENT`）
 - `accountPool.findGoogleByEmail`：`am.accountPool.findGoogleByEmail({ email: string })` -> `{ account: GoogleAccount; found: boolean }`
@@ -92,8 +92,13 @@
 - `accountPool.findUMGC`：`am.accountPool.findUMGC({ id: string })` -> `{ account: UMGCAccount; found: boolean }`
 - `accountPool.listOAuthClients`：`am.accountPool.listOAuthClients({ provider?: string })` -> `Array<{ ownerScope: string; id: string; projectName: string; clientId: string; clientSecret: string; provider: string; status: string; authorizedCount: number; createdAt: number; updatedAt: number }>`
 - `accountPool.findOAuthClient`：`am.accountPool.findOAuthClient({ id: string })` -> `{ client: OAuthClient; found: boolean }`
+- `accountPool.incrementOAuthClientAuthorizedCount`：`am.accountPool.incrementOAuthClientAuthorizedCount({ clientId: string })` -> `null`
 - `accountPool.listICloudReceivers`：`am.accountPool.listICloudReceivers({})` -> `Array<{ ownerScope: string; id: string; mailAccount: string; mailAppPassword: string; status: string; createdAt: number; updatedAt: number }>`
 - `accountPool.createOutlookAlias`：`am.accountPool.createOutlookAlias({ input: { email: string; parentAccountId: string; generatedAt?: number; status?: string } })` -> `OutlookAliasAccount`
+- `accountPool.outlookAliasParentCandidates`：`am.accountPool.outlookAliasParentCandidates({ maxAliasCount: number; generatedBefore: number })` -> `{ ids: string[] }`
+- `accountPool.outlookAliasCount`：`am.accountPool.outlookAliasCount({ accountId: string })` -> `{ count: number }`
+- `accountPool.markOutlookAliasRoundCompleted`：`am.accountPool.markOutlookAliasRoundCompleted({ accountId: string; generatedAt: number })` -> `null`
+- `accountPool.outlookRecoveryEmail`：`am.accountPool.outlookRecoveryEmail({ accountId: string })` -> `{ recoveryEmail: string }`
 - `accountPool.updateOutlookRecovery`：`am.accountPool.updateOutlookRecovery({ accountId: string; recoveryEmail: string })` -> `null`
 - `accountPool.updateOutlookToken`：
   ```ts
@@ -264,7 +269,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 ---
 
-## 6. `platformApi` 命名空间（10 项）
+## 6. `platformApi` 命名空间（16 项）
 
 需声明 `"platformApi"`。与管理员或用户配置的外部授权平台（Codex2API / Sub2API 等）交互。`config` 为 `{ platform: string; url: string; adminKey: string }`。
 
@@ -272,10 +277,16 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 - `platformApi.exchangeOAuthCallback`：`am.platformApi.exchangeOAuthCallback({ config, request: { callbackUrl: string; sessionId?: string; expectedState?: string; accountEmail?: string; workspaceMode?: string } })` -> `{ id: number; email: string; planType: string; updated: boolean; message: string }`
 - `platformApi.authorizeGrokSSO`：`am.platformApi.authorizeGrokSSO({ config, request: { sso: string } })` -> `{ accountId: number; email: string }`
 - `platformApi.importAccounts`：`am.platformApi.importAccounts({ config, request: { kind: string; filename?: string; format?: string; name?: string; content: string; proxyUrl?: string; allowDuplicate?: boolean } })` -> `{ type?: string; account_id?: number; status?: string; result?: string; message?: string; current?: number; total?: number; success?: number; updated?: number; skipped?: number; duplicate?: number; failed?: number; imported?: number }`（`content` 为 Base64 编码字节内容）
+- `platformApi.batchCreateAPIKeyAccounts`：`am.platformApi.batchCreateAPIKeyAccounts({ config, requests: Array<{ name: string; platform: string; baseUrl: string; apiKey: string; proxyId?: number | null; concurrency?: number; priority?: number; rateMultiplier?: number | null }> })` -> `Array<{ id: number; name: string; platform: string }>`
 - `platformApi.listAccounts`：`am.platformApi.listAccounts({ config })` -> `Array<{ id: number; email: string; chatgptAccountId: string; status: string; errorMessage: string; atOnly: boolean; groupIds: number[]; createdAt: string }>`
 - `platformApi.listAccountGroups`：`am.platformApi.listAccountGroups({ config })` -> `Array<{ id: number; name: string; description: string; color: string; sortOrder: number; memberCount: number; createdAt: string; updatedAt: string }>`
 - `platformApi.updateAccount`：`am.platformApi.updateAccount({ config, accountId: number, update: { groupIds?: number[]; disable?: boolean } })` -> `null`
+- `platformApi.bulkSetAccountsSchedulable`：`am.platformApi.bulkSetAccountsSchedulable({ config, accountIds: number[]; schedulable: boolean })` -> `null`
+- `platformApi.findAccountByEmail`：`am.platformApi.findAccountByEmail({ config, email: string })` -> `{ account: PlatformAccount; found: boolean }`
+- `platformApi.findAbnormalAccountByEmail`：`am.platformApi.findAbnormalAccountByEmail({ config, email: string })` -> `{ account: PlatformAccount; found: boolean }`
+- `platformApi.findAbnormalCleanupCandidate`：`am.platformApi.findAbnormalCleanupCandidate({ config, email: string })` -> `{ account: PlatformAccount; reason: string; found: boolean }`
 - `platformApi.deleteAccount`：`am.platformApi.deleteAccount({ config, accountId: number })` -> `null`
+- `platformApi.deleteAccountsByEmail`：`am.platformApi.deleteAccountsByEmail({ config, email: string })` -> `PlatformAccount[]`
 - `platformApi.mirasimLogin`：
   - 开始流程：`am.platformApi.mirasimLogin({ action: 'start', config, proxy?: string, email?: string })` -> `{ flowId: string; authorizeUrl: string; expiresAt: number }`
   - 完成回调：`am.platformApi.mirasimLogin({ action: 'finish', config, flowId: string, callback: string })` -> `{ status: string; accountId: string; email: string }`
