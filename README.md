@@ -61,6 +61,5 @@ node scripts/build-plugins.mjs --rebuild-ui
 - [快速开始与插件清单](docs/quick-start.md)
 - [工作流、节点编排与多线程并发](docs/workflow-and-concurrency.md)
 - [任务设置与运行仪表盘](docs/settings-and-dashboard.md)
-- [Cloudflare 验证与人工手动接管](docs/guides/cloudflare-and-manual-takeover.md)
 - [场景指南](docs/README.md#开发指南) 与 [主机能力 API 参考](docs/README.md#主机能力-api-参考)
 - [工作台 UI 开发](docs/workbench-ui.md)、[本地测试与在线调试](docs/debugging-and-testing.md)、[常见错误排查](docs/troubleshooting-errors.md) 与 [构建打包发布](docs/packaging-and-release.md)

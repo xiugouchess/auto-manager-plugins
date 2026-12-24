@@ -233,9 +233,25 @@ const stats = [
 
 `TaskRuntimeAction[]` 格式为 `[{ id, signal, nodeId? }]`（不含展示文案字段）：
 
-- 宿主机在工作流设置栏右侧统一渲染为「文本输入框 + 提交按钮」的单一形态，严禁另建专用接管按钮、自定义弹窗样式或独立提交接口；提交后向任务或指定并发线程（并发运行需指定 `workerIndex`）投递 `signal` 与输入值，等待中的节点通过 `am.runtime.waitSignal()` 接收。
-- **关键约束**：用于唤醒 `am.runtime.waitSignal()` 的动作**必须填写非空 `signal`**（例如 `signal: 'continue'`）；若 `signal` 为空，宿主机 `Runner.SubmitSignal` 会直接静默返回且不入队，导致节点永久挂起。若指定 `nodeId`，仅当该节点处于 `running` 状态时按钮可点击。
-- 人工手动接管过盾的完整接入模板与取消传播规范详见 [Cloudflare 验证与人工手动接管指南](guides/cloudflare-and-manual-takeover.md#方案二人工手动接管)。
+- 宿主机在工作流设置栏右侧渲染「文本输入框 + 提交按钮」；提交后向任务（并发运行时按 `workerIndex` 定位）投递 `signal` 与可选输入值 `value`，节点调用 `am.runtime.waitSignal()` 接收 `{ actionId, signal, value?, nodeId?, submittedAt }`。
+- `signal` 须填写非空字符串（例如 `signal: 'continue'`）；为空时 `Runner.SubmitSignal` 直接返回不入队。指定 `nodeId` 时，按钮仅在该节点 `running` 期间可点击。
+
+```ts
+// 在 WorkflowDefinition 中声明运行期动作
+const runtimeActions = [
+  { id: 'continue', signal: 'continue', nodeId: 'wait_input' },
+];
+
+// 在对应节点的 executeNode 中等待并消费信号
+const sig = am.runtime.waitSignal() as {
+  actionId: string;
+  signal: string;
+  value?: string;
+  nodeId?: string;
+  submittedAt: number;
+};
+// sig.signal === 'continue'，sig.value 为输入框提交的可选文本
+```
 
 ### 4. `runtimeRequirements`
 

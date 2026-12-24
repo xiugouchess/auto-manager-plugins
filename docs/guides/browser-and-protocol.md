@@ -78,13 +78,13 @@ if (found.state === 'ready') {
 
 ### 常用浏览器高级动作
 
-- **坐标交互、元素详情与跨标签跟随**：`browser.locateElement({ node, query })` 返回元素可见状态、边界坐标及命中元素详情 `element`，配合 `browser.clickPoint({ node, request })`、`browser.hoverPoint({ node, request })`、`browser.wheel({ node, request })` 可绕过常规 DOM 点击限制；点击会弹出新标签或跨上下文跳转时可使用 `browser.clickAndFollow({ node, request, timeoutMs? })`，配合 `browser.captureFollowContext({ node })` / `browser.restoreFollowContext({ node, source })` 在操作后回到原标签。
+- **坐标交互、元素详情与跨标签跟随**：`browser.locateElement({ node, query })` 返回元素可见状态、边界坐标及命中元素详情 `element`，配合 `browser.clickPoint({ node, request })`、`browser.hoverPoint({ node, request })`、`browser.wheel({ node, request })` 适用于常规 DOM 点击不易触发的坐标交互场景；点击会弹出新标签或跨上下文跳转时可使用 `browser.clickAndFollow({ node, request, timeoutMs? })`，配合 `browser.captureFollowContext({ node })` / `browser.restoreFollowContext({ node, source })` 在操作后回到原标签。
 - **跨 Frame 精准定向与排除**：当页面存在多个同域名 `iframe`（如 hCaptcha 的 checkbox iframe 与 challenge iframe）时，先通过 `browser.frames.inspect({ node, request })` 读取每个 frame 的 `targetId` / `lifecycleId` 与视口尺寸，再通过 `browser.frames.click({ node, request: { hostname, method, targetIds?, excludedTargetIds?, ... } })` 精准锁定目标 frame 或排除干扰 frame。
 - **底层人机验证与环境诊断原语**：除高层求解器（`solveTurnstile` / `solveRecaptchaV2` / `solveHcaptcha` / `inspectHcaptcha`）外，需要细粒度编排时可直接调用 `browser.prepareChallengePageContext`、`ensureLoopbackPage`、`prepareTurnstile`、`prepareRecaptchaV2`、`getRecaptchaToken`、`clickRecaptchaCheckbox`、`captureRecaptchaGrid`、`clickRecaptchaGridCells`、`reloadRecaptchaGrid`、`getHcaptchaToken`、`captureHcaptchaChallenge`、`refreshHcaptchaChallenge`，以及 `browser.getEnvironmentDiagnostics`、`browser.exportBrowserPlaces` 与 `browser.waitControlNodeReady`（完整签名见 [网络、浏览器与会话 API](../api-reference/network-and-browser.md)）。
 - **站点数据清理边界**：全量清空整个档案在底座档案管理中执行；任务内按明确域名清理站点数据请使用 `browser.clearCookies` / `browser.removeLocalStorage` / `webSession.saveWithRemovedSites`（均受 `ownerScope` 租户隔离）。
 - **页面内上下文请求**：`browser.pageFetch({ node, request })` 与 `browser.fetchJSON({ node, request })` 直接在页面 JS 上下文发送 `fetch()`，自动携带页面的 TLS 指纹、Cookie 与同源头信息。
 - **内置验证码求解器**：
-  - `browser.solveTurnstile({ node, request })`：自动探测并完成 Cloudflare Turnstile 验证（覆盖 `existing_page`、`prepared_widget`、`popup`、无响应框整页挑战及人工手动接管的完整规范详见 [Cloudflare 验证与人工手动接管指南](cloudflare-and-manual-takeover.md)）
+  - `browser.solveTurnstile({ node, request })`：支持页面已有挂件（`mode: 'existing_page'`，含 `presentation: 'embedded' | 'popup'`）与预置挂件（`mode: 'prepared_widget'`，传 `siteKey` 与 `allowedOrigin`），通过 `clickMethod`（`'dom' | 'native' | 'human' | 'vnc'`）指定交互方式并按返回字段 `phase === 'token_ready'` 判断结果（完整参数与返回字段见 [网络、浏览器与会话 API](../api-reference/network-and-browser.md)）
   - `browser.solveRecaptchaV2({ node, request, profile? })`：自动触发 reCAPTCHA v2 校验与图片九宫格交互
   - `browser.solveHcaptcha({ node, request })` / `browser.inspectHcaptcha({ node, request })`：驱动 hCaptcha 识别与刷新闭环
 - **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。

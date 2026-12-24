@@ -169,7 +169,7 @@
 
 ---
 
-## 7. 运行期执行载荷、上下文边界与能力红线
+## 7. 运行期执行载荷、上下文边界与关键能力
 
 ### 7.1 `executeNode(req)` 完整 12 字段
 
@@ -196,11 +196,10 @@
 - **`action`（工作台动作）、`onTick`、`onTaskFinished`**：可使用 `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`platformApi.*`、`fs.*`（仅管理员）及默认开放能力；**不可调用**任务运行态专属 `runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`、`runtime.saveDebugArtifact`、`persistentData.*` 等（否则返 `CAPABILITY_UNAVAILABLE`）。
 - **`describe` / 配置钩子（`defaultConfig`、`normalizeConfig`、`validateConfig` 等）**：仅限纯计算与默认开放工具能力。
 
-### 7.3 关键能力红线
+### 7.3 关键能力调用说明
 
 - **`browser.executeAction`**：仅允许 Agent 白名单内的动作名（未知动作直接报错，不静默回退页面 JS）；返回值为指令信封 `{ id, nodeId?, type, status, result?, error? }`，消费业务载荷前必须先校验 `status` / `error` 并解包 `.result`。
-- **`browser.clearCookies`**：禁止空 `url`、非 `http(s)` 或通配主机（如 `*`），必须传入明确的站点 URL。
-- **Cloudflare 验证与人工手动接管边界**：常规 Turnstile 挂件优先复用 `browser.solveTurnstile`（整页无响应框挑战走 `browser.frames.inspect` / `browser.frames.click` + 正向业务页判定），禁止对常规挂件重复手写盲点逻辑；运行期人工接管**必须且只能**通过 `runtimeActions`（必填非空 `signal`）+ `am.runtime.waitSignal()` 实现，禁止另建自定义接管按钮或旁路提交接口。详见 [Cloudflare 验证与人工手动接管指南](guides/cloudflare-and-manual-takeover.md)。
+- **`browser.clearCookies`**：`url` 必填且须为明确的 `http(s)` 站点 URL（不接受空串或 `*` 通配主机）。
 - **`fs.*`**：仅管理员全局插件可用，路径必须为绝对路径且不得为文件系统根目录，写入时 `data` 与 `dataBase64` 二选一。
 
 ### 7.4 ES2020 同步单 VM 运行约束
