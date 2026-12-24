@@ -23,7 +23,8 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
     - `"protocol"`：纯协议工作流，使用 `protocol` + `webSession`（可在中途借用临时浏览器）
     - `"api"`：纯 API/HTTP/第三方接口工作流，不占用浏览器或协议会话槽位
     - `"emulator"`：Android 模拟器工作流，使用 `emulator` 控制实例
-  - `webSessionPersistenceModes?: string[]` 与 `defaultWebSessionPersistenceMode?: string`：声明工作流支持的 WebSession 持久化策略（`"temporary"` / `"task"` / `"account"`）
+  - `adminOnly?: boolean`：设为 `true` 时标记为管理员专属工作流，仅管理员可见、创建与启动（适用于需要 `fs.*` 写盘采集数据等管理员专用流程）
+  - `webSessionPersistenceModes?: string[]` 与 `defaultWebSessionPersistenceMode?: string`：声明工作流支持的 WebSession 持久化策略（`"temporary"` / `"task"` / `"account"` / `"bound_account"`）
   - `nodes: TaskFlowNodeRef[]`：工作流步骤引用列表
   - `lifecycle?: { initializeNodeId?: string; finalizeNodeId?: string }`：起止生命周期节点（未填时宿主机默认取首尾节点）
   - `transitions: FlowTransition[] | Record<string, Record<string, FlowTransition>>`：节点退出信号转移表（推荐使用 `@am/compat` 的 `workflowTransitions([...])` 构造）
@@ -41,10 +42,10 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
 | **用途** | 声明工作流节点在任务运行期依赖的运行时能力 | 声明 `plugin.js` 运行时允许调用的 `am.<namespace>.*` 宿主 API |
 | **校验时机** | 插件加载时校验；**传入未收录标识会直接校验失败报错** | 每次 `am.<namespace>.*` 调用时校验，未声明返回 `CAPABILITY_DENIED` |
 | **规范写法** | 蛇形命名（`@am/compat` 的 `CAPABILITY.*`） | 驼峰命名（除全小写词外） |
-| **完整枚举（数量）** | **仅限以下 11 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 26 个命名空间**：<br>• 20 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
+| **完整枚举（数量）** | **仅限以下 11 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 27 个命名空间（221 项能力）**：<br>• 21 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`platformApi`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
 
 > **严禁混用提示**：
-> - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData` **仅能**写在 `manifest.json` 的 `capabilities` 中，**绝不能**写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
+> - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` **仅能**写在 `manifest.json` 的 `capabilities` 中，**绝不能**写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
 > - `TaskNodeRegistration.capabilities` 必须使用蛇形 `account_pool`、`web_session`、`platform_api`，不要写成驼峰 `accountPool`、`webSession`、`platformApi`。
 
 ---

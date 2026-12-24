@@ -221,6 +221,7 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
   ],
   nexbrowser: ['ensureIdentity', 'prepareAccount', 'syncEntitlement', 'extract'],
   whatsapp: ['health', 'probePhoneSMS', 'startRegistration', 'submitRegistrationOTP', 'checkLoginState'],
+  fs: ['mkdir', 'writeFile', 'appendFile', 'stat'],
   crypto: ['randomBytes', 'hash', 'hmac', 'generateKeyPair', 'rsaEncrypt', 'sign', 'verify', 'aesGcm'],
   compress: ['compress', 'decompress'],
   blob: ['read', 'info', 'delete'],

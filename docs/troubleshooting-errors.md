@@ -32,27 +32,71 @@
 
 ---
 
-## 4. 宿主机核心错误码对照矩阵
+## 4. 协议客户端初始化、环境校验与任务上下文能力边界
+
+### 4.1 `Error: protocol client identity is not initialized`
+- **触发原因**：调用 `am.protocol.open({ config })` 或 `openProtocolClient(...)` 时既未传入包含有效 `identity` 的 `snapshot`，也未在 `config.identity` 显式提供客户端身份（常见于先空开句柄再试图调用 `client.replaceWebSession(snap)` 的错误写法）。宿主机按强契约拒绝隐式伪造身份。
+- **正确做法**：
+  - 已有保存会话（如 `webSession.load` / `webSession.prepare` / `controlNodes.initProtocol` / `controlNodes.initBrowserProtocol` 返回的 `snapshot`）时，直接通过 `openProtocolClient({ proxy, snapshot })` 或 `am.protocol.open({ config: { proxy }, snapshot })` 一步开句柄，宿主机自动经 `NewClientWithSnapshot` 完成身份校验、代理环境解析与会话导入。
+  - 纯临时协议任务（`persistenceMode: 'temporary'`）需先通过 `controlNodes.initProtocol({ request: { persistenceMode: 'temporary', proxy } })` 获取合法临时 `snapshot`（内含宿主机生成的 `identity`），再传入 `openProtocolClient({ proxy, snapshot })`。
+
+### 4.2 `browser and protocol client have different network exits`
+- **触发原因**：换代理或独立打开协议客户端时，错误地把旧会话里的 `snapshot.environment` 塞进了 `config.environment`。宿主机在 `config.environment` 非空时会严格校验当前代理出口 IP/时区/语言与传入环境一致。
+- **正确做法**：仅在与正在运行的浏览器共享同一代理出口（`initBrowserProtocol`）时传入 `session.environment`；工作台操作、纯协议初始化或换代理场景只传 `snapshot`（不要额外把 `snapshot.environment` 塞进 `config.environment`），由宿主机基于当前代理重新解析当次环境。
+
+### 4.3 `Error: host capability is unavailable: runtime.stateGet`（及非任务上下文误调）
+- **触发原因**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用了**仅任务运行态可用**的能力（典型如共享协议函数内部调用了 `runtime.stateGet` / `runtime.stateSet`、`runtime.log`、`syncProtocolSnapshot()` 等）。
+- **各钩子上下文能力边界**：
+
+| 钩子类型 | 可用能力 | 不可用（调用即报 `CAPABILITY_UNAVAILABLE`） |
+|----------|----------|----------------------------------------------|
+| `executeNode`（任务节点） | 全部已声明受控能力（含 `runtime.*`、`browser.*`、`controlNodes.*`、`persistentData.*` 等）+ 全部默认开放能力 | 宿主机未配置的外部服务（如未配 SMS/VLM） |
+| `action`（工作台动作）、`onTick`、`onTaskFinished` | `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`platformApi.*`、`fs.*`（仅管理员）+ 默认开放能力（`runtime.now`/`sleep`/`readAsset`、`crypto.*` 等） | 任务运行态专属能力：`runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`/`exportLine`/`reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stepOutputGet`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
+| `describe` / 配置钩子（`defaultConfig` 等） | 仅纯计算与默认开放工具能力 | 领域与任务运行时能力 |
+
+- **排查与修正**：
+  - 工作台与后台钩子的跨调用状态统一使用 `state.*`（KV/CAS/锁）和 `documents.*`。
+  - 被工作台和任务节点复用的共享协议辅助函数（如 `batchexecute`、页面解析、请求序号生成）**严禁**依赖 `runtime.stateGet`/`stateSet` 或 `am.log.*`；递增序列号应使用模块内计数器，会话同步由各自外层（工作台 `cleanup` 或任务运行态）负责。
+
+### 4.4 `browser.clearCookies` 拒绝清空全部 Cookie
+- **典型报错**：`任务中禁止清空全部 Cookie，clearCookies 必须指定明确的 http(s) 目标站点 URL` / `任务中禁止清空全部或通配 Cookie`。
+- **根因与修正**：为避免任务误伤账号档案（尤其是 `bound_account` 绑定账号模式）里其他站点的登录态，宿主机在 `browser.clearCookies` 硬拦截空 `url`、非 `http(s)` 或含 `*` 通配主机。任务中必须传入明确的站点 URL（例如 `https://anyrouter.top`）；如需清空整个档案数据，由用户在档案管理页面手动操作。
+
+### 4.5 `fs.*` 权限拒绝与路径校验失败
+- **典型报错**：`FORBIDDEN`（普通用户或个人插件调用）、`INVALID_ARGUMENT`（`path must be absolute` / `path must not be a filesystem root` / `specify either data or dataBase64, not both`）、`FS_ERROR`。
+- **根因与修正**：`fs.*` 仅对管理员全局插件开放，网关层硬拒绝普通用户与个人插件；涉及写盘的工作流须同时设置 `adminOnly: true`。所有路径必须为绝对路径且不得指向根目录。普通用户交付文件应走流式传输，调试截图/快照走 `runtime.saveDebugArtifact`。
+
+### 4.6 `当前浏览器 Agent 不支持未知动作: <action>`
+- **触发原因**：插件调用 `browser.executeAction({ commandType })` 传入了当前浏览器 Agent / NimboBrowser 版本未实现的底层动作名。浏览器 Agent 已对页面 JS 动作实施白名单校验，不再将未知动作静默回退到页面内执行。
+- **排查与修正**：核对 `commandType` 拼写并确认目标运行节点上的 Agent / NimboBrowser 已升级至包含该动作的版本。
+
+---
+
+## 5. 宿主机核心错误码对照矩阵
 
 | 错误码 (`getErrorCode(err)`) | 触发原因 | 排查与修正 |
 |------------------------------|----------|------------|
 | `CAPABILITY_DENIED` | 调用了未授权的受控能力 | 检查 `manifest.json` 的 `capabilities` 数组是否包含该命名空间；以及插件 `audience` 与调用者角色是否匹配 |
-| `CAPABILITY_UNAVAILABLE` | 目标能力在当前宿主机环境未启用或未挂载 | 检查宿主机配置与当前节点生命周期（如非任务上下文调用受限能力、未配置 VLM 服务等） |
+| `CAPABILITY_UNAVAILABLE` | 目标能力在当前调用上下文未挂载或宿主机未配置 | 核对上文 4.3 上下文能力边界表（例如工作台/共享函数不可调 `runtime.stateGet`/`runtime.log`），以及宿主机 VLM/SMS 等服务配置 |
 | `UNKNOWN_CAPABILITY` | 调用了不存在的能力方法名 | 核对能力命名空间与方法拼写（区分点分名如 `accountPool.resolvePool`） |
-| `INVALID_PROXY_REF` | 传入的代理绑定、不透明引用（`am_proxy:...`）或 `proxy` 字符串无效或跨用户越权 | 直接传入 `proxy.*` 返回的完整 `ProxyBinding` 或有效代理 URL，不要手工伪造或跨上下文复用代理引用 |
+| `INVALID_ARGUMENT` | 传入参数缺失或不符合契约 | 核对必填字段与格式（如 `runtime.now` 无效 IANA 时区、`runtime.sleep` 超出 `0..600000 ms`、`fs.*` 非绝对路径/根目录/同时传 `data` 与 `dataBase64`） |
+| `INVALID_PROXY_REF` | 传入的代理绑定、不透明引用（`am-proxy-ref:...`）或 `proxy` 字符串无效、已过期或跨用户越权 | 直接传入 `proxy.*` 返回的完整 `ProxyBinding` 或有效代理 URL，不要手工伪造或跨上下文复用代理引用 |
 | `EGRESS_PROXY_REQUIRED` / `EGRESS_PROXY_UNAVAILABLE` / `EGRESS_PROXY_ERROR` | 租户环境要求所有出站 HTTP 必须经由托管代理且当前无可用出口 | 确认账号/任务已绑定代理并在租户代理池中配置可用出口节点 |
 | `HOST_CALL_LIMIT` | 单次执行调用宿主机能力超过 `10,000` 次 | 检查 `while` / `waitUntil` 轮询循环是否缺少 `am.runtime.sleep({ ms })` 退避（允许 `0..600,000 ms`）或死循环无退出条件 |
 | `PAYLOAD_TOO_LARGE` | 单次能力 JSON 请求/响应超过 `16 MiB`，或 Blob 池总计超过 `64 MiB` | 下载大文件改用 `http.request({ responseMode: 'blob' })` + `blob.read` 分片；读取完毕后在 `finally` 中调用 `blob.delete` 释放配额 |
-| `FORBIDDEN` | 当前用户无权操作目标任务、代理或账号池资源 | 核对目标任务归属或插件 `audience` 权限 |
+| `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或管理员专属能力（如 `fs.*`、未授权的管理员 Resin） | 核对目标资源归属、插件 `audience`、工作流 `adminOnly` 与管理员权限 |
+| `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效或账号被其他任务占用） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时记住 `expected` 省略与 `expected: null` 均匹配键不存在/已过期 |
 | `PLUGIN_TASKS_RUNNING` | 覆盖上传、重载或卸载插件时仍有该插件的任务在运行（HTTP `409`） | 停止运行中任务后再更新，或仅在明确需要中止旧任务时传 `force=true` |
 | `LOCK_TOKEN_MISMATCH` | `state.unlock` 的 `token` 与当前锁不匹配或锁已 TTL 超时失效 | 缩短锁临界区耗时，仅在 `lock.acquired === true` 分支的 `finally` 中凭当次 `lock.token` 释放 |
 | `BLOB_NOT_FOUND` / `ASSET_ERROR` | 引用了已删除/不存在的 `blobId`，或 `runtime.readAsset` 访问未在 `manifest.assets` 声明的路径 | 确认 Blob 未被提前 `blob.delete` 清理，且资源相对路径已写入 `manifest.json` 的 `assets` 列表 |
 | `PROTOCOL_HANDLE_NOT_FOUND` | 使用了已关闭或无效的 `protocol` 会话 `handle` | 确认 `protocol.open` 已返回有效 `handle` 且尚未调用 `protocol.close` |
+| `FS_ERROR` | 宿主机文件操作失败（如对同名普通文件调 `fs.mkdir`、磁盘权限或 IO 错误） | 检查目标路径类型、父目录权限与宿主机磁盘空间 |
+| `CRYPTO_DECRYPT_FAILED` | `crypto.aesGcm` 解密认证失败（密钥、Nonce、AAD 或密文/Tag 不匹配） | 核对 12 字节 Nonce、AAD 与密文编码及 `tagBase64` |
 | `TIMEOUT` | `@am/compat` `waitUntil` 轮询超时，或操作触及上下文/沙箱截止时间 | 适当放大操作 `timeoutMs`，确认 `am.sandbox.eval({ scripts: [...] })` 未超出 `30,000 ms` 最大上限（默认 `15,000 ms`）且无死循环 |
 
 ---
 
-## 5. 账号侧载字段不显示或过滤查不到
+## 6. 账号侧载字段不显示或过滤查不到
 
 **常见原因与核查**：
 1. **`defaultVisible` 为 `false`**：辅助诊断列在账号池表格默认隐藏，用户需在前端列配置中勾选显示，或在重要字段声明中改为 `defaultVisible: true`。
@@ -62,10 +106,10 @@
 
 ---
 
-## 6. 跨插件节点缺失、能力粒度、观测与信号路由
+## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（26 个宿主命名空间）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
-  - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 26 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余需按需声明）。
+- **区分 `manifest.capabilities`（27 个宿主命名空间，221 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
+  - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 27 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 21 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **11 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。
 - **跨插件可选节点缺失策略（`onMissing: "skip"` 与 `missingSignal`）**：在流程步骤引用外部节点 `<pluginId>:<nodeId>` 时，若目标插件未安装且该步骤属于可选增强步，应在 `TaskFlowNodeRef` 中设置 `onMissing: "skip"` 并配置 `missingSignal`——其中 `missingSignal: ""`（空串）会自动映射到标准信号 `"default"`；若使用自定义缺失信号名，则必须在当前步骤 `transitions` 中显式配置对应跳转分支。
@@ -73,7 +117,7 @@
 
 ---
 
-## 7. 大体积二进制处理与沙箱计算规范
+## 8. 大体积二进制处理与沙箱计算规范
 
 - 若下载压缩包/APK 超过几兆字节，直接读取 `bodyBase64` 极易触发 `16 MiB` 单次 JSON 负载限制或造成 VM 内存暴涨。
 - 正确姿势：全程采用 **`http.request({ responseMode: "blob" })`（读取 `res.status` / `res.blobId`）-> `compress.decompress({ algorithm, inputBlobId, outputFormat, outputMode: "blob" })` -> 循环 `blob.read({ blobId, offset, limit, encoding: "base64" })`（单块 `limit` <= `4 MiB`，以 `chunk.eof` 判定结束）-> `finally { blob.delete({ blobId }) }`**。
@@ -82,7 +126,7 @@
 
 ---
 
-## 8. ES2020 运行时兼容性注意事项
+## 9. ES2020 运行时兼容性注意事项
 
 插件编译目标是 ES2020，编写插件与复用包代码时注意避开以下陷阱：
 1. **避免 ES2022+ 新增实例方法**：如 `Array.prototype.at()`、`String.prototype.replaceAll()` 在未 polyfill 时应优先改用下标访问 `[arr.length - 1]`、`split(...).join(...)` 或正则 `/g`；避免使用 `Object.hasOwn()`，统一使用 `Object.prototype.hasOwnProperty.call(obj, key)`。

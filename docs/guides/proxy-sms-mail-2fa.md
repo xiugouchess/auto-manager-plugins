@@ -12,7 +12,7 @@
 - **轮换与使用上报**：通过 `proxy.reportResult` 回报本次代理执行结果，按任务配置的 `rotationInterval` 推进轮换计数；传入 `skipUsage: true` 可在未真正发起业务请求时跳过本次计数，传入 `blacklist: true` 可将该代理加入当前任务黑名单，避免后续继续分配同一节点。
 - **粘性复用**：任务开启 `stickyEnabled` 并在 `resolveBrowser` 传入 `preferredProxySource` / `preferredProxyIdentity`（通常来自账号侧载记录的上次成功出口）时，优先复用原出口以降低账号风控概率。
 - **出口冷却与切换**：遇目标站点限流、封禁或首跳持续失败时，调用 `proxy.cooldownExit` 将当前出口 IP 置入冷却期（按 `cooldownMinutes` / `cooldownMillis` 生效，冷却期内同一作用域自动跳过该出口）；随后可通过 `proxy.listCandidates` 获取可用候选列表，并调用 `proxy.switchWorker` 为当前工作线程切换新出口。
-- **不透明代理引用**：非管理员上下文下，托管代理的 `binding.key` 可能以不透明引用串（如 `am_proxy:...`）形式返回，不直接暴露网关凭据；插件只需将 `ProxyBinding` 或 `binding.key` 原样传入 `http.request`、`protocol.open`、`browser.setProxy`、`runtime.setRunProxy` / `setLastProxy` 即可正常工作。
+- **不透明代理引用**：非管理员上下文下，托管代理的 `binding.key` 可能以不透明引用串（如 `am-proxy-ref:...`）形式返回，不直接暴露网关凭据；插件只需将 `ProxyBinding` 或 `binding.key` 原样传入 `http.request`、`protocol.open`、`browser.setProxy`、`runtime.setRunProxy` / `setLastProxy` 即可正常工作。
 
 ```ts
 const task = req.task as {

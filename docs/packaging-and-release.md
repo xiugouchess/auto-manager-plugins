@@ -130,7 +130,15 @@ curl -X POST http://127.0.0.1:8080/api/plugins/install-url \
   }'
 ```
 
-### 方式 C：手动重新加载插件
+### 方式 C：官方仓库 CI 双通道滚动发布与在线检测
+
+本仓库通过 GitHub Actions 维护两个滚动 Release（`latest` 与 `beta`），同时生成包含每个插件名称、版本、SHA-256 摘要与下载地址的索引文件，供宿主机插件管理页自动每 30 分钟（或管理员点击「检查更新」时）检测更新与一键升级：
+
+- **`beta` 通道**：每次 `push` 到 `main` 自动构建全部插件并覆写 `beta` Release（基于产物哈希比对更新）。
+- **`latest` 通道**：通过 GitHub Actions 手动触发（`workflow_dispatch`）或推送 `v*` tag 构建并覆写 `latest` Release（基于各插件自身 `manifest.version` 与哈希校验更新）。
+- 宿主机按用户与插件独立记录所属通道（`latest` / `beta`），支持「一键更新」按用户串行队列更新，并在插件管理页提供「切换版本」在正式版与 Beta 版之间自由切换。
+
+### 方式 D：手动重新加载插件
 
 如需触发重新加载已安装插件：
 

@@ -26,7 +26,8 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 | `runtime.autoErrorAction` | `select` | 异常处理：`none`（无操作）或 `pause`（暂停） |
 | `runtime.executionMode` | `select` | 调试运行模式：`auto`（关闭）、`debug`（开启单步断点）或 `log`（仅日志） |
 | `runtime.releaseScreenshot` | `select` | 释放浏览器前截图策略：`none`（关闭）、`failed`（仅失败时）、`always`（每次），仅 `executionKind === "browser"` 工作流显示 |
-| `webSession.persistenceMode` | `select` | 会话持久化策略：`temporary`（临时数据）、`task`（按任务保存）、`account`（按账号保存），由工作流 `webSessionPersistenceModes` 驱动 |
+| `webSession.persistenceMode` | `select` | 会话持久化策略：`temporary`（临时数据）、`task`（按任务保存）、`account`（按账号保存）、`bound_account`（绑定账号，按所填账号对应的独立档案持久化），由工作流 `webSessionPersistenceModes` 驱动 |
+| `webSession.boundAccount` | `input` | 绑定账号名（当 `webSession.persistenceMode === "bound_account"` 时由宿主机自动渲染「账号绑定」通用设置块，任务运行时自动挂载对应账号档案，便于用户先手动登录再由任务复用登录态） |
 
 > 并发线程数 `concurrency` 与执行次数 `runCount` 属于任务启动参数 `RunOptions`（在点击启动弹窗或定时计划 `TaskSchedule` 中配置），不存储在 `config.runtime` 下。
 

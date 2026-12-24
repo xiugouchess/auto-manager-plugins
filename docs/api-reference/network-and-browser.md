@@ -35,7 +35,7 @@
 - **参数重点**：
   - `method`：默认 `"GET"`；`timeoutMs` 默认 `30000`；`followRedirects` 默认 `true`。
   - `headers`：值支持单字符串 `string` 或多值数组 `string[]`。
-  - `proxy`：可选代理地址字符串或 `ProxyBinding.key` 引用字符串（含不透明引用 `am_proxy:...`）。当用户策略要求必须经由代理出站时，未提供可用代理将返回 `EGRESS_PROXY_REQUIRED`。
+  - `proxy`：可选代理地址字符串或 `ProxyBinding.key` 引用字符串（含不透明引用 `am-proxy-ref:...`）。当用户策略要求必须经由代理出站时，未提供可用代理将返回 `EGRESS_PROXY_REQUIRED`。
   - `responseMode`：默认 `"base64"`（返回 `bodyBase64`，响应体上限 `16 MiB`）；设为 `"blob"` 时将响应写入宿主机 Blob 池并返回 `blobId`、`size`、`sha256`（响应体上限 `64 MiB`）。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`INVALID_ARGUMENT`、`INVALID_PROXY_REF`、`EGRESS_PROXY_REQUIRED`、`PAYLOAD_TOO_LARGE`
 
@@ -72,6 +72,10 @@ const res = am.http.request({
     handle: string;
   }
   ```
+- **强校验与最佳实践**：
+  - 宿主机严禁伪造缺失的客户端身份。调用 `protocol.open` 时**必须提供包含有效 `identity` 的 `snapshot`**（宿主机自动走 `NewClientWithSnapshot` 一步初始化身份、解析当前代理环境并导入会话），或在纯无会话场景下显式传入有效的 `config.identity`；否则立即报错 `protocol client identity is not initialized`。
+  - **换代理时切勿把旧 `snapshot.environment` 塞入 `config.environment`**——只有在需要与正在运行的浏览器共享同一出口（如 `initBrowserProtocol`）时才传入 `config.environment`，否则旧出口 IP 与新代理不一致会触发 `browser and protocol client have different network exits`。
+  - 使用 `@am/compat` 的 `openProtocolClient({ proxy, snapshot })` 会自动将 `snapshot` 透传到 `am.protocol.open({ config, snapshot })`。
 
 ### `protocol.request`
 - **能力名**：`protocol.request`
@@ -153,7 +157,7 @@ try {
 
 ## 3. `proxy` 命名空间（10 项）
 
-需声明 `"proxy"`。提供任务代理租约分配、轮换计数与拉黑上报、出口冷却、候选切换及释放能力。非管理员上下文下托管代理可能返回不透明引用 `am_proxy:...`，透传给其他能力时可直接使用。
+需声明 `"proxy"`。提供任务代理租约分配、轮换计数与拉黑上报、出口冷却、候选切换及释放能力。非管理员上下文下托管代理可能返回不透明引用 `am-proxy-ref:...`，透传给其他能力时可直接使用。
 
 ### `proxy.resolveBrowser`
 - **能力名**：`proxy.resolveBrowser`
@@ -360,7 +364,7 @@ try {
 - `browser.pageFetch`：`am.browser.pageFetch({ node?, request: { url: string; method?: string; headers?: Record<string, string>; body?: string; credentials?: string; redirect?: string; maxTextLength?: number; cookieHeaders?: Record<string, string>; languageHeader?: string; timeoutMs?: number } })` -> `{ url, status, statusText, type, ok, redirected, headers, text, textLength, truncated, json }`
 - `browser.fetchJSON`：`am.browser.fetchJSON({ node?, request: { url: string; method?: string; headers?: Record<string, string>; storageHeaders?: Record<string, { storageKey: string; jsonField?: string }>; body?: string; authStorageOrigin?: string; authStorageKey?: string; requireSameOrigin?: boolean; timeoutMs?: number } })` -> `{ url: string; statusCode: number; ok: boolean; body?: Record<string, unknown>; text?: string }`
 - `browser.setCookie`：`am.browser.setCookie({ node?, name: string; value: string; maxAge?: number })` -> `{ url, name, value }`
-- `browser.clearCookies`：`am.browser.clearCookies({ node?, url?: string })` -> `null`
+- `browser.clearCookies`：`am.browser.clearCookies({ node?, url: string })` -> `null`（**`url` 必填**且必须是明确的 `http(s)` 目标站点 URL，严禁传空串或含 `*` 通配主机；任务中禁止清空整个档案的全部 Cookie，全量清理仅限档案管理手动操作）
 - `browser.removeLocalStorage`：`am.browser.removeLocalStorage({ node?, origin: string; key: string })` -> `null`
 - `browser.exportWebSession`：`am.browser.exportWebSession({ node? })` -> `WebSessionSnapshot`
 - `browser.importWebSession`：`am.browser.importWebSession({ node?, snapshot: WebSessionSnapshot })` -> `null`
@@ -368,7 +372,7 @@ try {
 ### 代理、扩展动作与坐标操作（7 项）
 - `browser.setProxy`：`am.browser.setProxy({ node?, proxy: Record<string, unknown> })` -> `null`
 - `browser.clearProxy`：`am.browser.clearProxy({ node? })` -> `null`
-- `browser.executeAction`：`am.browser.executeAction({ node?, commandType: string; params?: Record<string, unknown>; waitMs?: number })` -> `{ id, nodeId?, type, params, status, createdAt, startedAt?, completedAt?, result?, error? }`
+- `browser.executeAction`：`am.browser.executeAction({ node?, commandType: string; params?: Record<string, unknown>; waitMs?: number })` -> `{ id, nodeId?, type, params, status, createdAt, startedAt?, completedAt?, result?, error? }`（浏览器 Agent 对未知 `commandType` 会直接拒绝并返回 `当前浏览器 Agent 不支持未知动作: <action>`，不会静默回退为页面 JS 执行）
 - `browser.clickPoint`：`am.browser.clickPoint({ node?, request: { x: number; y: number; coordinateSpace?: 'viewport' | 'screen'; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, title, status, followedContext }`
 - `browser.hoverPoint`：`am.browser.hoverPoint({ node?, request: { selector?: string; text?: string; pattern?: string; x?: number; y?: number; durationMs?: number } })` -> `{ x: number; y: number }`
 - `browser.wheel`：`am.browser.wheel({ node?, request: { x?: number; y?: number; deltaX?: number; deltaY?: number; durationMs?: number } })` -> `{ x: number; y: number; deltaX: number; deltaY: number }`

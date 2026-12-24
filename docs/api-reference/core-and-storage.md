@@ -1,6 +1,6 @@
-# 核心运行时与存储 API 参考
+# 核心运行时、存储与落盘 API 参考
 
-本文档涵盖以下 5 个命名空间共 **40 项**主机能力：`runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)。
+本文档涵盖以下 6 个命名空间共 **44 项**主机能力：`runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
 
 > **通用调用约定**：除文档明确标注「默认开放」的能力外，其余能力均需在 `manifest.json` 的 `capabilities` 中声明对应命名空间。宿主机异常统一抛出带 `.code` 属性的错误（可通过 `@am/sdk` 的 `getErrorCode(err)` 提取）。
 
@@ -8,8 +8,10 @@
 
 ## 1. `runtime` 命名空间（17 项）
 
-- **默认开放方法**（仅此 3 项，无需在 `manifest.capabilities` 声明 `"runtime"`）：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
-- **受控方法**（以下 14 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
+- **默认开放方法**（仅此 3 项，无需在 `manifest.capabilities` 声明 `"runtime"`，且在任务节点、工作台 `action`、`onTick` 等任意钩子均可用）：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
+- **受控方法（仅任务节点 `executeNode` 可用）**（以下 14 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`，且**依赖任务运行态上下文**）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
+
+> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 14 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数**禁止**调用 `runtime.stateGet`/`stateSet`。
 
 ### `runtime.log`
 - **能力名**：`runtime.log`
@@ -257,7 +259,7 @@ am.runtime.sleep({ ms: 1200 });
     swapped: boolean;
   }
   ```
-- **说明**：比较并交换当前值（基于规范化 JSON 数值与结构比较）。省略 `expected`（`undefined`）表示断言键当前不存在；传 `expected: null` 表示匹配已存储的 JSON `null` 值。
+- **说明**：比较并交换当前值（基于规范化 JSON 数值与结构比较）。省略 `expected`（`undefined`）或传入 `expected: null` 均表示断言键当前不存在或已 TTL 过期（与 `state.get` 返回 `{ value: null, exists: false }` 保持一致）。
 - **错误码**：`CAPABILITY_DENIED`
 
 ### `state.lock`
@@ -505,3 +507,76 @@ const created = am.tasks.createTask({
 }) as { id: string };
 am.tasks.startTask({ id: created.id });
 ```
+
+---
+
+## 6. `fs` 命名空间（4 项，仅管理员可用）
+
+需在 `manifest.capabilities` 声明 `"fs"`。提供受限的宿主机本地文件系统写入与状态查询能力，专用于管理员任务的数据集采集与结果落盘。
+
+> **安全边界与权限硬门禁**：
+> - 网关层无条件校验调用者为管理员且非个人插件（`Admin && ownerScope == admin && !PersonalPlugin`）；普通用户与个人插件即使运行未标记 `adminOnly` 的工作流也会直接返回 `FORBIDDEN`，绝不能向宿主机写盘。
+> - 涉及 `fs.*` 写盘的工作流应同时在 `WorkflowDefinition` 上标记 `adminOnly: true`，使普通用户不可见、不可创建或启动。
+> - 普通用户需要交付下载文件时应走流式传输；调试截图/HTML 快照应统一走 `runtime.saveDebugArtifact`（受控隔离空间），而非 `fs.*`。
+> - 所有路径必须为**绝对路径**且不得包含 NUL 字节；`fs.mkdir`、`fs.writeFile`、`fs.appendFile` 禁止指向文件系统根目录。
+
+### `fs.mkdir`
+- **能力名**：`fs.mkdir`
+- **签名**：
+  ```ts
+  am.fs.mkdir(params: { path: string }): {
+    path: string;
+    created: boolean;
+  }
+  ```
+- **说明**：递归创建目录（等同 `mkdir -p`）；若目标路径已存在且为非目录文件则返回 `FS_ERROR`。
+
+### `fs.writeFile`
+- **能力名**：`fs.writeFile`
+- **签名**：
+  ```ts
+  am.fs.writeFile(params: {
+    path: string;
+    data?: string;
+    dataBase64?: string;
+    createParents?: boolean;
+    atomic?: boolean;
+  }): {
+    path: string;
+    bytesWritten: number;
+    sha256: string;
+  }
+  ```
+- **说明**：`data`（UTF-8 文本）与 `dataBase64`（二进制 Base64）必须二选一；`createParents` 默认 `true`（自动创建父目录）；`atomic` 默认 `true`（先写同目录临时文件再原子重命名替换目标文件）。
+
+### `fs.appendFile`
+- **能力名**：`fs.appendFile`
+- **签名**：
+  ```ts
+  am.fs.appendFile(params: {
+    path: string;
+    data?: string;
+    dataBase64?: string;
+    createParents?: boolean;
+  }): {
+    path: string;
+    bytesWritten: number;
+  }
+  ```
+- **说明**：向目标文件末尾追加写入内容（文件不存在时自动创建）；`createParents` 默认 `true`。
+
+### `fs.stat`
+- **能力名**：`fs.stat`
+- **签名**：
+  ```ts
+  am.fs.stat(params: { path: string }): {
+    path: string;
+    exists: boolean;
+    isDir: boolean;
+    size: number;
+    modTimeUnixMs: number;
+  }
+  ```
+- **说明**：查询目标路径状态；路径不存在时返回 `{ path, exists: false, isDir: false, size: 0, modTimeUnixMs: 0 }`（不抛错）。
+
+- **`fs.*` 常见错误码**：`FORBIDDEN`、`CAPABILITY_DENIED`、`INVALID_ARGUMENT`、`FS_ERROR`、`PAYLOAD_TOO_LARGE`

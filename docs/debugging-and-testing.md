@@ -8,7 +8,7 @@
 
 ### `withMockAm` 与 `loadPluginForTest` 用法
 
-`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与异步/同步回调，并在回调执行期间向 `globalThis.am` 安装冻结的模拟运行时（覆盖全部 26 个能力命名空间与 217 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
+`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与异步/同步回调，并在回调执行期间向 `globalThis.am` 安装冻结的模拟运行时（覆盖全部 27 个能力命名空间与 221 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
 
 ```ts
 import test from 'node:test';
@@ -61,7 +61,7 @@ npm run typecheck
 npm test
 ```
 
-`@am/sdk/testing` 内置与宿主机一致的 26 个命名空间、217 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
+`@am/sdk/testing` 内置与宿主机一致的 27 个命名空间、221 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
 
 ---
 

@@ -11,7 +11,7 @@ export type TaskTypeDefinition = { id: string; name?: string; label?: string; de
 export type FlowTransition = { from: string; to?: string; signal?: string; resultCode?: string; intent?: string; skipNodeIds?: string[]; resetNodeIds?: string[]; endFlow?: boolean; failFlow?: boolean };
 export type FlowExecutionRange = { id?: string; label?: string; nodeIds?: string[]; segments?: unknown[]; start?: string; end?: string };
 export type WorkflowExecutionKind = 'browser' | 'protocol' | 'api' | 'emulator';
-export type WorkflowDefinition = { id: string; moduleId?: string; name?: string; label?: string; executionKind?: WorkflowExecutionKind | string; webSessionPersistenceModes?: string[]; defaultWebSessionPersistenceMode?: string; nodes?: TaskFlowNodeRef[]; lifecycle?: unknown; transitions?: FlowTransition[] | Record<string, Record<string, unknown>>; executionRanges?: FlowExecutionRange[]; runtimePolicy?: unknown; runtimeRequirements?: RuntimeRequirements; settingsSchema?: unknown[]; runtimeActions?: unknown[]; runStatistics?: unknown[]; runSummary?: unknown; runInfo?: unknown[]; runPolicy?: unknown };
+export type WorkflowDefinition = { id: string; moduleId?: string; name?: string; label?: string; executionKind?: WorkflowExecutionKind | string; adminOnly?: boolean; webSessionPersistenceModes?: string[]; defaultWebSessionPersistenceMode?: string; nodes?: TaskFlowNodeRef[]; lifecycle?: unknown; transitions?: FlowTransition[] | Record<string, Record<string, unknown>>; executionRanges?: FlowExecutionRange[]; runtimePolicy?: unknown; runtimeRequirements?: RuntimeRequirements; settingsSchema?: unknown[]; runtimeActions?: unknown[]; runStatistics?: unknown[]; runSummary?: unknown; runInfo?: unknown[]; runPolicy?: unknown };
 export type ModuleDefinition = { id: string; name: string; description?: string; type?: string; typeDefinition?: TaskTypeDefinition; defaultWorkflow?: string; workflows?: (WorkflowDefinition | Record<string, unknown>)[]; taskTypes?: TaskTypeDefinition[] };
 export type WorkbenchHostSlot = { kind: 'accountPool'; pool: string; placement: 'below' | 'above' };
 export type WorkbenchPageDescriptor = { id: string; label: string; entry: string; hostSlot?: WorkbenchHostSlot };
@@ -296,6 +296,12 @@ export interface WhatsappCapability {
   submitRegistrationOTP(params?: Record<string, unknown>): unknown;
   checkLoginState(params?: Record<string, unknown>): unknown;
 }
+export interface FsCapability {
+  mkdir(params: { path: string }): { path: string; created: boolean };
+  writeFile(params: { path: string; data?: string; dataBase64?: string; createParents?: boolean; atomic?: boolean }): { path: string; bytesWritten: number; sha256: string };
+  appendFile(params: { path: string; data?: string; dataBase64?: string; createParents?: boolean }): { path: string; bytesWritten: number };
+  stat(params: { path: string }): { path: string; exists: boolean; isDir: boolean; size: number; modTimeUnixMs: number };
+}
 export interface CryptoCapability {
   randomBytes(params: { size: number; encoding?: 'base64' | 'hex' }): { data: string; encoding: string; size: number };
   hash(params: { algorithm?: 'sha256' | 'sha384' | 'sha512' | 'sha1' | 'md5'; data?: string; dataBase64?: string; dataHex?: string; encoding?: string; inputEncoding?: string; outputEncoding?: 'hex' | 'base64' }): { algorithm: string; digest: string; encoding: string };
@@ -349,6 +355,7 @@ export type AMCapabilities = {
   readonly emulator: EmulatorCapability;
   readonly nexbrowser: NexbrowserCapability;
   readonly whatsapp: WhatsappCapability;
+  readonly fs: FsCapability;
   readonly crypto: CryptoCapability;
   readonly compress: CompressCapability;
   readonly blob: BlobCapability;
