@@ -82,7 +82,7 @@ if (found.state === 'ready') {
 - **跨 Frame 检查与点击**：使用 `browser.frames.inspect({ node, request })` 枚举嵌套 `iframe` 树及坐标偏移，使用 `browser.frames.click({ node, request })` 直接向目标 frame 内选择器投递点击。
 - **页面内上下文请求**：`browser.pageFetch({ node, request })` 与 `browser.fetchJSON({ node, request })` 直接在页面 JS 上下文发送 `fetch()`，自动携带页面的 TLS 指纹、Cookie 与同源头信息。
 - **内置验证码求解器**：
-  - `browser.solveTurnstile({ node, request })`：自动探测并完成 Cloudflare Turnstile 验证
+  - `browser.solveTurnstile({ node, request })`：自动探测并完成 Cloudflare Turnstile 验证（覆盖 `existing_page`、`prepared_widget`、`popup`、无响应框整页挑战及人工手动接管的完整规范详见 [Cloudflare 验证与人工手动接管指南](cloudflare-and-manual-takeover.md)）
   - `browser.solveRecaptchaV2({ node, request, profile? })`：自动触发 reCAPTCHA v2 校验与图片九宫格交互
   - `browser.solveHcaptcha({ node, request })` / `browser.inspectHcaptcha({ node, request })`：驱动 hCaptcha 识别与刷新闭环
 - **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。
