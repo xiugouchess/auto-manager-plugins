@@ -68,7 +68,17 @@
 
 ### 4.6 `当前浏览器 Agent 不支持未知动作: <action>`
 - **触发原因**：插件调用 `browser.executeAction({ commandType })` 传入了当前浏览器 Agent / NimboBrowser 版本未实现的底层动作名。浏览器 Agent 已对页面 JS 动作实施白名单校验，不再将未知动作静默回退到页面内执行。
-- **排查与修正**：核对 `commandType` 拼写并确认目标运行节点上的 Agent / NimboBrowser 已升级至包含该动作的版本。
+- **排查与修正**：核对 `commandType` 拼写并确认目标运行节点上的 Agent / NimboBrowser 已升级至包含该动作的版本。另外注意 `browser.executeAction` 返回的是指令信封 `{ id, nodeId?, type, status, result?, error? }`，消费业务载荷前必须先校验 `status`/`error` 并解包 `.result`。
+
+### 4.7 插件加载期严格校验失败与冲突隔离
+- **`invalid describe response`**：宿主机严格拒绝缺失或不合法的描述声明，常见报错包括：
+  - `duplicate node id` / `duplicate handler`：同一插件内 `desc.nodes` 的 `id` 或 `handler` 重复；
+  - `workflow module is required` / `workflow ... references undeclared module`：工作流缺失 `moduleId` 或引用未声明模块；
+  - `workflow ... executionKind is required` / `invalid executionKind`：工作流缺失或填错 `executionKind`（仅限 `browser | protocol | api | emulator`）；
+  - `workflow ... lifecycle is required` / `lifecycle initialize node must be first` / `lifecycle finalize node must be last` / `lifecycle finalize node must end flow`：未显式声明首尾节点或 `finalizeNodeId` 缺少 `endFlow: true` 出边。
+- **`RegistryConflictError`**：同 `ownerScope` 内 `taskType.id`、`accountPluginId`、`module.id`、`(moduleId, workflow.id)`、`exported` 节点的 `publicId`、`workbench` 或 `(pluginId, pool, key)` 账号侧载字段重复/越权声明。
+- **加载期 `defaultConfig` / `normalizeConfig` 预热失败**：`NewExternalPlugin` 会在加载时对每个模块预热执行一次 `defaultConfig` 与 `normalizeConfig`，非 `UNSUPPORTED_OPERATION` 异常或非法 JSON 会直接拒载；运行期 `normalizeConfig` 异常会记录错误并回退已验证的默认配置。
+- **`loadConflicts` 冲突隔离**：启动扫描发现同目录存在多个包声明相同 `manifest.id` 时，重复包会被隔离到 `loadConflicts` 而不会覆盖既有实例；请检查插件安装目录并移除重复或残留包。
 
 ---
 
@@ -85,8 +95,9 @@
 | `HOST_CALL_LIMIT` | 单次执行调用宿主机能力超过 `10,000` 次 | 检查 `while` / `waitUntil` 轮询循环是否缺少 `am.runtime.sleep({ ms })` 退避（允许 `0..600,000 ms`）或死循环无退出条件 |
 | `PAYLOAD_TOO_LARGE` | 单次能力 JSON 请求/响应超过 `16 MiB`，或 Blob 池总计超过 `64 MiB` | 下载大文件改用 `http.request({ responseMode: 'blob' })` + `blob.read` 分片；读取完毕后在 `finally` 中调用 `blob.delete` 释放配额 |
 | `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或管理员专属能力（如 `fs.*`、未授权的管理员 Resin） | 核对目标资源归属、插件 `audience`、工作流 `adminOnly` 与管理员权限 |
-| `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效或账号被其他任务占用） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时记住 `expected` 省略与 `expected: null` 均匹配键不存在/已过期 |
+| `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效、账号被其他任务占用）或插件注册表归属冲突（`RegistryConflictError`） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时记住 `expected` 省略与 `expected: null` 均匹配键不存在/已过期；加载期出现 `RegistryConflictError` 时排查全局唯一 ID 与 `accountFields` 归属 |
 | `PLUGIN_TASKS_RUNNING` | 覆盖上传、重载或卸载插件时仍有该插件的任务在运行（HTTP `409`） | 停止运行中任务后再更新，或仅在明确需要中止旧任务时传 `force=true` |
+| `PLUGIN_UPDATE_QUEUED` | 目标插件已在当前作用域更新队列中执行或排队时，触发了并发上传、URL 安装或重载（HTTP `409`） | 等待当前更新队列完成后重试，或查看队列状态避免并发覆盖 |
 | `LOCK_TOKEN_MISMATCH` | `state.unlock` 的 `token` 与当前锁不匹配或锁已 TTL 超时失效 | 缩短锁临界区耗时，仅在 `lock.acquired === true` 分支的 `finally` 中凭当次 `lock.token` 释放 |
 | `BLOB_NOT_FOUND` / `ASSET_ERROR` | 引用了已删除/不存在的 `blobId`，或 `runtime.readAsset` 访问未在 `manifest.assets` 声明的路径 | 确认 Blob 未被提前 `blob.delete` 清理，且资源相对路径已写入 `manifest.json` 的 `assets` 列表 |
 | `PROTOCOL_HANDLE_NOT_FOUND` | 使用了已关闭或无效的 `protocol` 会话 `handle` | 确认 `protocol.open` 已返回有效 `handle` 且尚未调用 `protocol.close` |
@@ -108,7 +119,7 @@
 
 ## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（27 个宿主命名空间，221 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
+- **区分 `manifest.capabilities`（27 个宿主命名空间，223 项能力）与 `TaskNodeRegistration.capabilities`（11 个工作流运行时能力）**：
   - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 27 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 21 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **11 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`platform_api`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。

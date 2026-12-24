@@ -8,6 +8,7 @@ AutoManager 官方 TypeScript 插件开发仓库，包含插件 SDK（`@am/sdk`�
 - `packages/am-compat/`：高层任务编排与业务封装库（`task.ts`、`account.ts`、`browser.ts`、`http.ts`、`services.ts`、`encoding.ts`），封装节点信号常量、设置项构造、协议客户端、代理与账号池操作。
 - `plugins/<dir>/`：14 个官方 TypeScript 插件独立源码与资源目录（`manifest.json`、`src/`、`test/`、`assets/`、`ui/`）。
 - `scripts/build-plugins.mjs`：跨平台插件编译与打包脚本，基于 `esbuild` 编译为 ES2020 IIFE 并生成确定性 `.amplugin` ZIP 包。
+- `scripts/verify-contracts.mjs`：全仓语义契约门禁脚本，校验全部官方插件的唯一性、工作流闭环、步骤 `handler`、`settingsSchema`、`inputMapping`、能力声明与浏览器动作白名单。
 - `build-plugins.sh`：一键检查并打包全部官方插件的入口脚本。
 - `docs/`：完整的插件开发者文档库，详见 [文档中心](docs/README.md)。
 - `dist/`：`.amplugin` 构建产物输出目录（Git 忽略）。
@@ -21,7 +22,7 @@ npm ci
 # TypeScript 类型检查
 npm run typecheck
 
-# 运行全量插件单元测试
+# 运行全量插件单元测试，并自动执行 verify-contracts 语义契约门禁
 npm test
 
 # 构建并打包全部 14 个官方插件到 dist/*.amplugin
@@ -56,6 +57,7 @@ node scripts/build-plugins.mjs --rebuild-ui
 ## 文档导航
 
 从 [AutoManager 插件开发文档中心](docs/README.md) 开始，查阅：
+- [插件严格契约与加载校验规范](docs/plugin-specification.md)
 - [快速开始与插件清单](docs/quick-start.md)
 - [工作流、节点编排与多线程并发](docs/workflow-and-concurrency.md)
 - [任务设置与运行仪表盘](docs/settings-and-dashboard.md)

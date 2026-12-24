@@ -98,22 +98,22 @@ complete
 
 Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: true` 外部节点：
 
-| 节点 ID | 处理器 | 依赖能力 | 信号与幂等状态 |
+| 节点 ID (`node.id`) | 处理器 | 依赖能力 | 信号与幂等状态 |
 | --- | --- | --- | --- |
-| `oracle:initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；清空 9 个运行时状态键 |
-| `oracle:open-signup` | `oracle.registration.open_signup` | `browser` | `default` / `failed` |
-| `oracle:fill-identity` | `oracle.registration.fill_identity` | `browser` | `default` / `failed` |
-| `oracle:solve-captcha` | `oracle.registration.solve_captcha` | `browser` | `default` / `failed`；调用 `browser.solveHcaptcha` |
-| `oracle:send-verification` | `oracle.registration.send_verification` | `browser` | `default` / `failed`；写入 `oracle.verification_requested_at` |
-| `oracle:read-verification` | `oracle.registration.read_verification` | `mail` | `default` / `failed`；写入 `oracle.verification_url` |
-| `oracle:open-verification` | `oracle.registration.open_verification` | `browser` | `default` / `failed` |
-| `oracle:fill-account` | `oracle.registration.fill_account` | `browser` | `default` / `failed` |
-| `oracle:select-home-region` | `oracle.registration.select_home_region` | `browser` | `default` / `failed` |
-| `oracle:fill-address` | `oracle.registration.fill_address` | `browser` | `default` / `failed` |
-| `oracle:open-payment` | `oracle.registration.open_payment` | `browser` | `default` / `failed`；使用 `https://shop.oracle.com` 帧隔离 |
-| `oracle:fill-payment` | `oracle.registration.fill_payment` | `browser` | `default` / `failed`；幂等标记 `oracle.payment_submitted` |
-| `oracle:close-payment` | `oracle.registration.close_payment` | `browser` | `default` / `failed`；幂等标记 `oracle.payment_verified` |
-| `oracle:submit-registration` | `oracle.registration.submit_registration` | `browser` | `default` / `failed`；幂等标记 `oracle.trial_submitted` |
-| `oracle:check-result` | `oracle.registration.check_result` | `browser` | `possible_success` / `email_verification_failed` / `registration_rejected` / `failed` |
-| `oracle:wait-for-inspection` | `oracle.registration.wait_for_inspection` | `browser` | 持续保持现场直至故障或人工停止 |
-| `oracle:complete` | `oracle.registration.complete` | `account_pool`, `browser`, `proxy`, `web_session` | 终态 `complete`（失败时 `resultCode: "failure"`） |
+| `initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；清空 9 个运行时状态键 |
+| `open-signup` | `oracle.registration.open_signup` | `browser` | `default` / `failed` |
+| `fill-identity` | `oracle.registration.fill_identity` | `browser` | `default` / `failed` |
+| `solve-captcha` | `oracle.registration.solve_captcha` | `browser` | `default` / `failed`；调用 `browser.solveHcaptcha` |
+| `send-verification` | `oracle.registration.send_verification` | `browser` | `default` / `failed`；写入 `oracle.verification_requested_at` |
+| `read-verification` | `oracle.registration.read_verification` | `mail` | `default` / `failed`；写入 `oracle.verification_url` |
+| `open-verification` | `oracle.registration.open_verification` | `browser` | `default` / `failed` |
+| `fill-account` | `oracle.registration.fill_account` | `browser` | `default` / `failed` |
+| `select-home-region` | `oracle.registration.select_home_region` | `browser` | `default` / `failed` |
+| `fill-address` | `oracle.registration.fill_address` | `browser` | `default` / `failed` |
+| `open-payment` | `oracle.registration.open_payment` | `browser` | `default` / `failed`；使用 `https://shop.oracle.com` 帧隔离 |
+| `fill-payment` | `oracle.registration.fill_payment` | `browser` | `default` / `failed`；幂等标记 `oracle.payment_submitted` |
+| `close-payment` | `oracle.registration.close_payment` | `browser` | `default` / `failed`；幂等标记 `oracle.payment_verified` |
+| `submit-registration` | `oracle.registration.submit_registration` | `browser` | `default` / `failed`；幂等标记 `oracle.trial_submitted` |
+| `check-result` | `oracle.registration.check_result` | `browser` | `possible_success` / `email_verification_failed` / `registration_rejected` / `failed` |
+| `wait-for-inspection` | `oracle.registration.wait_for_inspection` | `browser` | 持续保持现场直至故障或人工停止 |
+| `complete` | `oracle.registration.complete` | `account_pool`, `browser`, `proxy`, `web_session` | 终态 `complete`（失败时 `resultCode: "failure"`） |

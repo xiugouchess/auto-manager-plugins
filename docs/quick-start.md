@@ -2,6 +2,8 @@
 
 本指南介绍如何创建一个可编译、可单元测试、可直接打包上传至 AutoManager 宿主机的 TypeScript 插件。
 
+> **规范总纲**：全部加载校验红线、唯一性约束、配置预热、运行上下文边界与 `verify-contracts` 自动化门禁详见 [插件严格契约与加载校验规范](plugin-specification.md)。
+
 ## 标准插件目录结构
 
 每个插件位于 `plugins/<dir>/` 下，推荐采用以下文件布局：
@@ -322,10 +324,10 @@ export const helloDemoPlugin = registerPlugin({
 | 导出函数 | 触发时机 | 入参 / 返回契约 |
 |----------|----------|------------------|
 | `describe()` | 插件加载时调用一次，缓存模块、任务类型、工作流、节点、账号侧载字段与工作台定义 | `{}` -> `DescribeResponse` |
-| `executeNode(req)` | 任务调度器推进单个工作流节点时触发 | `NodeRequest` (`{ task, nodeId, handler, input, stepOutputs, batchAccount, executionId, workerId }`) -> `NodeOutcome` |
+| `executeNode(req)` | 任务调度器推进单个工作流节点时触发 | `NodeRequest` (`{ task, nodeId, definitionNodeId, handler, input, stepOutputs, batchAccount, parentTaskId, executionId, workerId, runGeneration, runIndex }`) -> `NodeOutcome` |
 | `action(req)` | 工作台 UI 或模块接口调用 `POST /api/module-actions/:moduleId/:action` 时触发 | `{ action, payload }` -> 结果对象（或 `{ result }`） |
-| `defaultConfig(req)` | 任务创建或查询默认配置时触发 | `{ module }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
-| `normalizeConfig(req)` | 任务保存与执行前标准化配置时触发 | `{ module, config }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
+| `defaultConfig(req)` | 任务创建或查询默认配置时触发；**加载期（`NewExternalPlugin`）会按模块预热执行一次**，非 `UNSUPPORTED_OPERATION` 错误或非法 JSON 直接拒载 | `{ module }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
+| `normalizeConfig(req)` | 任务保存与执行前标准化配置时触发；**加载期（`NewExternalPlugin`）会按模块预热执行一次**，非 `UNSUPPORTED_OPERATION` 错误或非法 JSON 直接拒载 | `{ module, config }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
 | `validateConfig(req)` | 任务启动校验阶段触发 | `{ module, config }` -> `{}` / `null` 或抛出 `Error` / `AmError` |
 | `settingConfigValues(req)` | 根据当前配置读取设置表单字段值时触发 | `{ module, config, key }` -> `{ values: unknown[], handled: boolean }` |
 | `runtimeRequirements(req)` | 按当前配置动态解析运行前置依赖时触发 | `{ module, config }` -> `{ requirements: RuntimeRequirements, handled: boolean }` |
@@ -338,5 +340,5 @@ export const helloDemoPlugin = registerPlugin({
 | `onTick(req)` | `manifest.hooks.tickIntervalSeconds > 0` 时周期调用；返回 `{ sleep: true }` 进入休眠 | `{}` -> `void \| { sleep?: boolean }` |
 | `onTaskFinished(req)` | `manifest.hooks.onTaskFinished === true` 时在任务结束时调用 | `{ task }` -> `{}` 或 `void` |
 
-> - 账号侧载字段（`accountFields`）通过 `describe().accountFields` 或 `describe().taskTypes[].accountPluginFields` 静态声明。
+> - 账号侧载字段（`accountFields`）通过 `describe().accountFields` 或 `describe().taskTypes[].accountPluginFields` 静态声明。`field.pluginId` 必须是本插件 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`，且严禁在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一 `(pluginId, pool, key)`。
 > - `registerPlugin(def)` 注册后，插件内可直接调用 `am.log.info`、`am.log.warn`、`am.log.error`（需在 `manifest.capabilities` 中声明 `"runtime"`），并用 `AmError` 携带标准错误码。

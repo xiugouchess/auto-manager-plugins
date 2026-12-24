@@ -86,6 +86,7 @@ if (found.state === 'ready') {
   - `browser.solveRecaptchaV2({ node, request, profile? })`：自动触发 reCAPTCHA v2 校验与图片九宫格交互
   - `browser.solveHcaptcha({ node, request })` / `browser.inspectHcaptcha({ node, request })`：驱动 hCaptcha 识别与刷新闭环
 - **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。
+- **`browser.executeAction` 契约要点**：仅允许调用 Agent 白名单内的动作名（未知动作直接报错，不会静默回退到页面 JS 执行）；其返回值为指令信封 `{ id, nodeId?, type, status, result?, error? }`，消费业务载荷前必须先校验 `status` / `error` 并解包 `.result`。
 
 ### 释放浏览器与 WebSession 落盘
 

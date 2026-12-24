@@ -33,17 +33,22 @@ test('hello_demo describe 与 executeNode 契约', async () => {
       const desc = plugin.describe();
       assert.ok(desc.workflows && desc.workflows.length > 0);
 
+      // NodeRequest 完整支持 12 个字段，含 definitionNodeId、parentTaskId、runGeneration、runIndex
       const out = plugin.executeNode!({
         task: {
           id: 'task_1',
           config: { module: { targetUrl: 'https://example.com/health' } },
         },
         nodeId: 'ping_endpoint',
+        definitionNodeId: 'ping_endpoint',
         handler: 'hello_demo.ping_endpoint',
         input: {},
         stepOutputs: {},
+        parentTaskId: 'task_1',
         executionId: 'exec-1',
         workerId: 'worker-1',
+        runGeneration: 1,
+        runIndex: 1,
       });
 
       assert.equal(out.status, 'complete');
@@ -75,11 +80,11 @@ npm test
 |------|-------------|------|
 | 上传并安装/覆盖本地包 | `POST /api/plugins/upload` (`multipart/form-data`: `file`, `expectedPluginId?`, `force?`) | 校验 `manifest.json` 与包大小上限（`64 MiB`），安装并立即生效 |
 | 远程 URL 原地更新 | `POST /api/plugins/install-url` (`{ url, expectedPluginId?, force? }`) | 从 HTTP URL 拉取 `.amplugin` 包并原地升级插件 |
-| 触发重新加载 | `POST /api/plugins/reload` (`{ pluginId }`) | 重新加载目标插件 |
+| 触发重新加载 | `POST /api/plugins/reload` (`{ pluginId, force? }`) | Stage-first 原子重新加载目标插件（可选 `force: true` 中止运行中任务并强制切换）；冲突包隔离入 `loadConflicts` |
 | 卸载删除 | `POST /api/plugins/delete` (`{ pluginId }`) | 卸载非运行中的插件包 |
 | 绑定远程执行节点（管理员） | `POST /api/plugins/runner-node` (`{ pluginId, runnerNodeId }`) | 指定插件任务的默认节点调度归属 |
 
-### 运行中更新保护（`409 PLUGIN_TASKS_RUNNING`）
+### 运行中更新保护与队列双向互斥（`409 PLUGIN_TASKS_RUNNING` / `409 PLUGIN_UPDATE_QUEUED`）
 
 当目标插件当前有正在运行（或等待继续）的任务时，上传升级默认返回 `409 Conflict`：
 
@@ -93,7 +98,10 @@ npm test
 }
 ```
 
-调试期间若确认强行中止旧任务并覆盖安装，可在表单或 JSON 请求中传入 `force=true`。
+调试期间若确认强行中止旧任务并覆盖安装，可在表单或 JSON 请求中传入 `force=true`。此外：
+
+- **`409 PLUGIN_UPDATE_QUEUED`**：当目标插件已在当前 `ownerScope` 更新队列中执行或排队时，并发的上传、URL 安装或重载请求会被拒绝并返回 `PLUGIN_UPDATE_QUEUED`，实现手动操作与队列更新的双向互斥。
+- **Stage-first 原子回滚与 `loadConflicts`**：安装与热重载均先在暂存区解包并完成校验/预热，前置失败对旧运行实例零损伤；磁盘目录若存在多个包声明同一 `manifest.id`，冲突包会被隔离到 `loadConflicts`。
 
 ---
 

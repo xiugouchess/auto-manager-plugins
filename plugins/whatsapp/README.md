@@ -99,13 +99,13 @@ WhatsApp 插件不依赖其它业务插件，仅依赖宿主提供的 `whatsapp`
 
 所有 8 个节点均属 `whatsapp` 模块内部工作流节点（未对外导出 `exported: true`），入参直接来源于任务运行时上下文 `req.task` 与运行态缓存 `whatsapp.registration.runtime`：
 
-| 节点 ID | 处理器 | 依赖能力 | 输出信号与结果码 |
+| 节点 ID (`node.id`) | 处理器 | 依赖能力 | 输出信号与结果码 |
 | --- | --- | --- | --- |
-| `whatsapp:initialize` | `whatsapp.registration.initialize` | `whatsapp`, `proxy` | 成功无信号（`default`）；失败 `failed`（`resultCode: "failure"`） |
-| `whatsapp:acquire-phone` | `whatsapp.registration.acquire_phone` | `sms` | 成功无信号；失败 `failed`（解析号码失败自动上报 `sms.reportUsage(..., "failure")`） |
-| `whatsapp:submit-phone` | `whatsapp.registration.submit_phone` | `whatsapp`, `sms`, `proxy` | 探测通过无信号；被拒触发 `phone_rejected`（封号/格式错上报 `rejected`，其余上报 `failure`）；异常 `failed` |
-| `whatsapp:request-sms` | `whatsapp.registration.request_sms` | `whatsapp`, `sms`, `proxy` | 成功保存 `waAccountId`/`verificationRequestId`；冷却/封号/无通道触发 `phone_rejected`；异常 `failed` |
-| `whatsapp:acquire-code` | `whatsapp.registration.acquire_code` | `sms` | 成功写入 `otp` 并更新 `runtime.setPhoneVerification`；空码或超时触发 `failed` |
-| `whatsapp:submit-code` | `whatsapp.registration.submit_code` | `whatsapp`, `proxy` | 成功无信号；接口失败触发 `failed` |
-| `whatsapp:verify-login` | `whatsapp.registration.verify_login` | `whatsapp`, `proxy` | 登录激活后置 `loginVerified=true`；未激活触发 `failed` |
-| `whatsapp:complete` | `whatsapp.registration.complete` | `sms` | 成功结束 `resultCode: "success"`；前序失败或未完成登录态验证则以 `resultCode: "failure"` 收尾并清理状态 |
+| `initialize` | `whatsapp.registration.initialize` | `whatsapp`, `proxy` | 成功无信号（`default`）；失败 `failed`（`resultCode: "failure"`） |
+| `acquire-phone` | `whatsapp.registration.acquire_phone` | `sms` | 成功无信号；失败 `failed`（解析号码失败自动上报 `sms.reportUsage(..., "failure")`） |
+| `submit-phone` | `whatsapp.registration.submit_phone` | `whatsapp`, `sms`, `proxy` | 探测通过无信号；被拒触发 `phone_rejected`（封号/格式错上报 `rejected`，其余上报 `failure`）；异常 `failed` |
+| `request-sms` | `whatsapp.registration.request_sms` | `whatsapp`, `sms`, `proxy` | 成功保存 `waAccountId`/`verificationRequestId`；冷却/封号/无通道触发 `phone_rejected`；异常 `failed` |
+| `acquire-code` | `whatsapp.registration.acquire_code` | `sms` | 成功写入 `otp` 并更新 `runtime.setPhoneVerification`；空码或超时触发 `failed` |
+| `submit-code` | `whatsapp.registration.submit_code` | `whatsapp`, `proxy` | 成功无信号；接口失败触发 `failed` |
+| `verify-login` | `whatsapp.registration.verify_login` | `whatsapp`, `proxy` | 登录激活后置 `loginVerified=true`；未激活触发 `failed` |
+| `complete` | `whatsapp.registration.complete` | `sms` | 成功结束 `resultCode: "success"`；前序失败或未完成登录态验证则以 `resultCode: "failure"` 收尾并清理状态 |

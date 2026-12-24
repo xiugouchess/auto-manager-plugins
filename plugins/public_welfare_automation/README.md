@@ -102,7 +102,7 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 
 ### 2. 外部依赖与运行时需求
 
-- 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`platformApi`、`persistentData`、`webSession`（外加核心默认开放的 `crypto` / `html` / `runtime`）。
+- 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`platformApi`、`persistentData`、`webSession`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
 - 动态能力需求（`runtimeRequirements`）：`keyruo_registration` 依据 `account.accountSelectionMode === "generate"` 及 `keyruoSub2APIEnabled` 动态开启/关闭 `accountPool` 与 `platformAccount`。
 - 浏览器依赖：签到站点 Cloudflare Turnstile 挑战走浏览器原生点击过盾；LinuxDo 登录人机验证（hCaptcha）与 TeleAgent 滑块在计划模式下直接报站点异常，非计划模式下等待人工处理并提交继续。
 
@@ -120,31 +120,31 @@ node ./scripts/build-plugins.mjs public_welfare_automation
 
 所有节点由宿主传入 `NodeRequest`（`handler` 与任务配置 `task`），运行期状态通过 `runtime.stateGet/stateSet` 键 `__pwa_runtime_resources`（以及 Keyruo 状态键 `public_welfare_automation.keyruo.registration`）跨节点传递，均按 `NodeOutcome` 返回 `status` / `signal` / `resultCode` / `resultMessage`。
 
-| 节点 ID | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
+| 节点 ID (`node.id`) | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
 |---|---|---|---|---|
-| `public_welfare_automation:initialize` | `public_welfare_automation.public_welfare_checkin.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:checkin` | `public_welfare_automation.public_welfare_checkin.anyrouter` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:hotaru-checkin` | `public_welfare_automation.public_welfare_checkin.hotaru` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:nhh-checkin` | `public_welfare_automation.public_welfare_checkin.nhh` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:ciallo-checkin` | `public_welfare_automation.public_welfare_checkin.ciallo` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:runanytime-checkin` | `public_welfare_automation.public_welfare_checkin.runanytime` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:agentrouter-checkin` | `public_welfare_automation.public_welfare_checkin.agentrouter` | `browser`, `proxy` | `default` / `site_exception` / `failed` | `failure` / `exception` |
-| `public_welfare_automation:complete` | `public_welfare_automation.public_welfare_checkin.complete` | `browser`, `proxy` | `default` / `failed` | `success` / `failure` / `exception` |
-| `public_welfare_automation:chatflows-initialize` | `public_welfare_automation.chatflows.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:chatflows-checkin` | `public_welfare_automation.chatflows.checkin` | `browser`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:chatflows-complete` | `public_welfare_automation.chatflows.complete` | `browser`, `proxy` | `default` / `failed` | `success` / `failure` |
-| `public_welfare_automation:any-keepalive` | `public_welfare_automation.any_keepalive.call` | `http`, `proxy`, `persistentData` | `default` / `failed` | `failure` |
-| `public_welfare_automation:any-keepalive-complete` | `public_welfare_automation.any_keepalive.complete` | `proxy` | `default` / `failed` | `success` / `failure` |
-| `public_welfare_automation:teleagent-initialize` | `public_welfare_automation.teleagent.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:teleagent-keepalive` | `public_welfare_automation.teleagent.keepalive` | `browser`, `protocol`, `proxy`, `persistentData`, `webSession` | `default` / `failed` | `failure` |
-| `public_welfare_automation:teleagent-complete` | `public_welfare_automation.teleagent.complete` | `browser`, `proxy` | `default` / `failed` | `success` / `failure` |
-| `public_welfare_automation:keyruo-initialize` | `public_welfare_automation.keyruo.initialize` | `accountPool`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:keyruo-register` | `public_welfare_automation.keyruo.register` | `protocol`, `proxy`, `webSession` | `default` / `failed` | `failure` |
-| `public_welfare_automation:keyruo-create-api-keys` | `public_welfare_automation.keyruo.create_api_keys` | `protocol`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:keyruo-persist` | `public_welfare_automation.keyruo.persist` | `accountPool` | `default` / `failed` | `failure` |
-| `public_welfare_automation:keyruo-push-sub2api` | `public_welfare_automation.keyruo.push_sub2api` | `http`, `platformApi`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:keyruo-complete` | `public_welfare_automation.keyruo.complete` | `accountPool`, `proxy`, `protocol`, `webSession` | `default` / `failed` | `success` / `failure` |
-| `public_welfare_automation:boring-cloud-check` | `public_welfare_automation.boring_cloud_check.check` | `http`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:boring-cloud-complete` | `public_welfare_automation.boring_cloud_check.complete` | `proxy` | `default` / `failed` | `success` / `failure` |
-| `public_welfare_automation:casa-checkin` | `public_welfare_automation.casa.checkin` | `http`, `proxy` | `default` / `failed` | `failure` |
-| `public_welfare_automation:casa-complete` | `public_welfare_automation.casa.complete` | `proxy` | `default` / `failed` | `success` / `failure` |
+| `initialize` | `public_welfare_automation.public_welfare_checkin.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
+| `checkin` | `public_welfare_automation.public_welfare_checkin.anyrouter` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `hotaru-checkin` | `public_welfare_automation.public_welfare_checkin.hotaru` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `nhh-checkin` | `public_welfare_automation.public_welfare_checkin.nhh` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `ciallo-checkin` | `public_welfare_automation.public_welfare_checkin.ciallo` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `runanytime-checkin` | `public_welfare_automation.public_welfare_checkin.runanytime` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `agentrouter-checkin` | `public_welfare_automation.public_welfare_checkin.agentrouter` | `browser` | `default` / `site_exception` / `failed` | `failure` / `exception` |
+| `complete` | `public_welfare_automation.public_welfare_checkin.complete` | `browser`, `proxy` | `default` / `failed` | `success` / `failure` / `exception` |
+| `chatflows-initialize` | `public_welfare_automation.chatflows.initialize` | `browser` | `default` / `failed` | `failure` |
+| `chatflows-checkin` | `public_welfare_automation.chatflows.checkin` | `browser` | `default` / `failed` | `failure` |
+| `chatflows-complete` | `public_welfare_automation.chatflows.complete` | `browser` | `default` / `failed` | `success` / `failure` |
+| `any-keepalive` | `public_welfare_automation.any_keepalive.call` | `—` | `default` / `failed` | `failure` |
+| `any-keepalive-complete` | `public_welfare_automation.any_keepalive.complete` | `—` | `default` / `failed` | `success` / `failure` |
+| `teleagent-initialize` | `public_welfare_automation.teleagent.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
+| `teleagent-keepalive` | `public_welfare_automation.teleagent.keepalive` | `browser`, `protocol`, `proxy` | `default` / `failed` | `failure` |
+| `teleagent-complete` | `public_welfare_automation.teleagent.complete` | `browser`, `protocol`, `proxy` | `default` / `failed` | `success` / `failure` |
+| `keyruo-initialize` | `public_welfare_automation.keyruo.initialize` | `account_pool`, `protocol`, `proxy`, `web_session` | `default` / `failed` | `failure` |
+| `keyruo-register` | `public_welfare_automation.keyruo.register` | `protocol` | `default` / `failed` | `failure` |
+| `keyruo-create-api-keys` | `public_welfare_automation.keyruo.create_api_keys` | `protocol` | `default` / `failed` | `failure` |
+| `keyruo-persist` | `public_welfare_automation.keyruo.persist` | `account_pool` | `default` / `failed` | `failure` |
+| `keyruo-push-sub2api` | `public_welfare_automation.keyruo.push_sub2api` | `platform_api` | `default` / `failed` | `failure` |
+| `keyruo-complete` | `public_welfare_automation.keyruo.complete` | `account_pool`, `protocol`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
+| `boring-cloud-check` | `public_welfare_automation.boring_cloud_check.check` | `—` | `default` / `failed` | `failure` |
+| `boring-cloud-complete` | `public_welfare_automation.boring_cloud_check.complete` | `—` | `default` / `failed` | `success` / `failure` |
+| `casa-checkin` | `public_welfare_automation.casa.checkin` | `—` | `default` / `failed` | `failure` |
+| `casa-complete` | `public_welfare_automation.casa.complete` | `—` | `default` / `failed` | `success` / `failure` |

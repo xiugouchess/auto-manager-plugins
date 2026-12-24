@@ -8,7 +8,7 @@
   - 插件 ID：`general_automation`
   - 模块 1：`general_automation`（任务类型 `general_automation`，默认工作流 `resin_ipinfo_collection`，支持并发）
     - 工作流 `resin_ipinfo_collection`（IP信息采集）：`resin_ipinfo-collection-initialize` → `resin_ipinfo-collection-run` → `resin_ipinfo-collection-complete`；支持 `full`（补缺模式）与 `all`（全量重采）两种执行范围。
-    - 工作流 `hcaptcha_dataset_collection`（hCaptcha 数据集采集）：`hcaptcha-dataset-collection-initialize` → `hcaptcha-dataset-collection-run` → `hcaptcha-dataset-collection-complete`；通过 `browser.executeAction` 使用 capture/32 KiB chunk/release 原语，按 schema v2 发布 payload、原始媒体、题图、capture metadata 和 `examples[]`。插件沙箱通过 `runtime.saveDebugArtifact` 发布带有 saveDir 前缀的产物名，不直接访问宿主机文件系统。
+    - 工作流 `hcaptcha_dataset_collection`（hCaptcha 数据集采集，`adminOnly: true` 管理员专属工作流）：`hcaptcha-dataset-collection-initialize` → `hcaptcha-dataset-collection-run` → `hcaptcha-dataset-collection-complete`；通过 `browser.executeAction` 使用 capture/32 KiB chunk/release 原语，按 schema v2 通过 `fs` 能力的 `am.fs.writeFile`（`createParents: true, atomic: true`）直接落盘至宿主机 `saveDir`，写入 `meta.json`、`captcha/<sha256>.json`、`capture-metadata/metadata.json` 及 `tasks/<NN>/...`（含题图、原始媒体与 `examples[]`）。
   - 模块 2：`browser_probe`（任务类型 `browser_probe`，默认工作流 `browser_probe`，支持并发）
     1. `browser_probe`（打开网址测试）：`browser-probe-initialize` → `browser-probe-open-url` → `browser-probe-complete`
     2. `control_node_probe`（仅控制节点）：`browser-probe-initialize` → `resource-probe` → `browser-probe-complete`
@@ -23,7 +23,7 @@
 
 ## 2. 运行与配置
 
-- **所需宿主能力（`manifest.json`）**：`http`、`protocol`、`browser`、`controlNodes`、`proxy`、`webSession`、`runtime`。
+- **所需宿主能力（`manifest.json`）**：`http`、`protocol`、`browser`、`controlNodes`、`fs`、`proxy`、`webSession`、`runtime`。
 - **关键配置项**：
   - `resin_ipinfo_collection`：`module.resinIPInfoBaseUrl`、密钥 `module.resinIPInfoApiKey`、`module.resinIPInfoLeaseLimit`（`1..100`，默认 `10`），及通用 `proxy` 块；采集初始化时强制开启资源屏蔽（`blockResources: true`）。
   - `browser_probe`：`module.browserProbeUrls`（多行 URL 列表）、`module.browserProbeWaitSeconds`（`0..3600`，默认 `60`）。
@@ -35,21 +35,24 @@
 
 ## 3. 节点与对外调用契约
 
-| 节点 ID (`general_automation:<nodeId>`) | 处理器 (`handler`) | 主要输入 / 依赖状态 | 输出与产物 | 信号 (`signal`) |
+| 节点 ID (`node.id`) | 处理器 (`handler`) | 主要输入 / 依赖状态 | 输出与产物 | 信号 (`signal`) |
 | --- | --- | --- | --- | --- |
-| `general_automation:resin_ipinfo-collection-initialize` | `general_automation.resin_ipinfo.initialize` | `proxy` 配置 | 初始化代理与 `blockResources: true` 浏览器控制节点 | `default` / `failed` |
-| `general_automation:resin_ipinfo-collection-run` | `general_automation.resin_ipinfo.run` | Resin URL/Token、`executionRange` | 向 Resin 领取 IP、采集 `ippure`/`ping0` 并回传结果，最终释放租约 | `default` / `failed` |
-| `general_automation:resin_ipinfo-collection-complete` | `general_automation.resin_ipinfo.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
-| `general_automation:browser-probe-initialize` | `general_automation.browser_probe.initialize` | `proxy`、`webSession` | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
-| `general_automation:browser-probe-open-url` | `general_automation.browser_probe.open_url` | `browserProbeUrls`、`browserProbeWaitSeconds` | 打开目标 URL、摘录页面文本并等待指定秒数 | `default` / `failed` |
-| `general_automation:resource-probe` | `general_automation.browser_probe.resource_probe` | 控制节点与代理状态 | 输出资源耗时；`gpu_control_node_probe` 额外调用 GPU 空白网格探针 | `default` / `failed` |
-| `general_automation:recaptcha-inspect` | `general_automation.browser_probe.inspect_recaptcha` | 浏览器控制节点 | 取 NexBrowser siteKey 并检查 loopback 题型 | `default` / `failed` |
-| `general_automation:recaptcha-solve` | `general_automation.browser_probe.solve_recaptcha` | `recaptchaSolveCompletionMode`/`RoundLimit` | 执行 reCAPTCHA v2 解题并输出结构化汇总 | `default` / `failed` |
-| `general_automation:turnstile-diagnostic-open-seekai` | `general_automation.browser_probe.open_turnstile_diagnostic` | 浏览器控制节点 | 打开 `https://seekai.cc/sign-up` 并校验地址 | `default` / `failed` |
-| `general_automation:turnstile-diagnostic-run` | `general_automation.browser_probe.run_turnstile_diagnostic` | `turnstileClickMethod`/`TimeoutSeconds` | 执行 Turnstile 诊断并记录环境与阶段事件（不回传明文 token） | `default` / `failed` |
-| `general_automation:recaptcha-queue` | `general_automation.browser_probe.test_recaptcha_queue` | 浏览器控制节点、`controlNodes` | 取网格题后通过 `recognizeRecaptchaGridBatch` 并发投递 6 条识别请求并汇总 | `default` / `failed` |
-| `general_automation:captcha-diagnostic` | `general_automation.browser_probe.captcha_diagnostic` | `captcha*` 系列配置 | 采样 hCaptcha/reCAPTCHA 并保存脱敏诊断产物（剥离 `token`） | `default` / `failed` |
-| `general_automation:browser-capability-check` | `general_automation.browser_probe.capability_check` | 宿主夹具服务与控制节点 | 顺序执行全量浏览器行为自检并写入 `browser-capability.json` | `default` / `failed` |
-| `general_automation:protocol-session-initialize` | `general_automation.browser_probe.protocol_session_initialize` | `proxy`、`webSession` | 通过 `initBrowserProtocol` 初始化混合会话运行时 | `default` / `failed` |
-| `general_automation:protocol-session-check` | `general_automation.browser_probe.protocol_session_check` | 协议会话与借用浏览器 | 验证 `protocol -> browser -> protocol` 状态往返并保存 `protocol-session.json` | `default` / `failed` |
-| `general_automation:browser-probe-complete` | `general_automation.browser_probe.complete` | 浏览器、协议、代理租约 | 保存持久会话（如需要）并释放资源；结果码 `success`/`failure` | `default` / `failed` |
+| `resin_ipinfo-collection-initialize` | `general_automation.resin_ipinfo.initialize` | `proxy` 配置 | 初始化代理与 `blockResources: true` 浏览器控制节点 | `default` / `failed` |
+| `resin_ipinfo-collection-run` | `general_automation.resin_ipinfo.run` | Resin URL/Token、`executionRange` | 向 Resin 领取 IP、采集 `ippure`/`ping0` 并回传结果，最终释放租约 | `default` / `failed` |
+| `resin_ipinfo-collection-complete` | `general_automation.resin_ipinfo.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
+| `hcaptcha-dataset-collection-initialize` | `general_automation.hcaptcha_dataset.initialize` | `proxy` 配置 | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
+| `hcaptcha-dataset-collection-run` | `general_automation.hcaptcha_dataset.run` | `hcaptchaDataset*` 配置、`fs` 能力 | 抓包并以 32 KiB 分块读取，通过 `am.fs.writeFile`（`createParents: true, atomic: true`）直接写入宿主机 `saveDir`（`meta.json`、`tasks/<NN>/...`、`examples[]`） | `default` / `failed` |
+| `hcaptcha-dataset-collection-complete` | `general_automation.hcaptcha_dataset.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
+| `browser-probe-initialize` | `general_automation.browser_probe.initialize` | `proxy`、`webSession` | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
+| `browser-probe-open-url` | `general_automation.browser_probe.open_url` | `browserProbeUrls`、`browserProbeWaitSeconds` | 打开目标 URL、摘录页面文本并等待指定秒数 | `default` / `failed` |
+| `resource-probe` | `general_automation.browser_probe.resource_probe` | 控制节点与代理状态 | 输出资源耗时；`gpu_control_node_probe` 额外调用 GPU 空白网格探针 | `default` / `failed` |
+| `recaptcha-inspect` | `general_automation.browser_probe.inspect_recaptcha` | 浏览器控制节点 | 取 NexBrowser siteKey 并检查 loopback 题型 | `default` / `failed` |
+| `recaptcha-solve` | `general_automation.browser_probe.solve_recaptcha` | `recaptchaSolveCompletionMode`/`RoundLimit` | 执行 reCAPTCHA v2 解题并输出结构化汇总 | `default` / `failed` |
+| `turnstile-diagnostic-open-seekai` | `general_automation.browser_probe.open_turnstile_diagnostic` | 浏览器控制节点 | 打开 `https://seekai.cc/sign-up` 并校验地址 | `default` / `failed` |
+| `turnstile-diagnostic-run` | `general_automation.browser_probe.run_turnstile_diagnostic` | `turnstileClickMethod`/`TimeoutSeconds` | 执行 Turnstile 诊断并记录环境与阶段事件（不回传明文 token） | `default` / `failed` |
+| `recaptcha-queue` | `general_automation.browser_probe.test_recaptcha_queue` | 浏览器控制节点、`controlNodes` | 取网格题后通过 `recognizeRecaptchaGridBatch` 并发投递 6 条识别请求并汇总 | `default` / `failed` |
+| `captcha-diagnostic` | `general_automation.browser_probe.captcha_diagnostic` | `captcha*` 系列配置 | 采样 hCaptcha/reCAPTCHA 并保存脱敏诊断产物（剥离 `token`） | `default` / `failed` |
+| `browser-capability-check` | `general_automation.browser_probe.capability_check` | 宿主夹具服务与控制节点 | 顺序执行全量浏览器行为自检并写入 `browser-capability.json` | `default` / `failed` |
+| `protocol-session-initialize` | `general_automation.browser_probe.protocol_session_initialize` | `proxy`、`webSession` | 通过 `initBrowserProtocol` 初始化混合会话运行时 | `default` / `failed` |
+| `protocol-session-check` | `general_automation.browser_probe.protocol_session_check` | 协议会话与借用浏览器 | 验证 `protocol -> browser -> protocol` 状态往返并保存 `protocol-session.json` | `default` / `failed` |
+| `browser-probe-complete` | `general_automation.browser_probe.complete` | 浏览器、协议、代理租约 | 保存持久会话（如需要）并释放资源；结果码 `success`/`failure` | `default` / `failed` |

@@ -1,10 +1,10 @@
 # 业务资源与自动化设备 API 参考
 
-本文档涵盖以下 9 个命名空间共 **82 项**主机能力：`accountPool` (20)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (10)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
+本文档涵盖以下 9 个命名空间共 **84 项**主机能力：`accountPool` (22)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (10)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
 
 ---
 
-## 1. `accountPool` 命名空间（20 项）
+## 1. `accountPool` 命名空间（22 项）
 
 需在 `manifest.capabilities` 声明 `"accountPool"`。
 
@@ -83,7 +83,9 @@
 - `accountPool.setPluginData`：`am.accountPool.setPluginData({ account: { pool: string; id: string }; pluginId: string; values: Record<string, string> })` -> `null`
 - `accountPool.touchAccount`：`am.accountPool.touchAccount({ account: { pool: string; id: string } })` -> `null`
 
-### 专用池扩展读写（11 项）
+### 专用池扩展读写（13 项）
+- `accountPool.listCloudflareDomains`：`am.accountPool.listCloudflareDomains(params?: Record<string, unknown>)` -> `{ domains: string[] }`（获取当前已配置的 Cloudflare 邮箱域名列表）
+- `accountPool.deleteOutlookWithAliases`：`am.accountPool.deleteOutlookWithAliases({ accountId: string })` -> `{ deleted: boolean; deletedAliases: number }`（删除指定 Outlook 账号及其关联别名；`accountId` 为空时返 `INVALID_ARGUMENT`）
 - `accountPool.findGoogleByEmail`：`am.accountPool.findGoogleByEmail({ email: string })` -> `{ account: GoogleAccount; found: boolean }`
 - `accountPool.upsertGoogle`：`am.accountPool.upsertGoogle({ input: { email: string; password?: string; clientId?: string; clientSecret?: string; token?: string; phoneCodeUrl?: string; twoFactorSecret?: string; twoFactorSource?: string; twoFactorUrlHintMissed?: string; phoneNumber?: string; recoveryEmail?: string; status?: string } })` -> `GoogleAccount`
 - `accountPool.saveUMGC`：`am.accountPool.saveUMGC({ input: { email: string; password?: string; applyEmail?: string; studentId?: string; status?: string; pluginData?: Record<string, Record<string, string>> } })` -> `UMGCAccount`
@@ -352,10 +354,3 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 - `whatsapp.checkLoginState`：`am.whatsapp.checkLoginState({ config, payload: Record<string, unknown> })` -> `Record<string, unknown>`
 
 - **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
-# File-system capability
-
-Plugins that declare the `fs` capability can use `am.fs.mkdir`, `am.fs.writeFile`, `am.fs.appendFile`, and `am.fs.stat` to manage files on the host. `writeFile` accepts text or base64 data and supports parent-directory creation and atomic writes.
-
-# Account-pool cleanup operations
-
-The account-pool capability exposes `listCloudflareDomains` for configured Cloudflare account domains and `deleteOutlookWithAliases` for deleting an Outlook account with its aliases.

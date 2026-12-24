@@ -20,16 +20,16 @@ UMGC（University of Maryland Global Campus）学生账号申请、开户邮件�
 ### 2. 节点流转与信号契约
 
 1. **`umgc_apply`**：
-   - `initialize` ▶ `fetch-identity` ▶ `resolve-entry`
+   - `umgc-apply-initialize` ▶ `fetch-identity` ▶ `resolve-entry`
    - `resolve-entry` 依据侧载 `umgcApplyStatus` 跳转：
      - `pending` / 空 ▶ `entry_interest_form` (`submit-interest`)
      - `failed` ▶ 直接报错拒收（避免重复提交撞 `Existing Application Found`）
-     - `applied` / `approved` / `enrolled` / `forwarded` / `mailbox_unavailable` ▶ `entry_already_applied` (`complete`)
+     - `applied` / `approved` / `enrolled` / `forwarded` / `mailbox_unavailable` ▶ `entry_already_applied` (`umgc-apply-complete`)
      - `registered` ▶ 打开 `/admissions-form` 自动恢复：会话失效发 `entry_email_verify` (`verify-email-code`)，否则发对应表单步骤信号 (`entry_location` / `entry_personal_profile` / `entry_permanent_address` / `entry_employer` / `entry_study_plan` / `entry_tuition` / `entry_review` / `entry_acknowledgment` / `entry_await_submission`)
-   - 提交收尾：`submit-application` ▶ `await-submission` ▶ `persist-apply` ▶ `complete`（只有页面明确显示申请费豁免才记 `applied`，未豁免则记 `failed` 并标记运行失败）。
+   - 提交收尾：`submit-application` ▶ `await-submission` ▶ `persist-apply` ▶ `umgc-apply-complete`（只有页面明确显示申请费豁免才记 `applied`，未豁免则记 `failed` 并标记运行失败）。
 
 2. **`umgc_update_status`**：
-   - `initialize` (`umgc.update_status.initialize`)：列表无符合条件账号时发 `update_status_no_accounts` 跳至 `complete`；否则存入 `umgc.update_status.queue`。
+   - `umgc-update-status-initialize` (`umgc.update_status.initialize`)：列表无符合条件账号时发 `update_status_no_accounts` 跳至 `umgc-update-status-complete`；否则存入 `umgc.update_status.queue`。
    - `process-welcome-mail`：单次遍历队列账号，通过 `mail.listMessages` / `mail.getMessage`（含垃圾箱）提取开户邮件中的学生邮箱、初始密码与学号，写回原邮箱账号侧载并 `saveUMGC` 写入 `umgc` 学生池；单号出错不阻断后续账号。
 
 3. **`umgc_select_course`** 与 **`umgc_set_forwarding`**：
@@ -97,40 +97,40 @@ node ./scripts/build-plugins.mjs umgc
 
 所有节点通过 `NodeRequest` 接收 `handler` 与 `task` 配置，使用 `runtime.stateGet/stateSet` 键 `umgc.apply.runtime`、`umgc.update_status.queue`、`umgc.update_status.tally`、`umgc.select_course.runtime`、`umgc.set_forwarding.runtime` 与 `umgc.portal_login.runtime` 传递跨节点运行态。
 
-| 节点 ID | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
+| 节点 ID (`node.id`) | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
 |---|---|---|---|---|
-| `umgc:initialize` (`umgc_apply`) | `umgc.apply.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
-| `umgc:fetch-identity` | `umgc.apply.fetch_identity` | `—` | `default` / `failed` | `failure` |
-| `umgc:resolve-entry` | `umgc.apply.resolve_entry` | `browser` | `entry_*`（12 类跳转）/ `failed` | `failure` |
-| `umgc:submit-interest` | `umgc.apply.submit_interest` | `browser` | `default` / `failed` | `failure` |
-| `umgc:verify-email-code` | `umgc.apply.verify_email_code` | `account_pool`, `browser`, `mail` | `entry_*` / `failed` | `failure` |
-| `umgc:submit-location` | `umgc.apply.submit_location` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-personal-profile` | `umgc.apply.submit_personal_profile` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-permanent-address` | `umgc.apply.submit_permanent_address` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-employer` | `umgc.apply.submit_employer` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-study-plan` | `umgc.apply.submit_study_plan` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-tuition` | `umgc.apply.submit_tuition` | `browser` | `default` / `failed` | `failure` |
-| `umgc:confirm-review` | `umgc.apply.confirm_review` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-application` | `umgc.apply.submit_application` | `browser` | `default` / `failed` | `failure` |
-| `umgc:await-submission` | `umgc.apply.await_submission` | `browser` | `default` / `failed` | `failure` |
-| `umgc:persist-apply` | `umgc.apply.persist_apply` | `account_pool` | `default` / `failed` | `failure` |
-| `umgc:complete` (`umgc_apply`) | `umgc.apply.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
-| `umgc:initialize` (`umgc_update_status`) | `umgc.update_status.initialize` | `account_pool` | `default` / `update_status_no_accounts` / `failed` | `failure` |
-| `umgc:process-welcome-mail` | `umgc.update_status.process_welcome_mail` | `mail`, `account_pool` | `default` / `failed` | `failure` |
-| `umgc:complete` (`umgc_update_status`) | `umgc.update_status.complete` | `account_pool` | `default` / `failed` | `success` / `failure` |
-| `umgc:initialize` (`umgc_select_course`) | `umgc.select_course.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
-| `umgc:resolve-portal-entry` | `umgc.select_course.resolve_portal_entry` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
-| `umgc:sign-in` | `umgc.select_course.sign_in` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_authenticator` / `failed` | `failure` |
-| `umgc:setup-authenticator` | `umgc.select_course.setup_authenticator` | `browser`, `account_pool` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
-| `umgc:complete-profile` | `umgc.select_course.complete_profile` | `browser` | `default` / `failed` | `failure` |
-| `umgc:search-classes` | `umgc.select_course.search_classes` | `browser` | `default` / `portal_cart_ready` / `portal_needs_profile` / `failed` | `failure` |
-| `umgc:add-to-cart` | `umgc.select_course.add_to_cart` | `browser` | `default` / `failed` | `failure` |
-| `umgc:register-classes` | `umgc.select_course.register_classes` | `browser` | `default` / `failed` | `failure` |
-| `umgc:persist-enrolled` | `umgc.select_course.persist_enrolled` | `account_pool` | `default` / `failed` | `failure` |
-| `umgc:complete` (`umgc_select_course`) | `umgc.select_course.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
-| `umgc:initialize` (`umgc_set_forwarding`) | `umgc.set_forwarding.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
-| `umgc:resolve-outlook-entry` | `umgc.set_forwarding.resolve_outlook_entry` | `browser` | `portal_ready` / `portal_needs_sign_in` / `failed` | `failure` |
-| `umgc:open-forwarding-settings` | `umgc.set_forwarding.open_forwarding_settings` | `browser` | `default` / `failed` | `failure` |
-| `umgc:submit-forwarding` | `umgc.set_forwarding.submit_forwarding` | `browser` | `default` / `failed` | `failure` |
-| `umgc:persist-forwarded` | `umgc.set_forwarding.persist_forwarded` | `account_pool` | `default` / `failed` | `failure` |
-| `umgc:complete` (`umgc_set_forwarding`) | `umgc.set_forwarding.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
+| `umgc-apply-initialize` | `umgc.apply.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
+| `fetch-identity` | `umgc.apply.fetch_identity` | `—` | `default` / `failed` | `failure` |
+| `resolve-entry` | `umgc.apply.resolve_entry` | `browser` | `entry_*`（12 类跳转）/ `failed` | `failure` |
+| `submit-interest` | `umgc.apply.submit_interest` | `browser` | `default` / `failed` | `failure` |
+| `verify-email-code` | `umgc.apply.verify_email_code` | `account_pool`, `browser`, `mail` | `entry_*` / `failed` | `failure` |
+| `submit-location` | `umgc.apply.submit_location` | `browser` | `default` / `failed` | `failure` |
+| `submit-personal-profile` | `umgc.apply.submit_personal_profile` | `browser` | `default` / `failed` | `failure` |
+| `submit-permanent-address` | `umgc.apply.submit_permanent_address` | `browser` | `default` / `failed` | `failure` |
+| `submit-employer` | `umgc.apply.submit_employer` | `browser` | `default` / `failed` | `failure` |
+| `submit-study-plan` | `umgc.apply.submit_study_plan` | `browser` | `default` / `failed` | `failure` |
+| `submit-tuition` | `umgc.apply.submit_tuition` | `browser` | `default` / `failed` | `failure` |
+| `confirm-review` | `umgc.apply.confirm_review` | `browser` | `default` / `failed` | `failure` |
+| `submit-application` | `umgc.apply.submit_application` | `browser` | `default` / `failed` | `failure` |
+| `await-submission` | `umgc.apply.await_submission` | `browser` | `default` / `failed` | `failure` |
+| `persist-apply` | `umgc.apply.persist_apply` | `account_pool` | `default` / `failed` | `failure` |
+| `umgc-apply-complete` | `umgc.apply.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
+| `umgc-update-status-initialize` | `umgc.update_status.initialize` | `account_pool` | `default` / `update_status_no_accounts` / `failed` | `failure` |
+| `process-welcome-mail` | `umgc.update_status.process_welcome_mail` | `mail`, `account_pool` | `default` / `failed` | `failure` |
+| `umgc-update-status-complete` | `umgc.update_status.complete` | `account_pool` | `default` / `failed` | `success` / `failure` |
+| `umgc-select-course-initialize` | `umgc.select_course.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
+| `resolve-portal-entry` | `umgc.select_course.resolve_portal_entry` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
+| `sign-in` | `umgc.select_course.sign_in` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_authenticator` / `failed` | `failure` |
+| `setup-authenticator` | `umgc.select_course.setup_authenticator` | `browser`, `account_pool` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
+| `complete-profile` | `umgc.select_course.complete_profile` | `browser` | `default` / `failed` | `failure` |
+| `search-classes` | `umgc.select_course.search_classes` | `browser` | `default` / `portal_cart_ready` / `portal_needs_profile` / `failed` | `failure` |
+| `add-to-cart` | `umgc.select_course.add_to_cart` | `browser` | `default` / `failed` | `failure` |
+| `register-classes` | `umgc.select_course.register_classes` | `browser` | `default` / `failed` | `failure` |
+| `persist-enrolled` | `umgc.select_course.persist_enrolled` | `account_pool` | `default` / `failed` | `failure` |
+| `umgc-select-course-complete` | `umgc.select_course.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
+| `umgc-set-forwarding-initialize` | `umgc.set_forwarding.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
+| `resolve-outlook-entry` | `umgc.set_forwarding.resolve_outlook_entry` | `browser` | `portal_ready` / `portal_needs_sign_in` / `failed` | `failure` |
+| `open-forwarding-settings` | `umgc.set_forwarding.open_forwarding_settings` | `browser` | `default` / `failed` | `failure` |
+| `submit-forwarding` | `umgc.set_forwarding.submit_forwarding` | `browser` | `default` / `failed` | `failure` |
+| `persist-forwarded` | `umgc.set_forwarding.persist_forwarded` | `account_pool` | `default` / `failed` | `failure` |
+| `umgc-set-forwarding-complete` | `umgc.set_forwarding.complete` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |

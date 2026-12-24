@@ -16,29 +16,30 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 ## 文档目录导航
 
 ### 核心规范
-1. [快速开始与 Manifest 规范](quick-start.md) — 从零编写第一个 TS 插件、目录结构、`manifest.json` 完整 Schema 与 `globalThis.plugin` 导出契约。
-2. [工作流、并发与跨插件复用](workflow-and-concurrency.md) — 模块、任务类型、执行模式、节点契约、信号转换、执行区间、多线程并发与跨插件节点复用。
-3. [任务设置与运行仪表盘](settings-and-dashboard.md) — 顶层运行区、5 大内置通用设置块、自定义表单控件、显隐规则、动态选项源与仪表盘视图配置。
+1. [插件严格契约与加载校验规范](plugin-specification.md) — 权威总纲：`manifest.json`、唯一性与归属红线、节点/步骤 1:1、工作流闭环、加载期预热、运行上下文边界、热重载互斥与 `verify-contracts` 门禁。
+2. [快速开始与 Manifest 规范](quick-start.md) — 从零编写第一个 TS 插件、目录结构、`manifest.json` 完整 Schema 与 `globalThis.plugin` 导出契约。
+3. [工作流、并发与跨插件复用](workflow-and-concurrency.md) — 模块、任务类型、执行模式、节点契约、信号转换、执行区间、多线程并发与跨插件节点复用。
+4. [任务设置与运行仪表盘](settings-and-dashboard.md) — 顶层运行区、5 大内置通用设置块、自定义表单控件、显隐规则、动态选项源与仪表盘视图配置。
 
 ### 开发指南
-4. [账号池、取号与侧载数据块](guides/accounts-and-claiming.md) — 自动/筛选/批量/生成选号模式、`claimAccount` 租约与状态更新、多池多字段侧载定义及合并钩子。
-5. [浏览器与协议混合编排](guides/browser-and-protocol.md) — `controlNodes` 浏览器获取、`browser.*` 操作与验证码求解、纯协议 `protocol.*` 会话以及协议中临时借用浏览器与 WebSession 回写。
-6. [代理、短信、邮箱 OAuth 与本地 2FA](guides/proxy-sms-mail-2fa.md) — `proxy.*` 节点代理与 Resin 临时出口调用、SMS 接码、Mail 读取、Outlook OAuth 授权与 Token 刷新、本地 TOTP/QR 解码与 VLM/GPU 批量打码。
-7. [Android 模拟器与后台生命周期](guides/emulator-and-background.md) — `emulator.*` 实例与 UI 自动化、大体积流式下载解压（`blob` + `compress`）、内置静态资源读取、`state` 分布式锁、`onTick` 与 `onTaskFinished`。
+5. [账号池、取号与侧载数据块](guides/accounts-and-claiming.md) — 自动/筛选/批量/生成选号模式、`claimAccount` 租约与状态更新、多池多字段侧载定义及合并钩子。
+6. [浏览器与协议混合编排](guides/browser-and-protocol.md) — `controlNodes` 浏览器获取、`browser.*` 操作与验证码求解、纯协议 `protocol.*` 会话以及协议中临时借用浏览器与 WebSession 回写。
+7. [代理、短信、邮箱 OAuth 与本地 2FA](guides/proxy-sms-mail-2fa.md) — `proxy.*` 节点代理与 Resin 临时出口调用、SMS 接码、Mail 读取、Outlook OAuth 授权与 Token 刷新、本地 TOTP/QR 解码与 VLM/GPU 批量打码。
+8. [Android 模拟器与后台生命周期](guides/emulator-and-background.md) — `emulator.*` 实例与 UI 自动化、大体积流式下载解压（`blob` + `compress`）、内置静态资源读取、`state` 分布式锁、`onTick` 与 `onTaskFinished`。
 
 ### 主机能力 API 参考
 
 全部 27 个命名空间、223 项主机能力按类别收录在以下 4 份参考手册中：
-8. [核心运行时、存储与落盘 API](api-reference/core-and-storage.md) — `runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
-9. [网络、浏览器与会话 API](api-reference/network-and-browser.md) — `http` (1)、`protocol` (5)、`proxy` (10)、`browser` (38)、`controlNodes` (12)、`webSession` (10)。
-10. [业务资源与自动化设备 API](api-reference/resources.md) — `accountPool` (22)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (10)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
-11. [内置通用工具与运行时配额](api-reference/utilities.md) — `crypto` (8)、`compress` (2)、`blob` (3)、`html` (3)、`domain` (2)、`sandbox` (1)、Web 全局对象与调用配额。
+9. [核心运行时、存储与落盘 API](api-reference/core-and-storage.md) — `runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
+10. [网络、浏览器与会话 API](api-reference/network-and-browser.md) — `http` (1)、`protocol` (5)、`proxy` (10)、`browser` (38)、`controlNodes` (12)、`webSession` (10)。
+11. [业务资源与自动化设备 API](api-reference/resources.md) — `accountPool` (22)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`platformApi` (10)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。
+12. [内置通用工具与运行时配额](api-reference/utilities.md) — `crypto` (8)、`compress` (2)、`blob` (3)、`html` (3)、`domain` (2)、`sandbox` (1)、Web 全局对象与调用配额。
 
 ### 前端、调试与发布
-12. [工作台 UI 与宿主样式继承](workbench-ui.md) — `manifest.workbench` 注册、`hostSlot` 槽位挂载、`am-plugin` 双向桥接协议与宿主 CSS 变量及公共类继承规范。
-13. [单元测试与在线调试指南](debugging-and-testing.md) — `@am/sdk/testing` 单元测试、热上传重载、控制节点手动调试与录制、单步断点调试及调试产物管理。
-14. [常见错误与故障排查](troubleshooting-errors.md) — 网络/代理/TLS 瞬态故障、冷启动就绪、主机错误码矩阵、侧载字段不显示、跨插件节点缺省与 ES2020 语法陷阱。
-15. [构建、打包与发布规范](packaging-and-release.md) — `esbuild` 编译参数、`.amplugin` ZIP 打包约束、静态资源校验、单文件 UI 构建与上传更新 API。
+13. [工作台 UI 与宿主样式继承](workbench-ui.md) — `manifest.workbench` 注册、`hostSlot` 槽位挂载、`am-plugin` 双向桥接协议与宿主 CSS 变量及公共类继承规范。
+14. [单元测试与在线调试指南](debugging-and-testing.md) — `@am/sdk/testing` 单元测试、热上传重载、控制节点手动调试与录制、单步断点调试及调试产物管理。
+15. [常见错误与故障排查](troubleshooting-errors.md) — 网络/代理/TLS 瞬态故障、冷启动就绪、主机错误码矩阵、侧载字段不显示、跨插件节点缺省与 ES2020 语法陷阱。
+16. [构建、打包与发布规范](packaging-and-release.md) — `esbuild` 编译参数、`.amplugin` ZIP 打包约束、静态资源校验、单文件 UI 构建与上传更新 API。
 
 ---
 
@@ -55,7 +56,7 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 | `grok` | `plugins/grok` | `all` | 协议/浏览器注册、`authorizeGrokSSO` 与 Turnstile 诊断 | [plugins/grok/README.md](../plugins/grok/README.md) |
 | `microsoft` | `plugins/microsoft` | `all` | Outlook OAuth 刷新、别名创建、`updateOutlookToken` | [plugins/microsoft/README.md](../plugins/microsoft/README.md) |
 | `node_fetch` | `plugins/nodefetch` | `all` | Resin 节点同步、`nexbrowser` 额度领取与持久化计数 | [plugins/nodefetch/README.md](../plugins/nodefetch/README.md) |
-| `general_automation` | `plugins/general_automation` | `all` | Resin IP 采集、浏览器能力矩阵与混合会话诊断 | [plugins/general_automation/README.md](../plugins/general_automation/README.md) |
+| `general_automation` | `plugins/general_automation` | `all` | Resin IP 采集、浏览器能力矩阵、混合会话诊断与 `hcaptcha_dataset_collection`（`adminOnly` 宿主机落盘采集） | [plugins/general_automation/README.md](../plugins/general_automation/README.md) |
 | `public_welfare_automation` | `plugins/public_welfare_automation` | `all` | 多站点自动签到保活与 `platformApi` 账号同步 | [plugins/public_welfare_automation/README.md](../plugins/public_welfare_automation/README.md) |
 | `umgc` | `plugins/umgc` | `all` | UMGC 申请、本地 QR 解码与 `totp.generate` 绑定、选课 | [plugins/umgc/README.md](../plugins/umgc/README.md) |
 | `openai` | `plugins/openai` | `all` | 注册/登录、Sentinel `sandbox.eval` PoW、工作空间字段合并 | [plugins/openai/README.md](../plugins/openai/README.md) |

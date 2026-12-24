@@ -113,7 +113,8 @@ curl -X POST http://127.0.0.1:8080/api/plugins/upload \
 ```
 
 - 传 `expectedPluginId` 可防止误把 A 插件包覆盖到 B 插件位置。
-- 若存在运行中任务会返回 `409 PLUGIN_TASKS_RUNNING`；先等待任务停止或按需指定 `force=true`。
+- 采用 **Stage-first 原子事务**（前置解包、校验与预热失败时对旧运行实例零损伤）。
+- 若存在运行中任务会返回 `409 PLUGIN_TASKS_RUNNING`（先等待任务停止或按需指定 `force=true`）；若目标插件已在更新队列中执行或排队会返回 `409 PLUGIN_UPDATE_QUEUED`。
 
 ### 滚动发布与不可变资产文件名（`latest` / `beta`）
 
@@ -144,6 +145,8 @@ curl -X POST http://127.0.0.1:8080/api/plugins/install-url \
   }'
 ```
 
+- 同样遵循 Stage-first 原子事务，并与队列更新双向互斥（排队中返回 `409 PLUGIN_UPDATE_QUEUED`，有运行中任务且未传 `force: true` 返回 `409 PLUGIN_TASKS_RUNNING`）。
+
 ### 方式 C：官方仓库 CI 双通道滚动发布与在线检测
 
 本仓库通过 GitHub Actions 维护两个滚动 Release（`latest` 与 `beta`），同时生成包含每个插件名称、版本、SHA-256 摘要与下载地址的索引文件，供宿主机插件管理页自动每 30 分钟（或管理员点击「检查更新」时）检测更新与一键升级：
@@ -154,12 +157,17 @@ curl -X POST http://127.0.0.1:8080/api/plugins/install-url \
 
 ### 方式 D：手动重新加载插件
 
-如需触发重新加载已安装插件：
+如需触发重新加载已安装插件（同样走 Stage-first 原子事务与 `409 PLUGIN_UPDATE_QUEUED` 队列互斥，支持可选 `force` 参数）：
 
 ```bash
 # 重新挂载插件实例
 curl -X POST http://127.0.0.1:8080/api/plugins/reload \
   -H "Authorization: Bearer <TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"pluginId":"google"}'
+  -d '{"pluginId":"google","force":false}'
 ```
+
+### 元数据持久化（`.meta.json`）与冲突隔离（`loadConflicts`）
+
+- 宿主机在每个已安装插件旁维护单一归一化的 `.meta.json` 权威元数据，记录 `sourceKind`（`"official" | "custom_url" | "upload"`）、`installedChannel`（`"latest" | "beta"`）与 `packageSha256`。
+- 启动扫描磁盘目录时，若同一目录存在多个包声明了相同的 `manifest.id`，宿主机不会互相覆盖，而是将重复包隔离到 `loadConflicts` 供管理界面与接口排查。

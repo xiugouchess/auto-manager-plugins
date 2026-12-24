@@ -92,17 +92,17 @@ X 插件提供面向 `x.com` 网页端的自动化邮箱注册工作流，支持
 
 X 插件全部 12 个节点为 `x` 工作流内部节点（无 `exported: true` 公开节点），统一通过 `req.task` 读取任务配置并经运行时键值 `x.registration` 传递上下文状态：
 
-| 节点 ID | 处理器 | 关键能力 | 结果码 / 主要信号 |
+| 节点 ID (`node.id`) | 处理器 | 关键能力 | 结果码 / 主要信号 |
 | --- | --- | --- | --- |
-| `x:initialize` | `x.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `already_registered` / `default` / `failed` |
-| `x:open-signup` | `x.registration.open_signup` | `browser` | `default` / `failed` |
-| `x:submit-email` | `x.registration.submit_email` | `browser` | `email_confirmation_required` / `email_code_required` / `profile_required` / `already_registered` / `probe_retry` / `failed` |
-| `x:confirm-email` | `x.registration.confirm_email` | `browser` | `email_code_required` / `profile_required` / `already_registered` / `failed` |
-| `x:verify-email-code` | `x.registration.verify_email_code` | `browser`, `mail` | `default`（进生日页）/ `profile_required` / `failed` |
-| `x:birthday` | `x.registration.birthday` | `browser` | `default` / `failed` |
-| `x:fill-profile` | `x.registration.fill_profile` | `browser` | `default` / `failed` |
-| `x:privacy-preferences` | `x.registration.privacy_preferences` | `browser` | `default` / `failed` |
-| `x:finish-onboarding` | `x.registration.finish_onboarding` | `browser` | `default` / `failed` |
-| `x:check-registration` | `x.registration.check_registration` | `browser` | `default`（`success`）/ `failed`（`failure`） |
-| `x:persist-account` | `x.registration.persist_account` | `account_pool`, `browser` | `default` / `failed` |
-| `x:complete` | `x.registration.complete` | `account_pool`, `browser`, `proxy`, `web_session` | 终态 `resultCode: "success"` 或 `"failure"` |
+| `initialize` | `x.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `already_registered` / `default` / `failed` |
+| `open-signup` | `x.registration.open_signup` | `browser` | `default` / `failed` |
+| `submit-email` | `x.registration.submit_email` | `browser` | `email_confirmation_required` / `email_code_required` / `profile_required` / `already_registered` / `probe_retry` / `failed` |
+| `confirm-email` | `x.registration.confirm_email` | `browser` | `email_code_required` / `profile_required` / `already_registered` / `failed` |
+| `verify-email-code` | `x.registration.verify_email_code` | `browser`, `mail` | `default`（进生日页）/ `profile_required` / `failed` |
+| `birthday` | `x.registration.birthday` | `browser` | `default` / `failed` |
+| `fill-profile` | `x.registration.fill_profile` | `browser` | `default` / `failed` |
+| `privacy-preferences` | `x.registration.privacy_preferences` | `browser` | `default` / `failed` |
+| `finish-onboarding` | `x.registration.finish_onboarding` | `browser` | `default` / `failed` |
+| `check-registration` | `x.registration.check_registration` | `browser` | `default`（`success`）/ `failed`（`failure`） |
+| `persist-account` | `x.registration.persist_account` | `account_pool`, `browser` | `default` / `failed` |
+| `complete` | `x.registration.complete` | `account_pool`, `browser`, `proxy`, `web_session` | 终态 `resultCode: "success"` 或 `"failure"` |

@@ -11,10 +11,10 @@
   - 支持账号池：`outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud`
 - **工作流清单**
   1. `proxyscrape_registration`（`browser`，WebSession 模式：`account`）：ProxyScrape 注册
-     - 节点链（7 个）：`initialize` → `register-proxyscrape` → `verify-proxyscrape-email` → `fetch-proxyscrape-nodes` → `create-resin-local-subscription` → `persist-registration` → `complete`
-     - 任一前置节点失败均发出 `failed` 跳转到 `complete` 并标记中间节点为跳过。
+     - 节点链（7 个）：`proxyscrape-initialize` → `register-proxyscrape` → `verify-proxyscrape-email` → `fetch-proxyscrape-nodes` → `create-resin-local-subscription` → `persist-registration` → `proxyscrape-complete`
+     - 任一前置节点失败均发出 `failed` 跳转到 `proxyscrape-complete` 并标记中间节点为跳过。
   2. `short_ip`（`api`）：NexBrowser 注册
-     - 节点链（13 个）：`initialize` → `submit-register` → `read-captcha-config` → `solve-register-captcha` → `confirm-register` → `save-register` → `release-captcha` → `prepare-session` → `sync-entitlement` → `extract-proxies` → `publish-result` → `mark-risk` → `complete`
+     - 节点链（13 个）：`short-ip-initialize` → `submit-register` → `read-captcha-config` → `solve-register-captcha` → `confirm-register` → `save-register` → `release-captcha` → `prepare-session` → `sync-entitlement` → `extract-proxies` → `publish-result` → `mark-risk` → `short-ip-complete`
      - 支持 5 种执行范围（`executionRanges`）：`full`（注册 + 领取 + 提取）、`register_only`（仅注册）、`claim_only`（仅领取）、`extract_only`（仅提取）、`register_and_claim`（注册 + 领取）。
      - 关键信号：`account_ready`、`registration_not_required`、`captcha_required`、`account_registered`、`registration_complete`、`claim_complete`、`account_risk`。
 - **侧载账号字段（共 16 个，namespace `node_fetch`）**
@@ -40,25 +40,25 @@
 
 ## 3. 节点与对外调用契约
 
-| 节点 ID (`node_fetch:<nodeId>`) | 处理器 (`handler`) | 主要输入 / 依赖状态 | 输出与副作用 | 信号 (`signal`) |
+| 节点 ID (`node.id`) | 处理器 (`handler`) | 主要输入 / 依赖状态 | 输出与副作用 | 信号 (`signal`) |
 | --- | --- | --- | --- | --- |
-| `node_fetch:initialize` | `node_fetch.proxyscrape_registration.initialize` | `resinPlatformUrl`/`Token`、账号筛选、代理 | 选定账号与代理、初始化浏览器节点与运行态 | `default` / `failed` |
-| `node_fetch:register-proxyscrape` | `node_fetch.proxyscrape_registration.register` | 浏览器控制节点 | 过 Turnstile 并调用 ProxyScrape 注册接口，保存 `accessToken` | `default` / `failed` |
-| `node_fetch:verify-proxyscrape-email` | `node_fetch.proxyscrape_registration.verify_email` | 绑定邮箱、`accessToken` | 请求重发验证邮件，接码并提交 `verify-email` | `default` / `failed` |
-| `node_fetch:fetch-proxyscrape-nodes` | `node_fetch.proxyscrape_registration.fetch_nodes` | `accessToken`、`accountId` | 拉取服务总览与 HTTP 节点列表并更新获取状态 | `default` / `failed` |
-| `node_fetch:create-resin-local-subscription` | `node_fetch.proxyscrape_registration.create_resin_local_subscription` | `proxies`、Resin 配置 | 创建 Resin `local` 订阅，记录 `resinSubscriptionId` | `default` / `failed` |
-| `node_fetch:persist-registration` | `node_fetch.proxyscrape_registration.persist_registration` | `resinSubscriptionId`、密码、代理元数据 | 写入账号侧载字段 | `default` / `failed` |
-| `node_fetch:complete` | `node_fetch.proxyscrape_registration.complete` | 控制节点、代理、账号租约 | 释放资源与租约；结果码 `success`/`failure` | `default` / `failed` |
-| `node_fetch:initialize` | `nexbrowser.short_ip.initialize` | `short_ip` 配置、账号筛选、代理 | 校参并准备设备身份、代理及按需启动 CAPTCHA 浏览器节点 | `default` / `account_ready` / `registration_not_required` / `failed` |
-| `node_fetch:submit-register` | `nexbrowser.short_ip.submit_register` | 账号邮箱与密码 | 提交 NexBrowser 注册 | `account_registered` / `captcha_required` / `account_risk` / `failed` |
-| `node_fetch:read-captcha-config` | `nexbrowser.short_ip.read_captcha_config` | `apiBaseUrl` | 请求 `/api/app/config` 解析 `siteKey` | `default` / `failed` |
-| `node_fetch:solve-register-captcha` | `nexbrowser.short_ip.solve_register_captcha` | `siteKey`、浏览器节点 | 求解 loopback reCAPTCHA v2 | `default` / `failed` |
-| `node_fetch:confirm-register` | `nexbrowser.short_ip.confirm_register` | `captchaToken` | 携带验证码重新提交注册 | `default` / `account_risk` / `failed` |
-| `node_fetch:save-register` | `nexbrowser.short_ip.save_register` | 注册返回的 `token`/`uid` | 持久化已注册状态至账号侧载 | `default` / `failed` |
-| `node_fetch:release-captcha` | `nexbrowser.short_ip.release_captcha` | 浏览器控制节点 | 提前释放注册期浏览器控制节点 | `default` / `failed` |
-| `node_fetch:prepare-session` | `nexbrowser.short_ip.prepare_session` | `account`、`nexbrowser` 能力 | 准备 NexBrowser 会话与上报设备 | `default` / `registration_complete` / `failed` |
-| `node_fetch:sync-entitlement` | `nexbrowser.short_ip.sync_entitlement` | `executionRange`、订单超时/轮询配置 | 同步或领取 NexIP 活动权益 | `default` / `claim_complete` / `failed` |
-| `node_fetch:extract-proxies` | `nexbrowser.short_ip.extract_proxies` | `countryCode`、`numPerAccount` | 提取短效 SOCKS5 代理列表 | `default` / `failed` |
-| `node_fetch:publish-result` | `nexbrowser.short_ip.publish_result` | `proxies`、`persistentData` | 追加代理到持久数据 `nexbrowser` 命名空间 | `default` / `failed` |
-| `node_fetch:mark-risk` | `nexbrowser.short_ip.mark_risk` | `pendingRisk` 标记 | 将账号注册状态写为 `risk` 并终止流程 | `failed` |
-| `node_fetch:complete` | `nexbrowser.short_ip.complete` | 浏览器、代理、账号租约 | 清理租约并输出最终状态；结果码 `success`/`failure` | `default` / `failed` |
+| `proxyscrape-initialize` | `node_fetch.proxyscrape_registration.initialize` | `resinPlatformUrl`/`Token`、账号筛选、代理 | 选定账号与代理、初始化浏览器节点与运行态 | `default` / `failed` |
+| `register-proxyscrape` | `node_fetch.proxyscrape_registration.register` | 浏览器控制节点 | 过 Turnstile 并调用 ProxyScrape 注册接口，保存 `accessToken` | `default` / `failed` |
+| `verify-proxyscrape-email` | `node_fetch.proxyscrape_registration.verify_email` | 绑定邮箱、`accessToken` | 请求重发验证邮件，接码并提交 `verify-email` | `default` / `failed` |
+| `fetch-proxyscrape-nodes` | `node_fetch.proxyscrape_registration.fetch_nodes` | `accessToken`、`accountId` | 拉取服务总览与 HTTP 节点列表并更新获取状态 | `default` / `failed` |
+| `create-resin-local-subscription` | `node_fetch.proxyscrape_registration.create_resin_local_subscription` | `proxies`、Resin 配置 | 创建 Resin `local` 订阅，记录 `resinSubscriptionId` | `default` / `failed` |
+| `persist-registration` | `node_fetch.proxyscrape_registration.persist_registration` | `resinSubscriptionId`、密码、代理元数据 | 写入账号侧载字段 | `default` / `failed` |
+| `proxyscrape-complete` | `node_fetch.proxyscrape_registration.complete` | 控制节点、代理、账号租约 | 释放资源与租约；结果码 `success`/`failure` | `default` / `failed` |
+| `short-ip-initialize` | `nexbrowser.short_ip.initialize` | `short_ip` 配置、账号筛选、代理 | 校参并准备设备身份、代理及按需启动 CAPTCHA 浏览器节点 | `default` / `account_ready` / `registration_not_required` / `failed` |
+| `submit-register` | `nexbrowser.short_ip.submit_register` | 账号邮箱与密码 | 提交 NexBrowser 注册 | `account_registered` / `captcha_required` / `account_risk` / `failed` |
+| `read-captcha-config` | `nexbrowser.short_ip.read_captcha_config` | `apiBaseUrl` | 请求 `/api/app/config` 解析 `siteKey` | `default` / `failed` |
+| `solve-register-captcha` | `nexbrowser.short_ip.solve_register_captcha` | `siteKey`、浏览器节点 | 求解 loopback reCAPTCHA v2 | `default` / `failed` |
+| `confirm-register` | `nexbrowser.short_ip.confirm_register` | `captchaToken` | 携带验证码重新提交注册 | `default` / `account_risk` / `failed` |
+| `save-register` | `nexbrowser.short_ip.save_register` | 注册返回的 `token`/`uid` | 持久化已注册状态至账号侧载 | `default` / `failed` |
+| `release-captcha` | `nexbrowser.short_ip.release_captcha` | 浏览器控制节点 | 提前释放注册期浏览器控制节点 | `default` / `failed` |
+| `prepare-session` | `nexbrowser.short_ip.prepare_session` | `account`、`nexbrowser` 能力 | 准备 NexBrowser 会话与上报设备 | `default` / `registration_complete` / `failed` |
+| `sync-entitlement` | `nexbrowser.short_ip.sync_entitlement` | `executionRange`、订单超时/轮询配置 | 同步或领取 NexIP 活动权益 | `default` / `claim_complete` / `failed` |
+| `extract-proxies` | `nexbrowser.short_ip.extract_proxies` | `countryCode`、`numPerAccount` | 提取短效 SOCKS5 代理列表 | `default` / `failed` |
+| `publish-result` | `nexbrowser.short_ip.publish_result` | `proxies`、`persistentData` | 追加代理到持久数据 `nexbrowser` 命名空间 | `default` / `failed` |
+| `mark-risk` | `nexbrowser.short_ip.mark_risk` | `pendingRisk` 标记 | 将账号注册状态写为 `risk` 并终止流程 | `failed` |
+| `short-ip-complete` | `nexbrowser.short_ip.complete` | 浏览器、代理、账号租约 | 清理租约并输出最终状态；结果码 `success`/`failure` | `default` / `failed` |

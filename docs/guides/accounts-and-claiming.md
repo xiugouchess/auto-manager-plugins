@@ -91,6 +91,10 @@ am.accountPool.releaseTaskAccounts({ taskId });
 
 插件通过 `describe()` 顶层返回的 `accountFields`（或各任务定义 `taskTypes[].accountPluginFields`）声明需要挂载到账号池上的扩展列、筛选器与详情分组，用于在账号池表格、筛选栏、导出预览及单账号详情弹窗中自动渲染与过滤。新增字段会自动补齐默认值；卸载插件或移除字段时界面隐藏对应列，已保存的历史 `pluginData` 键值会原样保留，升级或回滚版本不会丢失历史数据。
 
+> **严格归属与唯一性红线**：
+> - `field.pluginId` 必须是本插件的 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`（`accountPluginId` 在同一 `ownerScope` 内必须全局唯一）。
+> - 三元组 `(pluginId, pool, key)` 在同一 `ownerScope` 内必须全局唯一，**严禁**在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一字段。
+
 ### 多池挂载与多字段分组声明
 
 单个插件可同时向**多个账号池**、声明**多个侧载字段**，并通过 `group` 将强关联字段归类到同一展示分组：

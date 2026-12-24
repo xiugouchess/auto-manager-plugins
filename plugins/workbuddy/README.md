@@ -95,7 +95,7 @@ complete
 
 ## 3. 节点与对外调用契约
 
-### 3.1 `workbuddy:initialize`（内部初始化节点）
+### 3.1 `initialize`（内部初始化节点）
 
 - **处理器**：`workbuddy.authorize.initialize`
 - **入参（`input` / `config.module`）**：`gatewayUrl`、`apiToken`、`region`、`loginMethod`
@@ -135,7 +135,7 @@ complete
 | `already_authorized` | `success` | `uid`、`region` | 账号侧载已标记 `authorized`，直接跳过浏览器操作 |
 | `failed` | `failure` | `error` | 参数无效、页面风控/错误、授权超时或回写异常，侧载更新为 `failed`（`pending` 除外） |
 
-### 3.3 `workbuddy:complete`（收尾节点）
+### 3.3 `complete`（收尾节点）
 
 - **处理器**：`workbuddy.authorize.complete`
 - **入参**：`failure`（可选错误摘要）、`signal`（可选上游信号）

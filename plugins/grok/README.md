@@ -53,18 +53,18 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 
 运行态共享键：`grok.registration`（保存姓名、随机密码、请求码时间戳、验证码、`sso`、`registrationStatus`、`registrationTime` 与失败信息）。
 
-| 节点 ID (`taskType:nodeId`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
+| 节点 ID (`node.id`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `grok:protocol-initialize` | `grok.protocol_registration.initialize` | 账号、状态筛选、代理、授权平台、WebSession 模式 | 占号、绑定代理、调用 `initBrowserProtocol` 并生成随机英文姓名与 `Gk1!` 密码 | `default` / `failed` |
-| `grok:protocol-complete-registration` | `grok.protocol_registration.complete_registration` | 借用浏览器上下文 | 调用 `borrowBrowserForProtocol` 依次执行开页、交邮箱、验码与提交资料，提取 `sso` 后释放临时浏览器 | `default` / `failed` |
-| `grok:browser-initialize` | `grok.browser_registration.initialize` | 同 `protocol-initialize` | 占号、绑定代理、调用 `initBrowser` 并初始化随机身份与运行态 | `default` / `failed` |
-| `grok:browser-open-signup` | `grok.browser_registration.open_signup` | 浏览器节点 | 打开 `https://accounts.x.ai/sign-up?redirect=grok-com`，勾选必选条款并点击邮箱注册入口 | `default` / `failed` |
-| `grok:browser-submit-email` | `grok.browser_registration.submit_email` | 账号邮箱 | 填入邮箱并提交，检测限流报错并最多重试 4 次等待验证码输入框就绪，记录请求码时间戳 | `default` / `failed` |
-| `grok:browser-verify-email-code` | `grok.browser_registration.verify_email_code` | 发码时间、`emailCodeTimeoutSeconds` | 监听来自 `noreply@x.ai` 或 `noreply_at_x_ai_*@icloud.com` 的主题 `Grok confirmation code: XXX-XXX` 邮件，超时标为 `no_mail`；成功则 `fillCode` | `default` / `failed` |
-| `grok:browser-submit-profile` | `grok.browser_registration.submit_profile` | 验证码、姓名密码、`verificationTimeoutSeconds` | 填写姓名与密码，拟人求解 Turnstile 并提交表单，轮询浏览器 WebSession 提取新 `.grok.com` `sso` | `default` / `failed` |
-| `grok:authorize-platform` | `grok.authorization_platform.authorize_sso` | `state.sso`、`authPlatform` | 校验已注册且 `sso` 非空后调用 `platformApi.authorizeGrokSSO` 获取大于 0 的平台账号 ID | `default` / `failed` |
-| `grok:protocol-persist-registration` / `grok:browser-persist-registration` | `grok.protocol_registration.persist_registration` / `grok.browser_registration.persist_registration` | 完整运行态、代理元数据 | 写入 7 项 Grok 侧载字段及 `lastProxySource`/`lastProxyIdentity`，并按模式保存 WebSession | `default` / `failed` |
-| `grok:protocol-complete` / `grok:browser-complete` | `grok.protocol_registration.complete` / `grok.browser_registration.complete` | 失败标志与资源绑定 | 失败时回写侧载状态（未收件保留 `no_mail`、已注册保留全部资料、其余置 `failed`）；落库/结束会话并释放浏览器、代理及账号 | `complete`（`resultCode`: `success` / `failure`） |
-| `grok:turnstile-protocol-diagnostic-initialize` | `grok.turnstile_diagnostic.initialize` | 诊断方式/超时、代理 | 校验参数并初始化 `temporary` 模式浏览器协议环境 | `default` / `failed` |
-| `grok:turnstile-protocol-diagnostic-run` | `grok.turnstile_diagnostic.run` | `turnstileClickMethod`、`turnstileTimeoutSeconds` | 协议抓 HTML 与 `/_next/static/chunks/` 提取实时 `siteKey`，采环境诊断并以 `prepared_widget` 求解 Turnstile，校验 `phase === "token_ready"` 且 token 长度 ≥ 40 | `complete`（`resultCode`: `success` / `failure`，含诊断摘要） |
-| `grok:turnstile-protocol-diagnostic-complete` | `grok.turnstile_diagnostic.complete` | 前置诊断状态与资源绑定 | 结束协议会话并释放诊断浏览器及代理资源 | `complete`（`resultCode`: `success` / `failure`） |
+| `protocol-initialize` | `grok.protocol_registration.initialize` | 账号、状态筛选、代理、授权平台、WebSession 模式 | 占号、绑定代理、调用 `initBrowserProtocol` 并生成随机英文姓名与 `Gk1!` 密码 | `default` / `failed` |
+| `protocol-complete-registration` | `grok.protocol_registration.complete_registration` | 借用浏览器上下文 | 调用 `borrowBrowserForProtocol` 依次执行开页、交邮箱、验码与提交资料，提取 `sso` 后释放临时浏览器 | `default` / `failed` |
+| `browser-initialize` | `grok.browser_registration.initialize` | 同 `protocol-initialize` | 占号、绑定代理、调用 `initBrowser` 并初始化随机身份与运行态 | `default` / `failed` |
+| `browser-open-signup` | `grok.browser_registration.open_signup` | 浏览器节点 | 打开 `https://accounts.x.ai/sign-up?redirect=grok-com`，勾选必选条款并点击邮箱注册入口 | `default` / `failed` |
+| `browser-submit-email` | `grok.browser_registration.submit_email` | 账号邮箱 | 填入邮箱并提交，检测限流报错并最多重试 4 次等待验证码输入框就绪，记录请求码时间戳 | `default` / `failed` |
+| `browser-verify-email-code` | `grok.browser_registration.verify_email_code` | 发码时间、`emailCodeTimeoutSeconds` | 监听来自 `noreply@x.ai` 或 `noreply_at_x_ai_*@icloud.com` 的主题 `Grok confirmation code: XXX-XXX` 邮件，超时标为 `no_mail`；成功则 `fillCode` | `default` / `failed` |
+| `browser-submit-profile` | `grok.browser_registration.submit_profile` | 验证码、姓名密码、`verificationTimeoutSeconds` | 填写姓名与密码，拟人求解 Turnstile 并提交表单，轮询浏览器 WebSession 提取新 `.grok.com` `sso` | `default` / `failed` |
+| `authorize-platform` | `grok.authorization_platform.authorize_sso` | `state.sso`、`authPlatform` | 校验已注册且 `sso` 非空后调用 `platformApi.authorizeGrokSSO` 获取大于 0 的平台账号 ID | `default` / `failed` |
+| `protocol-persist-registration` / `browser-persist-registration` | `grok.protocol_registration.persist_registration` / `grok.browser_registration.persist_registration` | 完整运行态、代理元数据 | 写入 7 项 Grok 侧载字段及 `lastProxySource`/`lastProxyIdentity`，并按模式保存 WebSession | `default` / `failed` |
+| `protocol-complete` / `browser-complete` | `grok.protocol_registration.complete` / `grok.browser_registration.complete` | 失败标志与资源绑定 | 失败时回写侧载状态（未收件保留 `no_mail`、已注册保留全部资料、其余置 `failed`）；落库/结束会话并释放浏览器、代理及账号 | `complete`（`resultCode`: `success` / `failure`） |
+| `turnstile-protocol-diagnostic-initialize` | `grok.turnstile_diagnostic.initialize` | 诊断方式/超时、代理 | 校验参数并初始化 `temporary` 模式浏览器协议环境 | `default` / `failed` |
+| `turnstile-protocol-diagnostic-run` | `grok.turnstile_diagnostic.run` | `turnstileClickMethod`、`turnstileTimeoutSeconds` | 协议抓 HTML 与 `/_next/static/chunks/` 提取实时 `siteKey`，采环境诊断并以 `prepared_widget` 求解 Turnstile，校验 `phase === "token_ready"` 且 token 长度 ≥ 40 | `complete`（`resultCode`: `success` / `failure`，含诊断摘要） |
+| `turnstile-protocol-diagnostic-complete` | `grok.turnstile_diagnostic.complete` | 前置诊断状态与资源绑定 | 结束协议会话并释放诊断浏览器及代理资源 | `complete`（`resultCode`: `success` / `failure`） |

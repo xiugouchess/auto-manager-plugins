@@ -71,23 +71,23 @@ Mirasim 插件提供两条注册与授权工作流：基于浏览器的 `registr
 ## 3. 节点与对外调用契约
 
 ### A. 浏览器模式节点 (`registration_authorization`)
-| 节点 ID (`taskType:nodeId`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
+| 节点 ID (`node.id`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `mirasim:initialize` | `mirasim.registration_authorization.initialize` | 账号筛选配置、代理、邀请上限、`authPlatform` | 占号、占邀请人、初始化浏览器控制节点并导航打开 `https://mirasim.ai/signin?next=%2Faccount` | `default` / `failed` |
-| `mirasim:submit-email` | `mirasim.registration_authorization.submit_email` | `state.accountEmail`、登录页节点 | 完成 Cloudflare Turnstile 验证、填入 `#si-email`、记录发码时间并点击发送验证码 | `default` / `failed` |
-| `mirasim:verify-email-code` | `mirasim.registration_authorization.verify_email_code` | `account.emailCodeTimeoutSeconds` | 同时查收 `INBOX` 与 `Junk` 提取 4~8 位数字验证码，填入 `#si-code` 提交登录 | `default` / `failed` |
-| `mirasim:skip-authorization-pages` | `mirasim.registration_authorization.skip_authorization_pages` | 登录后向导页面、可选邀请码 | 若出现邀请码页且开启绑定则填 `#si-istep-code` 提交，其余情况点击「跳过/Skip」直至离开登录段 | `default` / `failed` |
-| `mirasim:finish-platform-login` | `mirasim.registration_authorization.finish_platform_login` | 浏览器导出的 WebSession Cookie | 提取 `msim_at`/`msim_rt` 落库，校验 `/api/auth/me`，按范围补绑邀请码、发 Onboarding/BYO 信号、建永久令牌、汇总新人礼额度，若需授权则经 `codex2api` 完成 OAuth 环回登录 | `default` / `failed` |
-| `mirasim:persist-account` | `mirasim.registration_authorization.persist_account` | 运行态状态与代理绑定 | 按执行范围写入 `mirasimRegistrationStatus`、`mirasimInviteStatus`、`mirasimAuthorizationStatus`、`mirasimInviteCode`、`mirasimInvitedCount` 等侧载字段 | `default` / `failed` |
-| `mirasim:complete` | `mirasim.registration_authorization.complete` | 失败标志与资源绑定 | 失败时在注册/授权范围内置侧载 `failed`；释放浏览器、报告/释放代理与账号租约 | `complete`（`resultCode`: `success` / `failure`） |
+| `initialize` | `mirasim.registration_authorization.initialize` | 账号筛选配置、代理、邀请上限、`authPlatform` | 占号、占邀请人、初始化浏览器控制节点并导航打开 `https://mirasim.ai/signin?next=%2Faccount` | `default` / `failed` |
+| `submit-email` | `mirasim.registration_authorization.submit_email` | `state.accountEmail`、登录页节点 | 完成 Cloudflare Turnstile 验证、填入 `#si-email`、记录发码时间并点击发送验证码 | `default` / `failed` |
+| `verify-email-code` | `mirasim.registration_authorization.verify_email_code` | `account.emailCodeTimeoutSeconds` | 同时查收 `INBOX` 与 `Junk` 提取 4~8 位数字验证码，填入 `#si-code` 提交登录 | `default` / `failed` |
+| `skip-authorization-pages` | `mirasim.registration_authorization.skip_authorization_pages` | 登录后向导页面、可选邀请码 | 若出现邀请码页且开启绑定则填 `#si-istep-code` 提交，其余情况点击「跳过/Skip」直至离开登录段 | `default` / `failed` |
+| `finish-platform-login` | `mirasim.registration_authorization.finish_platform_login` | 浏览器导出的 WebSession Cookie | 提取 `msim_at`/`msim_rt` 落库，校验 `/api/auth/me`，按范围补绑邀请码、发 Onboarding/BYO 信号、建永久令牌、汇总新人礼额度，若需授权则经 `codex2api` 完成 OAuth 环回登录 | `default` / `failed` |
+| `persist-account` | `mirasim.registration_authorization.persist_account` | 运行态状态与代理绑定 | 按执行范围写入 `mirasimRegistrationStatus`、`mirasimInviteStatus`、`mirasimAuthorizationStatus`、`mirasimInviteCode`、`mirasimInvitedCount` 等侧载字段 | `default` / `failed` |
+| `complete` | `mirasim.registration_authorization.complete` | 失败标志与资源绑定 | 失败时在注册/授权范围内置侧载 `failed`；释放浏览器、报告/释放代理与账号租约 | `complete`（`resultCode`: `success` / `failure`） |
 
 ### B. 协议模式节点 (`registration_new`)
-| 节点 ID (`taskType:nodeId`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
+| 节点 ID (`node.id`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `mirasim:registration-new-initialize` | `mirasim.registration_new.initialize` | 账号与双状态筛选、代理、邀请上限、`authPlatform` | 占号、初始化协议 WebSession（`controlNodes.initProtocol`），复用并刷新既有 AT/RT 验证登录态，必要时占用邀请人 | `default` / `failed` |
-| `mirasim:registration-new-send-email-code` | `mirasim.registration_new.send_email_code` | `state.accountEmail`、`state.loggedIn` | 若未复用登录态，记录发码时间戳并调用 `POST https://auth.mirasim.ai/auth/code` | `default` / `failed` |
-| `mirasim:registration-new-verify-email-code` | `mirasim.registration_new.verify_email_code` | 邮箱验证码、发码时间 | 若未复用登录态，读取 6 位数字验证码并调用 `POST /auth/verify` 获取 `refresh_token`，立即写入侧载并标记 `registered` | `default` / `failed` |
-| `mirasim:registration-new-reward` | `mirasim.registration_new.reward` | `state.refreshToken`、邀请开关、执行范围 | 刷新/轮换 AT/RT 并落库；按范围执行邀请码补绑、邀请人计数递增、`agent_installed`/`onboarded` 与随机 3~5 轮 `byo_turn`/`turns_day` 信号上报 | `default` / `failed`（已登录注册范围降级警告） |
-| `mirasim:registration-new-persist` | `mirasim.registration_new.persist` | `state.accessToken`、`state.refreshToken`、配置开关 | 按范围签发永久访问令牌并落库、读取自身邀请码（`token` 除外），等待 5 秒查询并汇总新人礼 `onboarding` / `BYO` 额度 | `default` / `failed` |
-| `mirasim:registration-new-authorize` | `mirasim.registration_new.authorize` | `executionRange`、`authPlatform`、协议 Cookies | 非 `authorization` 范围直接跳过；否则确保站点会话有效，调用 `platformApi.mirasimLogin` (`start`/`finish`) 与 `/api/app-signin/code` 完成授权并将 `mirasimAuthorizationStatus` 设为 `authorized` | `default` / `failed` |
-| `mirasim:registration-new-complete` | `mirasim.registration_new.complete` | 失败标志、协议快照与资源绑定 | 若未登录且失败置侧载 `failed`；调用 `controlNodes.finalizeProtocol` 并保存最新协议快照、释放代理与账号占用 | `complete`（`resultCode`: `success` / `failure`，含额度/警告摘要） |
+| `registration-new-initialize` | `mirasim.registration_new.initialize` | 账号与双状态筛选、代理、邀请上限、`authPlatform` | 占号、初始化协议 WebSession（`controlNodes.initProtocol`），复用并刷新既有 AT/RT 验证登录态，必要时占用邀请人 | `default` / `failed` |
+| `registration-new-send-email-code` | `mirasim.registration_new.send_email_code` | `state.accountEmail`、`state.loggedIn` | 若未复用登录态，记录发码时间戳并调用 `POST https://auth.mirasim.ai/auth/code` | `default` / `failed` |
+| `registration-new-verify-email-code` | `mirasim.registration_new.verify_email_code` | 邮箱验证码、发码时间 | 若未复用登录态，读取 6 位数字验证码并调用 `POST /auth/verify` 获取 `refresh_token`，立即写入侧载并标记 `registered` | `default` / `failed` |
+| `registration-new-reward` | `mirasim.registration_new.reward` | `state.refreshToken`、邀请开关、执行范围 | 刷新/轮换 AT/RT 并落库；按范围执行邀请码补绑、邀请人计数递增、`agent_installed`/`onboarded` 与随机 3~5 轮 `byo_turn`/`turns_day` 信号上报 | `default` / `failed`（已登录注册范围降级警告） |
+| `registration-new-persist` | `mirasim.registration_new.persist` | `state.accessToken`、`state.refreshToken`、配置开关 | 按范围签发永久访问令牌并落库、读取自身邀请码（`token` 除外），等待 5 秒查询并汇总新人礼 `onboarding` / `BYO` 额度 | `default` / `failed` |
+| `registration-new-authorize` | `mirasim.registration_new.authorize` | `executionRange`、`authPlatform`、协议 Cookies | 非 `authorization` 范围直接跳过；否则确保站点会话有效，调用 `platformApi.mirasimLogin` (`start`/`finish`) 与 `/api/app-signin/code` 完成授权并将 `mirasimAuthorizationStatus` 设为 `authorized` | `default` / `failed` |
+| `registration-new-complete` | `mirasim.registration_new.complete` | 失败标志、协议快照与资源绑定 | 若未登录且失败置侧载 `failed`；调用 `controlNodes.finalizeProtocol` 并保存最新协议快照、释放代理与账号占用 | `complete`（`resultCode`: `success` / `failure`，含额度/警告摘要） |
