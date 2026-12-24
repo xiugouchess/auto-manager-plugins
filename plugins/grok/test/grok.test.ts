@@ -387,11 +387,21 @@ test('protocol_registration workflow runs initialize -> browser complete -> auth
 });
 
 test('turnstile diagnostic workflow parses live sitekey and reports telemetry', async () => {
+  const diagSnapshot = {
+    identity: { seed: 'diag-seed', deviceId: 'diag-dev', createdAt: 1, generatorVersion: 1, hardware: {} },
+    complete: true,
+  };
+  let openedParams: Record<string, unknown> | null = null;
   const handlers = baseRuntimeHandlers({
     'controlNodes.initBrowserProtocol': () => ({
       node: { id: 'diag_node', runtimeMode: 'local', agentId: 'ag_1' },
+      session: { environment: { timezone: 'UTC', locale: 'en-US' } },
+      snapshot: diagSnapshot,
     }),
-    'protocol.open': () => ({ handle: 'h_diag' }),
+    'protocol.open': (params) => {
+      openedParams = params as Record<string, unknown>;
+      return { handle: 'h_diag' };
+    },
     'protocol.request': () => ({
       status: 200,
       finalUrl: 'https://accounts.x.ai/sign-up?redirect=grok-com',
@@ -442,6 +452,7 @@ test('turnstile diagnostic workflow parses live sitekey and reports telemetry', 
     });
     assert.equal(runOut.resultCode, 'success');
     assert.ok(runOut.resultMessage?.includes('token长度60'));
+    assert.deepEqual((openedParams as Record<string, unknown> | null)?.snapshot, diagSnapshot);
     const doneOut = grokPlugin.executeNode!({
       task,
       nodeId: NODE_TURNSTILE_DIAGNOSTIC_COMPLETE,

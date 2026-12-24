@@ -243,4 +243,37 @@ describe('antigravity, colabauth & workbench actions', () => {
       }
     });
   });
+
+  it('passes loaded websession snapshot directly to protocol.open in workbench protocol helper', async () => {
+    const { acquireProtocolClientWithProxy } = await import('../src/workbench/helpers.ts');
+    const savedSnap = {
+      identity: { seed: 'mgr-seed', deviceId: 'mgr-dev', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://myaccount.google.com': [{ name: 'SID', value: 'mgr-sid' }] },
+      complete: true,
+    };
+    const protocolOpenCalls: Array<Record<string, unknown>> = [];
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'accountPool.findGoogleByEmail': () => ({
+        found: true,
+        account: { id: 'acc_mgr', email: 'mgr@gmail.com', pool: 'google' },
+      }),
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'lease_1' }),
+      'webSession.load': () => ({ found: true, snapshot: savedSnap }),
+      'protocol.open': (params) => {
+        protocolOpenCalls.push(params as Record<string, unknown>);
+        return { handle: 'proto_mgr' };
+      },
+      'protocol.snapshot': () => savedSnap,
+      'protocol.close': () => ({ closed: true }),
+      'webSession.save': () => ({}),
+    };
+    await withMockAm(handlers, () => {
+      const { client, cleanup } = acquireProtocolClientWithProxy('mgr@gmail.com', { mode: 'none', manualProxy: '' });
+      assert.equal(client.handle, 'proto_mgr');
+      cleanup();
+    });
+    assert.equal(protocolOpenCalls.length, 1);
+    assert.deepEqual(protocolOpenCalls[0]?.snapshot, savedSnap);
+  });
 });

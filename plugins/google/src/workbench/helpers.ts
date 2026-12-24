@@ -994,10 +994,10 @@ export function acquireProtocolClientWithProxy(
             adminDefault: Boolean(proxyBinding.adminDefault),
             hideGatewayDetail: Boolean(proxyBinding.hideGatewayDetail),
             regionLabel: String(proxyBinding.sanitizedRegion ?? ''),
+            snapshot: snap,
           }
-        : {},
+        : { snapshot: snap },
     );
-    client.replaceWebSession(snap);
   } catch (err) {
     releaseProxy();
     releaseSession();

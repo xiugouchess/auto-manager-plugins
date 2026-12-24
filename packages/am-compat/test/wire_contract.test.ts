@@ -139,7 +139,7 @@ test('WebSession keys use canonical key formats and snapshotHasCookies handles m
   assert.equal(snapshotHasSessionData({ complete: false, cookies: {} }), false);
 });
 
-test('openProtocolClient installs config.snapshot via protocol.replaceWebSession', () => {
+test('openProtocolClient forwards config.snapshot to protocol.open', () => {
   const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
   const snap = {
     identity: { seed: 'seed-1' },
@@ -157,15 +157,13 @@ test('openProtocolClient installs config.snapshot via protocol.replaceWebSession
   });
   const restore = mock.install();
   try {
-    const client = openProtocolClient({ identity: snap.identity, snapshot: snap });
+    const client = openProtocolClient({ snapshot: snap });
     assert.equal(client.handle, 'proto_h1');
   } finally {
     restore();
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal(calls[0]?.cap, 'protocol.open');
   assert.equal((calls[0]?.params.config as Record<string, unknown>).snapshot, undefined);
-  assert.equal(calls[1]?.cap, 'protocol.replaceWebSession');
-  assert.equal(calls[1]?.params.handle, 'proto_h1');
-  assert.deepEqual(calls[1]?.params.snapshot, snap);
+  assert.deepEqual(calls[0]?.params.snapshot, snap);
 });

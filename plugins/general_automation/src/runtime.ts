@@ -27,6 +27,7 @@ export const STATE_BROWSER_NODE = 'general_automation.runtime.browser_node';
 export const STATE_PROXY_BINDING = 'general_automation.runtime.proxy_binding';
 export const STATE_PERSISTENCE_MODE = 'general_automation.runtime.persistence_mode';
 export const STATE_PROTOCOL_SESSION_KEY = 'general_automation.runtime.protocol_session_key';
+export const STATE_PROTOCOL_SNAPSHOT = 'general_automation.runtime.protocol_snapshot';
 
 export interface ProxyBinding {
   enabled?: boolean;
@@ -79,6 +80,7 @@ export function clearRuntimeState(): void {
   setStateString(STATE_PROXY_BINDING, '');
   setStateString(STATE_PERSISTENCE_MODE, '');
   setStateString(STATE_PROTOCOL_SESSION_KEY, '');
+  setStateString(STATE_PROTOCOL_SNAPSHOT, '');
 }
 
 export function appendLog(level: 'info' | 'warn' | 'error', message: string): void {

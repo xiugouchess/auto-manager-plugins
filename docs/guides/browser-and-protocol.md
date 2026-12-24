@@ -131,12 +131,12 @@ const protoInit = am.controlNodes.initProtocol({
   },
 });
 
-// 2. 打开协议客户端句柄（返回 { handle }）
+// 2. 打开协议客户端句柄（返回 { handle }；传入 snapshot 时由宿主机经 NewClientWithSnapshot 一步初始化身份与会话）
 const opened = am.protocol.open({
   config: {
     proxy: proxyBinding,
-    snapshot: protoInit.snapshot,
   },
+  snapshot: protoInit.snapshot,
 });
 
 try {

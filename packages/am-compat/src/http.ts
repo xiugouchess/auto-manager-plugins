@@ -269,22 +269,17 @@ export function extractSnapshotCookies(snapshot: unknown): ProtocolCookie[] {
  */
 export function openProtocolClient(config: ProtocolClientConfig = {}): ProtocolClientHandle {
   const { snapshot, ...openConfig } = config;
-  const opened = am.protocol.open({ config: openConfig }) as { handle?: string; id?: string } | null;
+  const hasSnapshot =
+    snapshot !== undefined &&
+    snapshot !== null &&
+    typeof snapshot === 'object' &&
+    Object.keys(snapshot).length > 0;
+  const opened = am.protocol.open(
+    hasSnapshot ? { config: openConfig, snapshot } : { config: openConfig },
+  ) as { handle?: string; id?: string } | null;
   const handle = String(opened?.handle ?? opened?.id ?? '').trim();
   if (!handle) {
     throw new AmError('PROTOCOL_OPEN_FAILED', 'am.protocol.open did not return a handle');
-  }
-  if (snapshot && typeof snapshot === 'object' && Object.keys(snapshot).length > 0) {
-    try {
-      am.protocol.replaceWebSession({ handle, snapshot });
-    } catch (err) {
-      try {
-        am.protocol.close({ handle });
-      } catch {
-        // best-effort cleanup
-      }
-      throw err;
-    }
   }
 
   return {

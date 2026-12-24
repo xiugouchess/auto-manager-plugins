@@ -20,13 +20,17 @@ import {
   boolField,
   clearRuntimeState,
   failedOutcome,
+  getStoredBrowserSession,
+  getStoredLastSnapshot,
   getStoredProxy,
   grokModuleString,
   numField,
   parentTaskId,
   resolveGrokProxy,
   setStoredBrowserNode,
+  setStoredBrowserSession,
   setStoredHasProtocol,
+  setStoredLastSnapshot,
   setStoredProxy,
   strField,
   successOutcome,
@@ -118,9 +122,19 @@ export function turnstileProtocolDiagnosticInitialize(req: NodeRequest): NodeOut
         persistenceMode: 'temporary',
         proxy: proxyBinding,
       },
-    }) as { node?: ControlNode };
+    }) as {
+      node?: ControlNode;
+      session?: Record<string, unknown>;
+      snapshot?: Record<string, unknown>;
+    };
     if (initResp?.node?.id) {
       setStoredBrowserNode(initResp.node);
+    }
+    if (initResp?.session && typeof initResp.session === 'object') {
+      setStoredBrowserSession(initResp.session);
+    }
+    if (initResp?.snapshot && typeof initResp.snapshot === 'object') {
+      setStoredLastSnapshot(initResp.snapshot);
     }
     setStoredHasProtocol(true);
   } catch (err) {
@@ -146,8 +160,15 @@ export function turnstileProtocolDiagnosticRun(req: NodeRequest): NodeOutcome {
   }
 
   const proxyBinding = getStoredProxy();
+  const session = getStoredBrowserSession();
+  const snapshot = getStoredLastSnapshot();
+  const openConfig: Record<string, unknown> = {
+    ...(proxyBinding && proxyBinding.enabled ? { proxy: proxyBinding } : {}),
+    ...(session?.environment ? { environment: session.environment } : {}),
+  };
   const opened = am.protocol.open({
-    config: proxyBinding && proxyBinding.enabled ? { proxy: proxyBinding } : {},
+    config: openConfig,
+    ...(snapshot && Object.keys(snapshot).length > 0 ? { snapshot } : {}),
   }) as { handle?: string; id?: string };
   const handle = String(opened?.handle || opened?.id || '').trim();
   if (!handle) {

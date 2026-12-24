@@ -39,18 +39,21 @@ import {
 import {
   STATE_PERSISTENCE_MODE,
   STATE_PROTOCOL_SESSION_KEY,
+  STATE_PROTOCOL_SNAPSHOT,
   STATE_PROXY_BINDING,
   appendLog,
   asTaskObj,
   clearRuntimeState,
   failedOutcome,
   getBrowserEnvironmentDiagnostics,
+  getStateJSON,
   getStateString,
   getStoredBrowserNode,
   getStoredProxyBinding,
   proxyBindingLabel,
   resolveTaskProxy,
   saveDebugArtifactJSON,
+  setStateJSON,
   setStateString,
   setStoredBrowserNode,
   setStoredProxyBinding,
@@ -909,6 +912,9 @@ export function executeProtocolSessionInit(req: NodeRequest): NodeOutcome {
       STATE_PROTOCOL_SESSION_KEY,
       String(initRes.webSessionKey ?? initRes.session?.sessionId ?? 'protocol'),
     );
+    if (initRes.snapshot && typeof initRes.snapshot === 'object') {
+      setStateJSON(STATE_PROTOCOL_SNAPSHOT, initRes.snapshot);
+    }
     return { status: 'complete' };
   } catch (err) {
     return failedOutcome(err);
@@ -921,17 +927,19 @@ export function executeProtocolSessionCheck(_req: NodeRequest): NodeOutcome {
     const checker = createCheckerContext(node);
     const protocolKey = getStateString(STATE_PROTOCOL_SESSION_KEY).trim();
     const proxyBinding = getStoredProxyBinding();
+    const baseSnapshot = getStateJSON<Record<string, unknown>>(STATE_PROTOCOL_SNAPSHOT) ?? {};
 
     const checkRoundTrip = () => {
       const client = openProtocolClient({
         baseUrl: checker.origin,
         ...(proxyBinding?.enabled ? { proxy: proxyBinding } : {}),
-      });
-      try {
-        client.replaceWebSession({
+        snapshot: {
+          ...baseSnapshot,
           origin: checker.origin,
           cookies: { [checker.origin]: [{ name: 'diag_protocol', value: 'from-protocol' }] },
-        });
+        },
+      });
+      try {
         const borrowed = controlNodesBorrowBrowserForProtocol();
         const targetNode = borrowed && borrowed.id ? borrowed : node;
         browserOpenURL(`${checker.base}page`, targetNode);

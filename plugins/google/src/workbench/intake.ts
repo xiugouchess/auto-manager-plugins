@@ -581,8 +581,7 @@ function intakeAcquireProtocolClient(siteId: string): {
   }
   let client: ProtocolClientHandle;
   try {
-    client = openProtocolClient({});
-    client.replaceWebSession(snap);
+    client = openProtocolClient({ snapshot: snap });
   } catch (err) {
     releaseSession();
     throw err;

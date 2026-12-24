@@ -1,6 +1,8 @@
 import { outcomeComplete, type NodeOutcome } from '@am/sdk';
 import {
   accountWebSessionKey,
+  controlNodesFinalizeProtocol,
+  controlNodesInitProtocol,
   httpRequest,
   NODE_RESULT,
   openProtocolClient,
@@ -339,31 +341,70 @@ export function keyruoMatchTargetGroups(groups: KeyruoGroup[]): {
   };
 }
 
+const KEYRUO_TEMP_SNAPSHOT_STATE_KEY = 'public_welfare_automation.keyruo.temp_snapshot';
+
+function loadKeyruoTempSnapshot(resources: RuntimeResourceStore): Record<string, unknown> | undefined {
+  const { value, exists } = resources.stateValue(KEYRUO_TEMP_SNAPSHOT_STATE_KEY);
+  if (!exists || value.trim() === '') return undefined;
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore invalid cached snapshot
+  }
+  return undefined;
+}
+
 function openKeyruoProtocol(
   req: ExecuteNodeRequest,
   resources: RuntimeResourceStore,
 ): ProtocolClientHandle {
   const proxyBinding = resources.data.proxy;
-  const client = openProtocolClient({
-    proxy: proxyBinding?.enabled ? (proxyBinding as unknown as Record<string, unknown>) : undefined,
-  });
   const mode = resources.data.protocolPersistenceMode || taskWebSessionPersistenceMode(req, 'account');
+  let snapshot: Record<string, unknown> | undefined;
   if (mode !== 'temporary' && resources.data.account?.account?.id) {
     const key =
       resources.data.protocolSessionId ||
       accountWebSessionKey(resources.data.account.account.pool, resources.data.account.account.id);
     if (key) {
       const prep = webSessionPrepare(key);
-      const snapshot =
+      const prepared =
         prep && typeof prep === 'object' && prep.snapshot && typeof prep.snapshot === 'object'
           ? prep.snapshot
           : prep;
-      if (snapshot && typeof snapshot === 'object') {
-        client.replaceWebSession(snapshot);
+      if (prepared && typeof prepared === 'object') {
+        snapshot = prepared as Record<string, unknown>;
+      }
+    }
+  } else {
+    snapshot = loadKeyruoTempSnapshot(resources);
+    if (!snapshot) {
+      const initRes = controlNodesInitProtocol({
+        taskId: taskWorkerId(req),
+        moduleId: req.task?.moduleId,
+        persistenceMode: 'temporary',
+        proxy: proxyBinding,
+      });
+      try {
+        if (initRes?.snapshot && typeof initRes.snapshot === 'object') {
+          snapshot = initRes.snapshot as Record<string, unknown>;
+          resources.setStateValue(KEYRUO_TEMP_SNAPSHOT_STATE_KEY, JSON.stringify(snapshot));
+        }
+      } finally {
+        try {
+          controlNodesFinalizeProtocol();
+        } catch {
+          // best-effort cleanup of temporary host protocol handle
+        }
       }
     }
   }
-  return client;
+  return openProtocolClient({
+    proxy: proxyBinding?.enabled ? (proxyBinding as unknown as Record<string, unknown>) : undefined,
+    ...(snapshot ? { snapshot } : {}),
+  });
 }
 
 function persistKeyruoWebSession(
@@ -372,7 +413,10 @@ function persistKeyruoWebSession(
   client: ProtocolClientHandle,
 ): void {
   const mode = resources.data.protocolPersistenceMode || taskWebSessionPersistenceMode(req, 'account');
-  if (mode === 'temporary' || !resources.data.account?.account?.id) return;
+  if (mode === 'temporary' || !resources.data.account?.account?.id) {
+    resources.setStateValue(KEYRUO_TEMP_SNAPSHOT_STATE_KEY, JSON.stringify(client.snapshot()));
+    return;
+  }
   const acc = resources.data.account.account;
   const key = resources.data.protocolSessionId || accountWebSessionKey(acc.pool, acc.id);
   if (key) {

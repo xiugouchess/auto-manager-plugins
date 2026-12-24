@@ -102,22 +102,15 @@ export class MirasimProtocolClient {
     if (proxyBinding && Object.keys(proxyBinding).length > 0) {
       config.proxy = proxyBinding;
     }
-    if (snapshot.identity && typeof snapshot.identity === 'object') {
-      config.identity = snapshot.identity;
-    }
-    if (snapshot.environment && typeof snapshot.environment === 'object') {
-      config.environment = snapshot.environment;
-    }
-    const opened = am.protocol.open({ config }) as { handle?: string; id?: string };
+    const hasSnapshot = snapshot && Object.keys(snapshot).length > 0;
+    const opened = am.protocol.open(
+      hasSnapshot ? { config, snapshot } : { config },
+    ) as { handle?: string; id?: string };
     const handle = String(opened?.handle || opened?.id || '').trim();
     if (!handle) {
       throw new Error('初始化 Mirasim 协议客户端失败: 缺少协议句柄');
     }
-    const client = new MirasimProtocolClient(handle, snapshot);
-    if (snapshot && Object.keys(snapshot).length > 0) {
-      am.protocol.replaceWebSession({ handle, snapshot });
-    }
-    return client;
+    return new MirasimProtocolClient(handle, snapshot);
   }
 
   setCookies(rawURL: string, cookies: ProtocolCookie[]): void {

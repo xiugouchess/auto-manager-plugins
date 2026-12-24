@@ -67,6 +67,7 @@ const res = am.http.request({
       identity?: Record<string, unknown>;
       environment?: Record<string, unknown>;
     };
+    snapshot?: Record<string, unknown>;
   }): {
     handle: string;
   }

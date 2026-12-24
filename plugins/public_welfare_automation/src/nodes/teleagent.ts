@@ -336,8 +336,8 @@ export function teleAgentKeepAlive(req: ExecuteNodeRequest): NodeOutcome {
         const proxyBinding: ProxyBinding = resources.data.proxy ?? { enabled: false };
         client = openProtocolClient({
           proxy: proxyBinding.enabled ? (proxyBinding as unknown as Record<string, unknown>) : undefined,
+          snapshot: { ...snapshot, currentUrl: `${TELEAGENT_ORIGIN}/teleagent` },
         });
-        client.replaceWebSession({ ...snapshot, currentUrl: `${TELEAGENT_ORIGIN}/teleagent` });
         const protoAPI: TeleAgentAPIFn = (method, path, body) => {
           const resp = client!.request({
             kind: 'api',
