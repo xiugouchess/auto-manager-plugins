@@ -254,10 +254,13 @@ describe('antigravity, colabauth & workbench actions', () => {
     const protocolOpenCalls: Array<Record<string, unknown>> = [];
     const handlers: MockHandlers = {
       ...createStatefulMockHandlers(),
-      'accountPool.findGoogleByEmail': () => ({
-        found: true,
-        account: { id: 'acc_mgr', email: 'mgr@gmail.com', pool: 'google' },
-      }),
+      'accountPool.findGoogleByEmail': (params) => {
+        const email = String((params as { email?: string }).email ?? '').trim().toLowerCase();
+        return {
+          found: true,
+          account: { id: email === 'mgr@gmail.com' ? 'acc_mgr' : 'acc_sub1', email, pool: 'google' },
+        };
+      },
       'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'lease_1' }),
       'webSession.load': () => ({ found: true, snapshot: savedSnap }),
       'protocol.open': (params) => {
@@ -275,5 +278,74 @@ describe('antigravity, colabauth & workbench actions', () => {
     });
     assert.equal(protocolOpenCalls.length, 1);
     assert.deepEqual(protocolOpenCalls[0]?.snapshot, savedSnap);
+  });
+
+  it('executes family-groups/protocol-remove without calling task-only runtime.stateGet', async () => {
+    const savedSnap = {
+      identity: { seed: 'mgr-seed', deviceId: 'mgr-dev', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://myaccount.google.com': [{ name: 'SID', value: 'mgr-sid' }] },
+      complete: true,
+    };
+    const protocolRequests: Array<{ method?: string; url?: string }> = [];
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'accountPool.findGoogleByEmail': (params) => {
+        const email = String((params as { email?: string }).email ?? '').trim().toLowerCase();
+        return {
+          found: true,
+          account: { id: email === 'mgr@gmail.com' ? 'acc_mgr' : 'acc_sub1', email, pool: 'google' },
+        };
+      },
+      'accountPool.setPluginData': () => ({}),
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'lease_1' }),
+      'webSession.load': () => ({ found: true, snapshot: savedSnap }),
+      'webSession.save': () => ({}),
+      'protocol.open': () => ({ handle: 'proto_mgr' }),
+      'protocol.request': (params) => {
+        const p = params as { method?: string; url?: string };
+        protocolRequests.push({ method: p.method, url: p.url });
+        if ((p.method ?? 'GET') === 'GET') {
+          const html = '<html><script>window.WIZ_global_data={"SNlM0e":"at-token","FdrFJe":"fsid-1","cfb2h":"bl-1","eptZe":"/_/AccountSettingsUi/"};</script></html>';
+          return {
+            status: 200,
+            finalUrl: p.url,
+            headers: {},
+            bodyBase64: Buffer.from(html, 'utf8').toString('base64'),
+            cookies: [],
+          };
+        }
+        const batchResp = ')]}\'\n[["wrb.fr","Csu7b","[]",null,null,null,"generic"]]\n';
+        return {
+          status: 200,
+          finalUrl: p.url,
+          headers: {},
+          bodyBase64: Buffer.from(batchResp, 'utf8').toString('base64'),
+          cookies: [],
+        };
+      },
+      'protocol.snapshot': () => savedSnap,
+      'protocol.close': () => ({ closed: true }),
+    };
+    await withMockAm(handlers, (ctrl) => {
+      const created = googlePlugin.action?.({
+        action: 'family-groups/create',
+        payload: { managerLine: 'mgr@gmail.com', membersText: 'sub1@gmail.com', proxyMode: 'none' },
+      }) as { group: { id: string } };
+      const removed = googlePlugin.action?.({
+        action: 'family-groups/protocol-remove',
+        payload: {
+          groupId: created.group.id,
+          memberEmail: 'sub1@gmail.com',
+          memberId: '101234567890123456789',
+          memberKind: 'member',
+        },
+      }) as { group: { members: Array<{ email: string }> } };
+      assert.equal(removed.group.members.some((m) => m.email === 'sub1@gmail.com'), false);
+      assert.equal(protocolRequests.length, 2);
+      assert.ok(protocolRequests[1]?.url?.includes('_reqid='));
+      for (const call of ctrl.calls) {
+        assert.ok(!call.cap.startsWith('runtime.state'), `unexpected task runtime state call: ${call.cap}`);
+      }
+    });
   });
 });

@@ -6,19 +6,14 @@ import {
   type ProtocolResponse,
 } from '@am/compat';
 import {
-  STATE_PROTOCOL_SNAPSHOT,
   borrowBrowserForProtocol,
   clearBrowserAssistForProtocol,
   errorMessage,
   failedOutcome,
   getBrowserNode,
-  getStateString,
   requireProtocolClient,
-  setStateJSON,
-  setStateString,
   syncBrowserSessionToProtocolIfNeeded,
   syncBrowserSessionToProtocolKeepAssist,
-  syncProtocolSnapshot,
 } from '../runtime.ts';
 
 export const GOOGLE_PROTOCOL_MY_ACCOUNT_BASE_URL = 'https://myaccount.google.com';
@@ -51,13 +46,11 @@ const GOOGLE_WIZ_EMAIL_RE = /"oPEP7c"\s*:\s*"([^"]+@[^"]+)"/;
 const GOOGLE_ARIA_EMAIL_RE = /aria-label="[^"]*\b([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})\b[^"]*"/i;
 export const GOOGLE_FAMILY_EMAIL_TEXT_RE = /[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/gi;
 
-const STATE_PROTOCOL_REQ_COUNTER = 'google.protocol.req_counter';
+let googleProtocolReqCounter = 0;
 
 export function nextGoogleProtocolReqId(): string {
-  const prev = parseInt(getStateString(STATE_PROTOCOL_REQ_COUNTER) || '0', 10) || 0;
-  const next = prev + 1;
-  setStateString(STATE_PROTOCOL_REQ_COUNTER, String(next));
-  return String(100000 + ((next * 1000) % 899000));
+  googleProtocolReqCounter += 1;
+  return String(100000 + ((googleProtocolReqCounter * 1000) % 899000));
 }
 
 export interface GoogleWizPageContext {
@@ -392,7 +385,6 @@ export function googleProtocolBatchExecuteAt(
   if (status < 200 || status >= 300) {
     throw new Error(`Google batchexecute(${rpcId}) 返回异常 HTTP ${status}`);
   }
-  syncProtocolSnapshot();
   return parseGoogleBatchExecuteResponse(rpcId, resp.text());
 }
 
