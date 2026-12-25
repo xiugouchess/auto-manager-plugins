@@ -509,7 +509,7 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
         }),
         settingsField({
           key: `module.${MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB}`,
-          label: '硬盘 GB (47-200)',
+          label: '硬盘 GB (50-200)',
           flowLabel: '硬盘 GB',
           controlType: SETTING_CONTROL.NUMBER,
           width: 'small',

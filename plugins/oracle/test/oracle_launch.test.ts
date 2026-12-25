@@ -201,7 +201,7 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
   assert.equal(specSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_SHAPE_TYPE}`)?.width, undefined);
   assert.equal(specSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_OS_PRESET}`)?.width, undefined);
 
-  // Normalization defaults ARM 2C12G + 47GB + Ubuntu 24.04 Minimal and strips account/webSession
+  // Normalization defaults ARM 2C12G + 50GB + Ubuntu 24.04 Minimal and strips account/webSession
   const normalized = normalizeConfig({
     runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
     account: { source: 'outlook' },
@@ -219,7 +219,7 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
   assert.equal(mod[MODULE_SETTING_LAUNCH_SHAPE_TYPE], LAUNCH_SHAPE_TYPE_ARM);
   assert.equal(mod[MODULE_SETTING_LAUNCH_OCPUS], 2);
   assert.equal(mod[MODULE_SETTING_LAUNCH_MEMORY_GB], 12);
-  assert.equal(mod[MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB], 47);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB], 50);
   assert.equal(mod[MODULE_SETTING_LAUNCH_OS_PRESET], LAUNCH_OS_UBUNTU_24_04_MINIMAL);
   assert.equal(
     mod[MODULE_SETTING_OCI_PRIVATE_KEY],
@@ -259,16 +259,16 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
     [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
     [MODULE_SETTING_LAUNCH_OCPUS]: 2,
     [MODULE_SETTING_LAUNCH_MEMORY_GB]: 12,
-    [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 47,
+    [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 50,
     [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
   };
   assert.throws(
-    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 46 } } }),
-    /47–200/,
+    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 49 } } }),
+    /50–200/,
   );
   assert.throws(
     () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 201 } } }),
-    /47–200/,
+    /50–200/,
   );
   assert.throws(
     () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_OCPUS]: 5 } } }),

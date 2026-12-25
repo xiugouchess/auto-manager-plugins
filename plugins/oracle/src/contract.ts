@@ -56,8 +56,8 @@ export const LAUNCH_OS_DEBIAN_12 = 'debian_12';
 
 export const LAUNCH_DEFAULT_ARM_OCPUS = 2;
 export const LAUNCH_DEFAULT_ARM_MEMORY_GB = 12;
-export const LAUNCH_DEFAULT_BOOT_VOLUME_GB = 47;
-export const LAUNCH_MIN_BOOT_VOLUME_GB = 47;
+export const LAUNCH_DEFAULT_BOOT_VOLUME_GB = 50;
+export const LAUNCH_MIN_BOOT_VOLUME_GB = 50;
 export const LAUNCH_MAX_BOOT_VOLUME_GB = 200;
 export const LAUNCH_MIN_ARM_OCPUS = 1;
 export const LAUNCH_MAX_ARM_OCPUS = 4;
