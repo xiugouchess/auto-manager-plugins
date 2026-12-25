@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -29,6 +30,7 @@ import {
   WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   normalizeRequesterExamples,
   normalizeHcaptchaPrompt,
+  normalizeHcaptchaPromptDir,
   executeHcaptchaDatasetCollection,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
@@ -114,156 +116,331 @@ describe('general_automation manifest, describe & config', () => {
     assert.deepEqual(normalizeRequesterExamples('https://imgs.test/example.png'), ['https://imgs.test/example.png']);
     assert.deepEqual(normalizeRequesterExamples(['a', 'b']), ['a', 'b']);
     assert.equal(normalizeHcaptchaPrompt({ requester_question: { en: ' Choose all ' } }), 'Choose all');
+    assert.equal(
+      normalizeHcaptchaPromptDir('Ρlace the correct animal icon: 2x2'),
+      'place the correct animal icon_ 2x2',
+    );
+    assert.equal(
+      normalizeHcaptchaPromptDir('Ѕеlесt  TWO  shapes?'),
+      'select two shapes_',
+    );
   });
 
-  it('collects 2-page hCaptcha dataset with examples and verifies 1:1 fs.writeFile vs meta.json paths and missing .result rejection', async () => {
+  it('collects flat dataset samples under <type>/<normalized_prompt>/<payload_sha256_16> via generic primitives', async () => {
     const req = {
       task: {
         id: 't-hc-1',
         config: {
           runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
           module: {
-            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hc',
+            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/demo',
             [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-1',
-            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-out',
-            [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
+            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-out/',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 5,
             [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
-            [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: ['image_label_binary'],
+            [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: [],
           },
         },
       },
       nodeId: 'hcaptcha-dataset-collect',
-      handler: 'general_automation.hcaptcha_dataset.collect',
+      handler: 'general_automation.hcaptcha_dataset.run',
     };
 
-    // Missing .result envelope must fail explicitly
+    const specs: Array<{
+      kind: 'image_drag_drop' | 'image_label_area_select' | 'image_label_binary';
+      prompt: string;
+      dynamic?: boolean;
+    }> = [
+      { kind: 'image_drag_drop', prompt: 'Drag the TWO shapes to their matching outlines' },
+      { kind: 'image_drag_drop', prompt: 'Ρlace the correct animal icon that fits the grid pattern' },
+      { kind: 'image_label_area_select', prompt: 'Click on the place where the dots are coming from', dynamic: true },
+      { kind: 'image_label_area_select', prompt: 'Please click on the TWO points where the line breaks', dynamic: false },
+      { kind: 'image_label_binary', prompt: 'Pick all items with the same number of wheels as the example' },
+    ];
+    let nowMs = 10_000;
+    let opens = 0;
+    let checkboxClicks = 0;
+    let refreshClicks = 0;
+    let promptIndex = 0;
+    let captureStarted = 0;
+    let captureReleased = 0;
+    let fetchCalls = 0;
+    let screenshotCalls = 0;
+    let evals = 0;
+    const written: Array<{ path: string; content: string; bytes: Buffer }> = [];
+    const captured: Record<number, Array<Record<string, unknown>>> = {};
+    const blobs: Record<string, Buffer> = {};
+    const expectedHashes: string[] = [];
+
+    const register = (index: number) => {
+      const spec = specs[index];
+      let payload: Record<string, unknown>;
+      const list: Array<Record<string, unknown>> = [];
+      if (spec.kind === 'image_drag_drop') {
+        payload = {
+          request_type: 'image_drag_drop',
+          requester_question: { en: spec.prompt },
+          requester_question_example: null,
+          request_config: { version: 0 },
+          tasklist: [{
+            datapoint_uri: 'https://imgs.test/tip/bg-' + index + '.jpg',
+            task_key: 'tk-' + index,
+            entities: [
+              { entity_id: 'e' + index + 'a', entity_uri: 'https://imgs.test/tip/e' + index + 'a.png', coords: [1, 2], size: [3, 4] },
+              { entity_id: 'e' + index + 'b', entity_uri: 'https://imgs.test/tip/e' + index + 'b.png', coords: [5, 6], size: [7, 8] },
+            ],
+          }],
+        };
+        blobs['bg-' + index] = Buffer.from('JPEG-' + index, 'utf8');
+        blobs['ea-' + index] = Buffer.from('PNG-A-' + index, 'utf8');
+        blobs['eb-' + index] = Buffer.from('PNG-B-' + index, 'utf8');
+        list.push(
+          { resourceId: 'bg-' + index, requestId: 'req-bg-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/bg-' + index + '.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['bg-' + index].length },
+          { resourceId: 'ea-' + index, requestId: 'req-ea-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/e' + index + 'a.png', method: 'GET', status: 200, completed: true, mimeType: 'image/png', bytes: blobs['ea-' + index].length },
+        );
+        // prompt 1: entity b is loaded in page (get_loaded_resource path)
+        if (index !== 1) {
+          list.push({ resourceId: 'eb-' + index, requestId: 'req-eb-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/e' + index + 'b.png', method: 'GET', status: 200, completed: true, mimeType: 'image/png', bytes: blobs['eb-' + index].length });
+        }
+      } else if (spec.kind === 'image_label_area_select') {
+        const mediaUrl = spec.dynamic ? 'https://imgs.test/tip/vid-' + index : 'https://imgs.test/tip/static-' + index + '.jpg';
+        payload = {
+          request_type: 'image_label_area_select',
+          requester_question: { en: spec.prompt },
+          requester_question_example: null,
+          request_config: { version: 0 },
+          tasklist: [{ datapoint_uri: mediaUrl, task_key: 'tk-' + index }],
+        };
+        if (spec.dynamic) {
+          blobs['vid-' + index] = Buffer.from('WEBM-' + index, 'utf8');
+          list.push({ resourceId: 'vid-' + index, requestId: 'req-vid-' + index, contextId: 'tab-1', url: mediaUrl + '.webm', method: 'GET', status: 206, completed: true, mimeType: 'video/webm', bytes: blobs['vid-' + index].length });
+        } else {
+          // prompt 3: must be fetched via browser.frames.fetch
+          blobs['static-' + index] = Buffer.from('STATIC-JPG-' + index, 'utf8');
+        }
+      } else {
+        payload = {
+          request_type: 'image_label_binary',
+          requester_question: { en: spec.prompt },
+          requester_question_example: ['https://imgs.test/tip/example-' + index + '.jpg'],
+          request_config: { version: 0 },
+          tasklist: [
+            { datapoint_uri: 'https://imgs.test/tip/tile-' + index + '-1.jpg', task_key: 'tk-' + index + '-1' },
+            { datapoint_uri: 'https://imgs.test/tip/tile-' + index + '-2.jpg', task_key: 'tk-' + index + '-2' },
+          ],
+        };
+        blobs['tile1-' + index] = Buffer.from('TILE-1-' + index, 'utf8');
+        blobs['tile2-' + index] = Buffer.from('TILE-2-' + index, 'utf8');
+        blobs['ex-' + index] = Buffer.from('EXAMPLE-' + index, 'utf8');
+        list.push(
+          { resourceId: 'tile1-' + index, requestId: 'req-t1-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/tile-' + index + '-1.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['tile1-' + index].length },
+          { resourceId: 'tile2-' + index, requestId: 'req-t2-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/tile-' + index + '-2.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['tile2-' + index].length },
+          { resourceId: 'ex-' + index, requestId: 'req-ex-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/example-' + index + '.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['ex-' + index].length },
+        );
+      }
+
+      const payloadBytes = Buffer.from(JSON.stringify(payload), 'utf8');
+      const canonicalBytes = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+      expectedHashes.push(crypto.createHash('sha256').update(canonicalBytes).digest('hex').slice(0, 16));
+      blobs['payload-' + index] = payloadBytes;
+      list.unshift({ resourceId: 'payload-' + index, requestId: 'req-p-' + index, contextId: 'tab-1', url: 'https://api.test/getcaptcha/1/' + index, method: 'POST', status: 200, completed: true, mimeType: 'application/json', bytes: payloadBytes.length });
+      captured[index] = list;
+    };
+    for (let i = 0; i < specs.length; i += 1) register(i);
+
     await withMockAm(
       {
         'runtime.stateGet': (p) =>
           (p as { key?: string }).key === 'general_automation.runtime.browser_node'
             ? { exists: true, value: JSON.stringify({ id: 'bn-hc-1' }) }
             : { exists: false, value: '' },
-        'runtime.now': () => ({ unixMs: 1_000 }),
-        'browser.executeAction': () => ({ captureId: 'flat-invalid' }),
-      },
-      () => {
-        const out = executeHcaptchaDatasetCollection(req);
-        assert.equal(out.status, 'failed');
-        assert.match(out.resultMessage ?? '', /result envelope missing/);
-      },
-    );
-
-    const payloadObj = {
-      requester_question: { en: 'Click each bus' },
-      requester_question_example: ['https://imgs.test/example1.png'],
-      tasklist: [
-        { datapoint_uri: 'https://imgs.test/p1.png' },
-        { datapoint_uri: 'https://imgs.test/p2.png' },
-      ],
-    };
-    const manifestObj = {
-      requestType: 'image_label_binary',
-      payloadResourceId: 'res-payload',
-      captureMetadata: { source: 'mock' },
-      pages: [
-        { index: 0, questionResourceId: 'res-q1', media: [{ role: 'tile', order: 0, uri: 'https://imgs.test/p1.png' }] },
-        { index: 1, questionResourceId: 'res-q2', media: [{ role: 'tile', order: 0, uri: 'https://imgs.test/p2.png' }] },
-      ],
-      resources: [
-        { resourceId: 'res-q1', url: 'https://imgs.test/q1.png', mimeType: 'image/png' },
-        { resourceId: 'res-q2', url: 'https://imgs.test/q2.png', mimeType: 'image/png' },
-        { resourceId: 'res-p1', url: 'https://imgs.test/p1.png', mimeType: 'image/png' },
-        { resourceId: 'res-p2', url: 'https://imgs.test/p2.png', mimeType: 'image/png' },
-        { resourceId: 'res-ex1', url: 'https://imgs.test/example1.png', mimeType: 'image/png' },
-      ],
-    };
-    const blobs = new Map<string, string>([
-      ['res-manifest', JSON.stringify(manifestObj)],
-      ['res-payload', JSON.stringify(payloadObj)],
-      ['res-q1', 'PNGQ1'],
-      ['res-q2', 'PNGQ2'],
-      ['res-p1', 'PNGP1'],
-      ['res-p2', 'PNGP2'],
-      ['res-ex1', 'PNGEX1'],
-    ]);
-    const written = new Map<string, string>();
-    await withMockAm(
-      {
-        'runtime.stateGet': (p) =>
-          (p as { key?: string }).key === 'general_automation.runtime.browser_node'
-            ? { exists: true, value: JSON.stringify({ id: 'bn-hc-1' }) }
-            : { exists: false, value: '' },
-        'runtime.now': () => ({ unixMs: 1_000 }),
-        'crypto.randomBytes': () => ({ data: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' }),
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          nowMs += Number((p as { ms?: number }).ms ?? 0);
+          return { sleptMs: 0 };
+        },
         'crypto.hash': (p) => {
           const data = String((p as { dataBase64?: string }).dataBase64 ?? '');
-          return { digest: `h_${data.slice(0, 8)}` };
+          return { digest: crypto.createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex') };
+        },
+        'browser.openURL': () => {
+          opens += 1;
+          return { result: { url: 'https://example.test/demo' } };
+        },
+        'browser.frames.inspect': (p) => {
+          const selectors = ((p as { request?: { selectors?: string[] } }).request?.selectors ?? []);
+          const prompt = specs[promptIndex % specs.length].prompt;
+          const frames: Array<Record<string, unknown>> = [
+            { readable: true, targetFound: true, targetSelector: '#checkbox', matchedSelectors: ['#checkbox'], text: 'I am human', targetId: 'frame-checkbox', viewportWidth: 302, viewportHeight: 76 },
+          ];
+          if (checkboxClicks > 0) {
+            frames.push({
+              readable: true,
+              targetFound: true,
+              targetSelector: selectors.includes('.refresh.button') ? '.refresh.button' : '.challenge-view',
+              matchedSelectors: ['.challenge-view', '.prompt-text', '.refresh.button', ...(selectors.includes('canvas') ? ['canvas'] : [])],
+              text: prompt + ' Please try again. Skip EN',
+              url: 'https://newassets.hcaptcha.com/frame=challenge',
+              targetId: 'frame-challenge',
+              viewportWidth: 400,
+              viewportHeight: 600,
+            });
+          }
+          return { frames };
+        },
+        'browser.frames.click': (p) => {
+          const request = (p as { request?: { selectors?: string[]; targetIds?: string[]; method?: string } }).request ?? {};
+          const selector = (request.selectors ?? [])[0];
+          const targetId = (request.targetIds ?? [])[0];
+          if (selector === '#checkbox' && targetId === 'frame-checkbox') {
+            checkboxClicks += 1;
+            return { clicked: true, targetFound: true, targetSelector: selector, frameUrl: 'https://newassets.hcaptcha.com/frame=checkbox', frameWidth: 302, frameHeight: 76 };
+          }
+          if (selector === '.refresh.button' && targetId === 'frame-challenge') {
+            refreshClicks += 1;
+            promptIndex += 1;
+            return { clicked: true, targetFound: true, targetSelector: selector, frameUrl: 'https://newassets.hcaptcha.com/frame=challenge', frameWidth: 400, frameHeight: 600 };
+          }
+          return { clicked: false, targetFound: false };
+        },
+        'browser.networkCapture.start': () => {
+          captureStarted += 1;
+          return { captureId: 'cap-1' };
+        },
+        'browser.networkCapture.list': () => {
+          if (captureStarted === 0 || checkboxClicks === 0) return { captureId: 'cap-1', active: true, resources: [] };
+          const all: Array<Record<string, unknown>> = [];
+          for (let i = 0; i <= promptIndex; i += 1) for (const r of captured[i] ?? []) all.push(r);
+          return { captureId: 'cap-1', active: true, resources: all };
+        },
+        'browser.networkCapture.readChunk': (p) => {
+          const req2 = (p as { request?: { captureId?: string; resourceId?: string; offset?: number } }).request ?? {};
+          const id = String(req2.resourceId);
+          const bytes = blobs[id] ?? Buffer.alloc(0);
+          const offset = Number(req2.offset ?? 0);
+          const slice = bytes.subarray(offset, offset + 32768);
+          return { captureId: 'cap-1', resourceId: id, offset, nextOffset: offset + slice.length, totalBytes: bytes.length, done: offset + slice.length >= bytes.length, data: slice.toString('base64') };
+        },
+        'browser.networkCapture.release': () => {
+          captureReleased += 1;
+          return { released: true };
+        },
+        'browser.frames.query': () => {
+          const prompt = specs[promptIndex % specs.length].prompt;
+          return {
+            targetId: 'frame-challenge', found: true,
+            url: 'https://newassets.hcaptcha.com/frame=challenge',
+            baseUri: 'https://newassets.hcaptcha.com/frame=challenge',
+            rect: { x: 0, y: 0, width: 400, height: 600 },
+            text: prompt,
+            selectorCounts: { '.prompt-text': 1, '.task-image': 2, canvas: 0 },
+            selectorTexts: { '.prompt-text': prompt },
+            media: [],
+            resourceUrls: [],
+          };
+        },
+        'browser.frames.screenshot': () => {
+          screenshotCalls += 1;
+          const png = Buffer.from('PNG-THUMB-' + promptIndex, 'utf8');
+          return { targetId: 'frame-challenge', format: 'png', data: png.toString('base64'), width: 400, height: 600, bytes: png.length };
+        },
+        'browser.frames.fetch': (p) => {
+          fetchCalls += 1;
+          const request = (p as { request?: { url?: string } }).request ?? {};
+          const url = String(request.url ?? '');
+          const i = promptIndex % specs.length;
+          captured[i].push({ resourceId: 'static-' + i, requestId: 'req-static-' + i, contextId: 'tab-1', url, method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['static-' + i].length });
+          return { targetId: 'frame-challenge', url, status: 200, ok: true, contentType: 'image/jpeg' };
         },
         'browser.executeAction': (p) => {
-          const action = (p as { commandType?: string }).commandType;
-          const params = (p as { params?: { captureId?: string; resourceId?: string } }).params ?? {};
-          if (action === 'capture_hcaptcha_dataset') {
-            return { result: { captureId: 'cap-1', manifestResourceId: 'res-manifest' } };
+          const commandType = String((p as { commandType?: string }).commandType ?? '');
+          const params = (p as { params?: { url?: string } }).params ?? {};
+          if (commandType === 'get_loaded_resource' && String(params.url ?? '').includes('/tip/e1b.png')) {
+            return { result: { status: 'ready', data: Buffer.from('PNG-B-1', 'utf8').toString('base64'), mimeType: 'image/png', source: 'network', url: params.url } };
           }
-          if (action === 'read_hcaptcha_dataset_chunk') {
-            const data = Buffer.from(blobs.get(String(params.resourceId ?? '')) ?? '', 'utf8');
-            return {
-              result: {
-                captureId: 'cap-1',
-                resourceId: params.resourceId,
-                offset: 0,
-                nextOffset: data.length,
-                totalBytes: data.length,
-                done: true,
-                data: data.toString('base64'),
-              },
-            };
-          }
-          return { result: { released: true } };
+          throw new Error('loaded resource not found');
         },
+        'browser.evalMainWorld': () => { evals += 1; throw new Error('evalMainWorld 不应该在明文 payload 路径被调用'); },
         'fs.writeFile': (p) => {
           const fp = String((p as { path?: string }).path ?? '');
           const b64 = String((p as { dataBase64?: string }).dataBase64 ?? '');
-          written.set(fp, b64);
-          return { path: fp, bytesWritten: Buffer.from(b64, 'base64').length, sha256: 'ok' };
+          const buf = Buffer.from(b64, 'base64');
+          written.push({ path: fp, content: buf.toString('utf8'), bytes: buf });
+          return { path: fp, bytesWritten: buf.length, sha256: 'ok' };
         },
       },
       () => {
         const out = executeHcaptchaDatasetCollection(req);
         assert.equal(out.status, 'complete', out.resultMessage);
+        assert.equal(opens, 1);
+        assert.equal(checkboxClicks, 1);
+        assert.equal(refreshClicks, 4);
+        assert.equal(captureStarted, 1);
+        assert.equal(captureReleased, 1);
+        assert.equal(fetchCalls, 1);
+        assert.equal(screenshotCalls, 5);
+        assert.equal(evals, 0);
+
+        // Flat layout: no /tasks/, /captcha/, /capture-metadata/, or /_debug/ folders
+        for (const file of written) {
+          assert.ok(file.path.startsWith('/tmp/hc-out/'), `unexpected root: ${file.path}`);
+          assert.ok(!file.path.includes('/tasks/'), `should not nest tasks/: ${file.path}`);
+          assert.ok(!file.path.includes('/captcha/'), `should not nest captcha/: ${file.path}`);
+          assert.ok(!file.path.includes('/capture-metadata/'), `should not nest capture-metadata/: ${file.path}`);
+          assert.ok(!file.path.includes('/_debug/'), `should not write _debug/: ${file.path}`);
+        }
+
+        const writtenByRel = new Map(written.map((e) => [e.path.slice('/tmp/hc-out/'.length), e.bytes]));
+        const expectedDirs = [
+          `image_drag_drop/drag the two shapes to their matching outlines/${expectedHashes[0]}`,
+          `image_drag_drop/place the correct animal icon that fits the grid pattern/${expectedHashes[1]}`,
+          `image_label_area_select/click on the place where the dots are coming from/${expectedHashes[2]}`,
+          `image_label_area_select/please click on the two points where the line breaks/${expectedHashes[3]}`,
+          `image_label_binary/pick all items with the same number of wheels as the example/${expectedHashes[4]}`,
+        ];
+
+        assert.ok(writtenByRel.has(`${expectedDirs[0]}/background.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[0]}/entities/00.png`));
+        assert.ok(writtenByRel.has(`${expectedDirs[0]}/entities/01.png`));
+        assert.ok(writtenByRel.has(`${expectedDirs[1]}/entities/01.png`));
+        assert.ok(writtenByRel.has(`${expectedDirs[2]}/video.webm`));
+        assert.ok(writtenByRel.has(`${expectedDirs[3]}/background.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[4]}/tiles/01.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[4]}/tiles/02.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[4]}/example.jpg`));
+
+        for (let i = 0; i < expectedDirs.length; i += 1) {
+          const dir = expectedDirs[i];
+          assert.ok(writtenByRel.has(`${dir}/question.png`));
+          assert.ok(writtenByRel.has(`${dir}/captcha.json`));
+          assert.ok(writtenByRel.has(`${dir}/meta.json`));
+          const meta = JSON.parse(writtenByRel.get(`${dir}/meta.json`)!.toString('utf8')) as {
+            schema_version: number;
+            sample_id: string;
+            kind: string;
+            prompt: string;
+            prompt_raw: string;
+            question: { path: string; sha256: string };
+            captcha: { path: string; sha256: string };
+            resources: Array<{ role: string; path: string; sha256: string }>;
+            example: { path: string; sha256: string } | null;
+          };
+          assert.equal(meta.schema_version, 2);
+          assert.equal(meta.sample_id, expectedHashes[i]);
+          assert.equal(meta.kind, specs[i].kind);
+          assert.equal(meta.prompt_raw, specs[i].prompt);
+          assert.equal(meta.question.path, `${dir}/question.png`);
+          assert.equal(meta.captcha.path, `${dir}/captcha.json`);
+          const refs = [meta.question, meta.captcha, ...meta.resources, ...(meta.example ? [meta.example] : [])];
+          for (const ref of refs) {
+            const bytes = writtenByRel.get(ref.path);
+            assert.ok(bytes, `meta ref missing on disk: ${ref.path}`);
+            assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), ref.sha256);
+          }
+        }
+        assert.equal(writtenByRel.get(`${expectedDirs[0]}/question.png`)!.toString('utf8'), 'PNG-THUMB-0');
       },
     );
-
-    const expectedPrefix = '/tmp/hc-out/image_label_binary/Click each bus/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4/';
-    for (const fullPath of written.keys()) {
-      assert.ok(fullPath.startsWith(expectedPrefix), `unexpected prompt path: ${fullPath}`);
-    }
-    const relWritten = new Set([...written.keys()].map((k) => k.slice(expectedPrefix.length)));
-    assert.ok(relWritten.has('meta.json'));
-    const meta = JSON.parse(Buffer.from(written.get(expectedPrefix + 'meta.json')!, 'base64').toString('utf8')) as {
-      retained_unit_count: number;
-      capture_metadata: Array<{ path: string }>;
-      tasks: Array<{
-        resources: Array<{ path: string }>;
-        question_pages: Array<{ path: string }>;
-        captcha_sources: Array<{ path: string }>;
-        examples: Array<{ path: string }>;
-      }>;
-    };
-    assert.equal(meta.retained_unit_count, 2);
-    const metaRefs = new Set<string>(['meta.json']);
-    for (const cm of meta.capture_metadata) metaRefs.add(cm.path);
-    for (const task of meta.tasks) {
-      for (const r of task.resources) metaRefs.add(r.path);
-      for (const q of task.question_pages) metaRefs.add(q.path);
-      for (const c of task.captcha_sources) metaRefs.add(c.path);
-      for (const ex of task.examples) metaRefs.add(ex.path);
-    }
-    assert.deepEqual([...relWritten].sort(), [...metaRefs].sort());
-    assert.ok(relWritten.has('tasks/01/question.png'));
-    assert.ok(relWritten.has('tasks/02/question.png'));
-    assert.ok(relWritten.has('tasks/01/examples/01.png'));
-    assert.ok(relWritten.has('tasks/02/examples/01.png'));
   });
 
   it('normalizes resin & browser_probe configs and computes dynamic captcha requirements', () => {
