@@ -9,7 +9,9 @@ import { useOpenTaskLog } from './taskLogModal';
 import {
   antigravityStatusBadgeClass,
   antigravityStatusLabel,
+  formatDefaultProxyOffHint,
   PROXY_MODE_OPTIONS,
+  redactProxyLineForDisplay,
   type WorkspaceTeamDoc,
   type WorkspaceTeamMemberDoc,
 } from './types';
@@ -76,10 +78,10 @@ export function GoogleTeamsPage() {
   const isAdmin = currentUser.role === 'admin';
   const canUseResin = isAdmin || Boolean(currentUser.resinAvailable);
   const defaultOutboundProxy = currentUser.defaultOutboundProxy;
-  const defaultProxyRegion = defaultOutboundProxy?.regionLabel || defaultOutboundProxy?.regionCode || '';
+  const defaultOffHint = formatDefaultProxyOffHint(isAdmin, defaultOutboundProxy);
   const proxyModeOptions = isAdmin
     ? PROXY_MODE_OPTIONS
-    : PROXY_MODE_OPTIONS.filter((option) => option.value === 'manual' || (canUseResin && option.value === 'resin'));
+    : PROXY_MODE_OPTIONS.filter((option) => option.value === 'none' || option.value === 'manual' || (canUseResin && option.value === 'resin'));
 
   const [teams, setTeams] = useState<WorkspaceTeamDoc[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -108,7 +110,7 @@ export function GoogleTeamsPage() {
   const [loginModal, setLoginModal] = useState<LoginModalTarget | null>(null);
   const [antigravityAuth, setAntigravityAuth] = useState(true);
   const [loginAllowSMS, setLoginAllowSMS] = useState(true);
-  const [loginProxyMode, setLoginProxyMode] = useState(canUseResin ? 'resin' : 'manual');
+  const [loginProxyMode, setLoginProxyMode] = useState('none');
   const [loginProxyLine, setLoginProxyLine] = useState('');
   const [resinCountryCode, setResinCountryCode] = useState('JP');
   const [resinSubIDs, setResinSubIDs] = useState<string[]>([]);
@@ -315,15 +317,15 @@ export function GoogleTeamsPage() {
     }
   };
 
-  const effectiveTeamProxyMode = isAdmin ? teamProxyMode : canUseResin && teamProxyMode === 'resin' ? 'resin' : 'manual';
-  const effectiveLoginProxyMode = isAdmin ? loginProxyMode : canUseResin && loginProxyMode === 'resin' ? 'resin' : 'manual';
+  const effectiveTeamProxyMode = teamProxyMode === 'resin' && !canUseResin ? 'none' : (teamProxyMode || 'none');
+  const effectiveLoginProxyMode = loginProxyMode === 'resin' && !canUseResin ? 'none' : (loginProxyMode || 'none');
 
   const openCreateTeamModal = () => {
     const session = ++editorSessionRef.current;
     setEditorError('');
     setTeamName('');
     setAdminEmail('');
-    setTeamProxyMode(isAdmin ? 'none' : 'manual');
+    setTeamProxyMode('none');
     setTeamProxyLine('');
     setTeamEditor({ mode: 'create', session });
   };
@@ -333,7 +335,7 @@ export function GoogleTeamsPage() {
     setEditorError('');
     setTeamName(team.name || '');
     setAdminEmail(team.adminEmail || '');
-    setTeamProxyMode(isAdmin ? team.proxyMode || 'none' : canUseResin && team.proxyMode === 'resin' ? 'resin' : 'manual');
+    setTeamProxyMode(team.proxyMode === 'resin' && !canUseResin ? 'none' : (team.proxyMode || 'none'));
     setTeamProxyLine(team.proxyLine || '');
     setTeamEditor({ mode: 'edit', team, session });
   };
@@ -353,7 +355,7 @@ export function GoogleTeamsPage() {
           name: teamName.trim(),
           adminEmail: adminEmail.trim(),
           proxyMode: effectiveTeamProxyMode,
-          proxyLine: teamProxyLine.trim(),
+          proxyLine: effectiveTeamProxyMode === 'manual' ? teamProxyLine.trim() : '',
         });
         res = parseTeamResponse(raw, 'teams/create');
       } catch (err) {
@@ -393,7 +395,7 @@ export function GoogleTeamsPage() {
         id: activeEditor.team.id,
         name: teamName.trim(),
         proxyMode: effectiveTeamProxyMode,
-        proxyLine: teamProxyLine.trim(),
+        proxyLine: effectiveTeamProxyMode === 'manual' ? teamProxyLine.trim() : '',
       });
       const res = parseTeamResponse(raw, 'teams/update');
       if (!mountedRef.current) {
@@ -637,7 +639,8 @@ export function GoogleTeamsPage() {
     setLoginModal({ team, emails, session });
     setAntigravityAuth(true);
     setLoginAllowSMS(true);
-    setLoginProxyMode(canUseResin ? 'resin' : 'manual');
+    setLoginProxyMode('none');
+    setLoginProxyLine('');
     setResinCountryCode('JP');
     setConcurrency(String(Math.min(2, Math.max(1, emails.length))));
   };
@@ -658,7 +661,7 @@ export function GoogleTeamsPage() {
         antigravityAuth,
         loginAllowSms: loginAllowSMS,
         proxyMode: effectiveLoginProxyMode,
-        proxyLine: loginProxyLine.trim(),
+        proxyLine: effectiveLoginProxyMode === 'manual' ? loginProxyLine.trim() : '',
         resinCountryCode: resinCountryCode.trim().toUpperCase(),
         resinSubscriptionIds: resinSubIDs,
         smsProvider: smsProvider.trim(),
@@ -831,11 +834,14 @@ export function GoogleTeamsPage() {
                           CustomerID：{activeTeam.customerId}
                         </span>
                       ) : null}
-                      {activeTeam.proxyLine ? (
-                        <span className="pool-muted" style={{ marginTop: 0 }} title={activeTeam.proxyLine}>
-                          代理：{activeTeam.proxyLine}
-                        </span>
-                      ) : null}
+                      {activeTeam.proxyLine ? (() => {
+                        const maskedTeamProxy = redactProxyLineForDisplay(activeTeam.proxyLine);
+                        return (
+                          <span className="pool-muted" style={{ marginTop: 0 }} title={maskedTeamProxy}>
+                            代理：{maskedTeamProxy}
+                          </span>
+                        );
+                      })() : null}
                     </div>
                     {activeTeam.lastRefreshedAt ? (
                       <span className="pool-muted" style={{ marginTop: 0 }}>
@@ -1198,22 +1204,20 @@ export function GoogleTeamsPage() {
               <span>管理员 HTTP 协议代理</span>
               <ThemedSelect value={effectiveTeamProxyMode} options={proxyModeOptions} onChange={setTeamProxyMode} />
             </label>
+            {effectiveTeamProxyMode === 'none' && defaultOffHint ? (
+              <p className="pool-muted" role="status" style={{ marginTop: 0 }}>
+                {defaultOffHint}
+              </p>
+            ) : null}
             {effectiveTeamProxyMode === 'manual' ? (
               <label className="task-form-field">
-                <span>{isAdmin ? '手动代理地址' : '手动代理地址（留空回退默认代理）'}</span>
+                <span>手动代理地址</span>
                 <input
                   value={teamProxyLine}
                   onChange={(e) => setTeamProxyLine(e.target.value)}
                   placeholder="socks5://user:pass@host:port"
                   autoComplete="off"
                 />
-                {!isAdmin && !teamProxyLine.trim() ? (
-                  <em className="pool-muted" role="status">
-                    {defaultOutboundProxy?.available && defaultProxyRegion
-                      ? `未填写时将回退系统默认代理（地区：${defaultProxyRegion}）`
-                      : '系统未配置默认代理，请填写手动代理'}
-                  </em>
-                ) : null}
               </label>
             ) : null}
             <div className="modal-actions">
@@ -1439,21 +1443,19 @@ export function GoogleTeamsPage() {
               </>
             ) : null}
 
+            {effectiveLoginProxyMode === 'none' && defaultOffHint ? (
+              <p className="pool-muted" role="status" style={{ marginTop: 0 }}>
+                {defaultOffHint}
+              </p>
+            ) : null}
             {effectiveLoginProxyMode === 'manual' ? (
               <label className="task-form-field">
-                <span>{isAdmin ? '手动代理地址' : '手动代理地址（留空回退默认代理）'}</span>
+                <span>手动代理地址</span>
                 <input
                   value={loginProxyLine}
                   onChange={(e) => setLoginProxyLine(e.target.value)}
                   placeholder="socks5://user:pass@host:port"
                 />
-                {!isAdmin && !loginProxyLine.trim() ? (
-                  <em className="pool-muted" role="status">
-                    {defaultOutboundProxy?.available && defaultProxyRegion
-                      ? `未填写时将回退系统默认代理（地区：${defaultProxyRegion}）`
-                      : '系统未配置默认代理，请填写手动代理'}
-                  </em>
-                ) : null}
               </label>
             ) : null}
 

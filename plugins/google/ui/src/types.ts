@@ -169,10 +169,87 @@ export const AUTO_MEMBER_PROXY_MODE_OPTIONS: Array<{ value: FamilyAutoMemberProx
 ];
 
 export const PROXY_MODE_OPTIONS = [
-  { value: 'none', label: '无代理（直连）' },
+  { value: 'none', label: '关闭' },
   { value: 'resin', label: 'Resin 代理' },
   { value: 'manual', label: '手动代理' },
 ];
+
+export type DefaultOutboundProxyInfo = {
+  regionLabel?: string;
+  regionCode?: string;
+  available?: boolean;
+  applyToAdminWhenProxyOff?: boolean;
+};
+
+export function redactProxyLineForDisplay(raw: string | undefined | null): string {
+  const line = String(raw ?? '').trim();
+  if (!line) return '';
+  if (line.includes('://')) {
+    try {
+      const parsed = new URL(line);
+      const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+      const host = parsed.hostname || '<host>';
+      const port = parsed.port ? `:${parsed.port}` : '';
+      const hasAuth = Boolean(parsed.username || parsed.password);
+      return hasAuth ? `${scheme}://***@${host}${port}` : `${scheme}://${host}${port}`;
+    } catch {
+      const schemeEnd = line.indexOf('://');
+      const scheme = line.slice(0, schemeEnd).toLowerCase();
+      const rest = line.slice(schemeEnd + 3).split(/[?#]/, 1)[0];
+      const atIdx = rest.lastIndexOf('@');
+      if (atIdx >= 0) {
+        return `${scheme}://***@${rest.slice(atIdx + 1)}`;
+      }
+      return `${scheme}://${rest}`;
+    }
+  }
+  if (line.startsWith('[')) {
+    const bracketColonIdx = line.indexOf(']:');
+    if (bracketColonIdx < 0) return '<redacted>';
+    const host = line.slice(0, bracketColonIdx + 1);
+    const rest = line.slice(bracketColonIdx + 2).split(/[?#]/, 1)[0];
+    const restParts = rest.split(':');
+    const port = restParts[0].trim();
+    return restParts.length > 1 ? `${host}:${port}:***` : `${host}:${port}`;
+  }
+  const colonParts = line.split(':');
+  if (colonParts.length >= 3 && !colonParts[0].includes('@') && !colonParts[1].includes('@')) {
+    return `${colonParts[0].trim()}:${colonParts[1].trim()}:***`;
+  }
+  const slashParts = line.split('/');
+  if (slashParts.length >= 3 && !slashParts[0].includes('@') && !slashParts[1].includes('@')) {
+    return `${slashParts[0].trim()}/${slashParts[1].trim()}/***`;
+  }
+  if (line.includes('@')) {
+    const clean = line.split(/[?#]/, 1)[0];
+    const atIdx = clean.lastIndexOf('@');
+    return `***@${clean.slice(atIdx + 1)}`;
+  }
+  if (colonParts.length === 2) {
+    return `${colonParts[0].trim()}:${colonParts[1].split(/[?#]/, 1)[0].trim()}`;
+  }
+  if (slashParts.length === 2) {
+    return `${slashParts[0].trim()}/${slashParts[1].split(/[?#]/, 1)[0].trim()}`;
+  }
+  return '<redacted>';
+}
+
+export function formatDefaultProxyOffHint(
+  isAdmin: boolean,
+  defaultOutboundProxy?: DefaultOutboundProxyInfo,
+): string {
+  const region = (defaultOutboundProxy?.regionLabel || defaultOutboundProxy?.regionCode || '').trim();
+  if (!isAdmin) {
+    if (defaultOutboundProxy?.available) {
+      return region ? `关闭时将使用系统默认出网代理（地区：${region}）` : '关闭时将使用系统默认出网代理';
+    }
+    return '系统未配置默认代理，请切换为手动代理并填写代理地址';
+  }
+  if (defaultOutboundProxy?.available && defaultOutboundProxy?.applyToAdminWhenProxyOff) {
+    return region ? `关闭时将使用全局默认出网代理（地区：${region}）` : '关闭时将使用全局默认出网代理';
+  }
+  return '';
+}
 
 export function familyPlanLabel(plan?: string): string {
   switch ((plan || '').toLowerCase()) {

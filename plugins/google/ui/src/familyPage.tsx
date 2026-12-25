@@ -15,8 +15,10 @@ import {
   familyPlanLabel,
   familyStatusBadgeClass,
   familyStatusLabel,
+  formatDefaultProxyOffHint,
   memberStatusLabel,
   PROXY_MODE_OPTIONS,
+  redactProxyLineForDisplay,
   type FamilyAutoMemberProxyConfig,
   type FamilyAutoMemberProxyMode,
   type FamilyCountryOption,
@@ -161,7 +163,7 @@ export function GoogleFamilyPage() {
   const isAdmin = currentUser.role === 'admin';
   const canUseResin = isAdmin || Boolean(currentUser.resinAvailable);
   const defaultOutboundProxy = currentUser.defaultOutboundProxy;
-  const defaultProxyRegion = defaultOutboundProxy?.regionLabel || defaultOutboundProxy?.regionCode || '';
+  const defaultOffHint = formatDefaultProxyOffHint(isAdmin, defaultOutboundProxy);
   const [groups, setGroups] = useState<FamilyGroupDoc[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [search, setSearch] = useState('');
@@ -194,7 +196,7 @@ export function GoogleFamilyPage() {
   const [createMembersText, setCreateMembersText] = useState('');
   const [memberProxyText, setMemberProxyText] = useState('');
   const [cardLine, setCardLine] = useState('');
-  const [proxyMode, setProxyMode] = useState(isAdmin ? 'none' : 'manual');
+  const [proxyMode, setProxyMode] = useState('none');
   const [proxyLine, setProxyLine] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<GroupModalTarget | null>(null);
@@ -879,7 +881,7 @@ export function GoogleFamilyPage() {
     setCreateMembersText('');
     setMemberProxyText('');
     setCardLine('');
-    setProxyMode(isAdmin ? 'none' : 'manual');
+    setProxyMode('none');
     setProxyLine('');
     if (target.kind === 'create') {
       setEditor({ ...target, session });
@@ -931,7 +933,7 @@ export function GoogleFamilyPage() {
         const parts = [g.managerEmail, g.managerPassword, g.managerRecovery, g.managerTwoFactor].filter(Boolean);
         setRawCreds(parts.join('----'));
         setCardLine(g.cardLine || '');
-        setProxyMode(isAdmin ? g.proxyMode || 'none' : 'manual');
+        setProxyMode(g.proxyMode || 'none');
         setProxyLine(g.proxyLine || '');
       } else if (target.kind === 'member') {
         const raw = await googleAction<unknown>('family-groups/member-detail', {
@@ -1284,8 +1286,8 @@ export function GoogleFamilyPage() {
           membersText: createMembersText,
           memberProxyText,
           cardLine,
-          proxyMode: isAdmin ? proxyMode : 'manual',
-          proxyLine,
+          proxyMode: proxyMode || 'none',
+          proxyLine: (proxyMode || 'none') === 'manual' ? proxyLine : '',
         });
         created = parseFamilyGroupResponse(raw, 'family-groups/create');
       } catch (err) {
@@ -1325,8 +1327,8 @@ export function GoogleFamilyPage() {
           region: groupRegion,
           managerLine: rawCreds,
           cardLine,
-          proxyMode: isAdmin ? proxyMode : 'manual',
-          proxyLine,
+          proxyMode: proxyMode || 'none',
+          proxyLine: (proxyMode || 'none') === 'manual' ? proxyLine : '',
         });
         parseFamilyGroupResponse(raw, 'family-groups/update');
       } catch (err) {
@@ -1629,11 +1631,14 @@ export function GoogleFamilyPage() {
                       <span className="status-badge">
                         席位 {activeGroup.usedSlots || 0}/6 · 剩余 {activeGroup.remainingSlots}
                       </span>
-                      {activeGroup.proxyLine ? (
-                        <span className="pool-muted" style={{ marginTop: 0 }} title={activeGroup.proxyLine}>
-                          代理：{activeGroup.proxyLine}
-                        </span>
-                      ) : null}
+                      {activeGroup.proxyLine ? (() => {
+                        const maskedGroupProxy = redactProxyLineForDisplay(activeGroup.proxyLine);
+                        return (
+                          <span className="pool-muted" style={{ marginTop: 0 }} title={maskedGroupProxy}>
+                            代理：{maskedGroupProxy}
+                          </span>
+                        );
+                      })() : null}
                       {activeGroup.familyJoinedAt ? (
                         <span className="pool-muted" style={{ marginTop: 0 }}>
                           入组时间：{activeGroup.familyJoinedAt}
@@ -1802,11 +1807,14 @@ export function GoogleFamilyPage() {
                                   >
                                     {member.isManager ? <strong>{displayAccount}</strong> : displayAccount}
                                   </button>
-                                  {member.proxyLine ? (
-                                    <span className="status-badge" title={member.proxyLine}>
-                                      {member.isManager ? '组代理' : '独立代理'}
-                                    </span>
-                                  ) : null}
+                                  {member.proxyLine ? (() => {
+                                    const maskedMemberProxy = redactProxyLineForDisplay(member.proxyLine);
+                                    return (
+                                      <span className="status-badge" title={maskedMemberProxy}>
+                                        {member.isManager ? '组代理' : '独立代理'}
+                                      </span>
+                                    );
+                                  })() : null}
                                   {autoPay ? (() => {
                                     const pushMeta = autoPayPushMeta(autoPay.pushStatus);
                                     const siteLabel = autoPaySiteName(autoPay);
@@ -2482,22 +2490,20 @@ export function GoogleFamilyPage() {
                 <label className="task-form-field">
                   <span>代理模式</span>
                   <ThemedSelect
-                    value={isAdmin ? proxyMode : 'manual'}
-                    options={isAdmin ? PROXY_MODE_OPTIONS.filter((o) => o.value !== 'resin') : PROXY_MODE_OPTIONS.filter((o) => o.value === 'manual')}
+                    value={proxyMode || 'none'}
+                    options={PROXY_MODE_OPTIONS.filter((o) => o.value !== 'resin')}
                     onChange={setProxyMode}
                   />
                 </label>
-                {(isAdmin ? proxyMode : 'manual') === 'manual' ? (
+                {(proxyMode || 'none') === 'none' && defaultOffHint ? (
+                  <p className="pool-muted" role="status" style={{ marginTop: 0 }}>
+                    {defaultOffHint}
+                  </p>
+                ) : null}
+                {(proxyMode || 'none') === 'manual' ? (
                   <label className="task-form-field">
                     <span>代理地址</span>
                     <input value={proxyLine} onChange={(event) => setProxyLine(event.target.value)} placeholder="http://user:pass@host:port" autoComplete="off" />
-                    {!isAdmin && !proxyLine.trim() ? (
-                      <em className="pool-muted" role="status">
-                        {defaultOutboundProxy?.available && defaultProxyRegion
-                          ? `未填写时将回退系统默认代理（地区：${defaultProxyRegion}）`
-                          : '系统未配置默认代理，请填写手动代理'}
-                      </em>
-                    ) : null}
                   </label>
                 ) : null}
               </>
@@ -2697,20 +2703,13 @@ export function GoogleFamilyPage() {
             ) : null}
             {autoProxyMode === 'manual' ? (
               <label className="task-form-field">
-                <span>{isAdmin ? '代理地址' : '代理地址（留空回退默认代理）'}</span>
+                <span>代理地址</span>
                 <input
                   value={autoProxyManualLine}
                   onChange={(event) => setAutoProxyManualLine(event.target.value)}
                   placeholder="http://user:pass@host:port 或 socks5://host:port"
                   autoComplete="off"
                 />
-                {!isAdmin && !autoProxyManualLine.trim() ? (
-                  <em className="pool-muted" role="status">
-                    {defaultOutboundProxy?.available && defaultProxyRegion
-                      ? `未填写时将回退系统默认代理（地区：${defaultProxyRegion}）`
-                      : '系统未配置默认代理，请填写手动代理'}
-                  </em>
-                ) : null}
               </label>
             ) : null}
             <p className="pool-muted" style={{ marginTop: 8, marginBottom: 0 }}>

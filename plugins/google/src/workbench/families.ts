@@ -672,13 +672,9 @@ function normalizeFamilyAutoMemberProxyConfig(cfg: Partial<FamilyAutoMemberProxy
 }
 
 function loadFamilyAutoMemberProxyConfig(): FamilyAutoMemberProxyConfig {
-  try {
-    const res = docGet<FamilyAutoMemberProxyConfig>(DOC_KEY_FAMILY_AUTO_MEMBER_PROXY, COLLECTION_WORKBENCH_SETTINGS);
-    if (!res.exists || !res.value) return { mode: FAMILY_AUTO_MEMBER_PROXY_MODE_OFF, resinResidentialOnly: false, manualProxy: '' };
-    return normalizeFamilyAutoMemberProxyConfig(res.value);
-  } catch {
-    return { mode: FAMILY_AUTO_MEMBER_PROXY_MODE_OFF, resinResidentialOnly: false, manualProxy: '' };
-  }
+  const res = docGet<FamilyAutoMemberProxyConfig>(DOC_KEY_FAMILY_AUTO_MEMBER_PROXY, COLLECTION_WORKBENCH_SETTINGS);
+  if (!res.exists || !res.value) return { mode: FAMILY_AUTO_MEMBER_PROXY_MODE_OFF, resinResidentialOnly: false, manualProxy: '' };
+  return normalizeFamilyAutoMemberProxyConfig(res.value);
 }
 
 function saveFamilyAutoMemberProxyConfig(cfg: Partial<FamilyAutoMemberProxyConfig>): FamilyAutoMemberProxyConfig {
@@ -796,12 +792,15 @@ function refreshFamilyGroupDocLocked(
   proxyLineRaw: string,
   markAuthExpired: boolean,
 ): FamilyGroupDoc {
-  let proxyMode = proxyModeRaw;
-  let proxyLine = proxyLineRaw;
-  if (!proxyMode) {
-    proxyMode = initial.proxyMode ?? '';
-    proxyLine = initial.proxyLine ?? '';
+  let proxyMode = String(proxyModeRaw ?? '').trim().toLowerCase();
+  let proxyLine = String(proxyLineRaw ?? '').trim();
+  if (!proxyMode && !proxyLine) {
+    proxyMode = String(initial.proxyMode ?? '').trim().toLowerCase();
+    proxyLine = String(initial.proxyLine ?? '').trim();
   }
+  if (!proxyMode && proxyLine) proxyMode = 'manual';
+  if (proxyMode !== 'manual') proxyLine = '';
+  checkWorkbenchProxySelection(proxyMode, proxyLine);
 
   let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
   try {
@@ -1027,7 +1026,12 @@ export function handleFamilyGroupDetail(payload: unknown): Record<string, unknow
 
 export function handleFamilyGroupCreate(payload: unknown): Record<string, unknown> {
   const req = parsePayload<FamilyGroupSaveRequest>(payload);
-  checkWorkbenchProxySelection(req.proxyLine ?? '');
+  let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+  let proxyLine = String(req.proxyLine ?? '').trim();
+  if (!proxyMode && proxyLine) proxyMode = 'manual';
+  if (!proxyMode) proxyMode = 'none';
+  if (proxyMode !== 'manual') proxyLine = '';
+  checkWorkbenchProxySelection(proxyMode, proxyLine);
   if (!String(req.managerLine ?? '').trim()) {
     throw new Error('请输入管理员（母号）邮箱或账号信息');
   }
@@ -1044,9 +1048,6 @@ export function handleFamilyGroupCreate(payload: unknown): Record<string, unknow
 
   const now = nowUnixMs();
   const name = String(req.name ?? '').trim() || mgrEmail;
-  let proxyMode = String(req.proxyMode ?? '').trim();
-  const proxyLine = String(req.proxyLine ?? '').trim();
-  if (!proxyMode && proxyLine) proxyMode = 'manual';
   const region = req.region !== undefined && req.region !== null ? normalizeISO2(req.region) : '';
 
   const doc: FamilyGroupDoc = {
@@ -1084,7 +1085,12 @@ export function handleFamilyGroupCreate(payload: unknown): Record<string, unknow
 
 export function handleFamilyGroupUpdate(payload: unknown): Record<string, unknown> {
   const req = parsePayload<FamilyGroupSaveRequest>(payload);
-  checkWorkbenchProxySelection(req.proxyLine ?? '');
+  let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+  let proxyLine = String(req.proxyLine ?? '').trim();
+  if (!proxyMode && proxyLine) proxyMode = 'manual';
+  if (!proxyMode) proxyMode = 'none';
+  if (proxyMode !== 'manual') proxyLine = '';
+  checkWorkbenchProxySelection(proxyMode, proxyLine);
   let mgrEmail = '';
   if (String(req.managerLine ?? '').trim()) {
     mgrEmail = parseOrResolveAccountLine(req.managerLine ?? '', true).email;
@@ -1100,9 +1106,8 @@ export function handleFamilyGroupUpdate(payload: unknown): Record<string, unknow
       cur.managerEmail = mgrEmail;
     }
     cur.cardLine = String(req.cardLine ?? '').trim();
-    cur.proxyMode = String(req.proxyMode ?? '').trim();
-    cur.proxyLine = String(req.proxyLine ?? '').trim();
-    if (!cur.proxyMode && cur.proxyLine) cur.proxyMode = 'manual';
+    cur.proxyMode = proxyMode;
+    cur.proxyLine = proxyLine;
   });
   recordOperationLog('family-groups/update', doc.managerEmail, '更新家庭组信息', 'ok', '', '');
   return { group: presentFamilyGroup(doc) };
@@ -1208,8 +1213,17 @@ export function handleFamilyGroupUpdateMember(payload: unknown): Record<string, 
   }
   const proxyLines = splitNonEmptyLines(req.memberProxyText);
   if (proxyLines.length > 1) throw new Error('单个子号最多填写 1 条代理');
-  if (proxyLines.length === 1) validateProxyAddress(proxyLines[0]);
-  checkWorkbenchProxySelection(req.proxyLine ?? '');
+  let nextProxyMode = '';
+  let nextProxyLine = '';
+  if (proxyLines.length === 1) {
+    validateProxyAddress(proxyLines[0]);
+    nextProxyMode = 'manual';
+    nextProxyLine = proxyLines[0];
+  } else if (String(req.proxyMode ?? '').trim()) {
+    nextProxyMode = String(req.proxyMode).trim().toLowerCase();
+    nextProxyLine = nextProxyMode === 'manual' ? String(req.proxyLine ?? '').trim() : '';
+    checkWorkbenchProxySelection(nextProxyMode, nextProxyLine);
+  }
 
   const doc = mutateFamilyGroupDoc(req.groupId ?? '', (cur) => {
     if (nextEmail && nextEmail === cur.managerEmail.toLowerCase()) {
@@ -1229,16 +1243,8 @@ export function handleFamilyGroupUpdateMember(payload: unknown): Record<string, 
           m.status = norm.status;
           m.kind = norm.kind;
         }
-        if (proxyLines.length === 1) {
-          m.proxyMode = 'manual';
-          m.proxyLine = proxyLines[0];
-        } else if (String(req.proxyMode ?? '').trim()) {
-          m.proxyMode = String(req.proxyMode).trim();
-          m.proxyLine = String(req.proxyLine ?? '').trim();
-        } else {
-          m.proxyMode = '';
-          m.proxyLine = '';
-        }
+        m.proxyMode = nextProxyMode;
+        m.proxyLine = nextProxyLine;
         m.updatedAt = nowUnixMs();
         updated = true;
         break;
@@ -1303,8 +1309,11 @@ export function handleFamilyGroupUpdateMemberStatus(payload: unknown): Record<st
 
 export function handleFamilyGroupRefresh(payload: unknown): Record<string, unknown> {
   const req = parsePayload<FamilyActionRequest>(payload);
-  checkWorkbenchProxySelection(req.proxyLine ?? '');
-  const doc = tryRefreshFamilyGroupDoc(req.groupId ?? '', req.proxyMode ?? '', req.proxyLine ?? '', true);
+  let reqProxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+  let reqProxyLine = String(req.proxyLine ?? '').trim();
+  if (reqProxyMode && reqProxyMode !== 'manual') reqProxyLine = '';
+  checkWorkbenchProxySelection(reqProxyMode, reqProxyLine);
+  const doc = tryRefreshFamilyGroupDoc(req.groupId ?? '', reqProxyMode, reqProxyLine, true);
   let summary = `刷新家庭组状态(${doc.status}/${doc.familyPlan})`;
   if (doc.status === 'created' && doc.playRegion) {
     summary =
@@ -1321,13 +1330,15 @@ export function handleFamilyGroupProtocolCreate(payload: unknown): Record<string
   const doc = loadFamilyGroupDoc(req.groupId ?? '');
   const release = acquireAccounts(doc.managerEmail);
   try {
-    let proxyMode = req.proxyMode ?? '';
-    let proxyLine = req.proxyLine ?? '';
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+    let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
       acquired = acquireProtocolClientForEmail(doc.managerEmail, proxyMode, proxyLine);
@@ -1420,13 +1431,15 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
       if (key) existingStatusByEmail[key] = normalizeMemberStatusAndKind(m.status, m.kind).status;
     }
 
-    let proxyMode = req.proxyMode ?? '';
-    let proxyLine = req.proxyLine ?? '';
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+    let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     for (const line of memberProxies) {
       if (line.trim()) validateProxyAddress(line);
     }
@@ -1611,13 +1624,15 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
       throw workbenchActionError('INVALID_ARGUMENT', '缺少待移除的成员标识');
     }
 
-    let proxyMode = req.proxyMode ?? '';
-    let proxyLine = req.proxyLine ?? '';
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
+    let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
 
     const historyEmail = targetEmail || targetId;
     let removeReason = targetKind.trim().toLowerCase() === 'invitation' ? '撤回邀请' : '踢出';
@@ -1766,9 +1781,10 @@ export function handleFamilyGroupConfirmInvite(payload: unknown): Record<string,
     }
 
     const effModeLower = effProxyMode.trim().toLowerCase();
+    if (effModeLower && effModeLower !== 'manual') effProxyLine = '';
     const hasMemberProxy =
       effModeLower !== '' && effModeLower !== 'none' && (effModeLower !== 'manual' || effProxyLine.trim() !== '');
-    checkWorkbenchProxySelection(effProxyLine);
+    checkWorkbenchProxySelection(effModeLower, effProxyLine);
 
     const autoProxyCfg = loadFamilyAutoMemberProxyConfig();
     const autoProxy = buildFamilyAutoMemberProxy(doc, autoProxyCfg);
@@ -1952,10 +1968,13 @@ export function handleFamilyGroupCheckAntigravity(payload: unknown): Record<stri
       }
     }
     if (!effProxyMode && !effProxyLine) {
-      effProxyMode = doc.proxyMode ?? '';
-      effProxyLine = doc.proxyLine ?? '';
+      effProxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      effProxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(effProxyLine);
+    effProxyMode = effProxyMode.trim().toLowerCase();
+    if (!effProxyMode && effProxyLine) effProxyMode = 'manual';
+    if (effProxyMode !== 'manual') effProxyLine = '';
+    checkWorkbenchProxySelection(effProxyMode, effProxyLine);
 
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
@@ -2077,13 +2096,15 @@ export function handleFamilyGroupDissolve(payload: unknown): Record<string, unkn
       );
     }
     const groupId = ensureWorkbenchGroup();
-    let proxyMode = String(req.proxyMode ?? '').trim();
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
     let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     const taskName = `解散家庭组 · ${mgrEmail}`;
     const proxyCfg = resolveWorkbenchProxyConfig(proxyMode, proxyLine, '', '', '');
     const cfg = taskConfigWithSections({
@@ -2174,10 +2195,13 @@ export function handleFamilyGroupQueueTask(payload: unknown): Record<string, unk
     }
   }
   if (!proxyMode && !proxyLine) {
-    proxyMode = doc.proxyMode ?? '';
-    proxyLine = doc.proxyLine ?? '';
+    proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+    proxyLine = String(doc.proxyLine ?? '').trim();
   }
-  checkWorkbenchProxySelection(proxyLine);
+  proxyMode = proxyMode.trim().toLowerCase();
+  if (!proxyMode && proxyLine) proxyMode = 'manual';
+  if (proxyMode !== 'manual') proxyLine = '';
+  checkWorkbenchProxySelection(proxyMode, proxyLine);
   const cardLine = String(req.cardLine ?? '').trim() || (doc.cardLine ?? '');
   const isManagerTarget = targetEmail === doc.managerEmail.trim().toLowerCase();
 

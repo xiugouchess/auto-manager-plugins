@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "google",
   "name": "Google",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Google 账号登录、协议维护、反重力申诉、家庭组与 Gemini 开通工作流及五页工作台",
   "runtime": "js",
   "entry": "plugin.js",

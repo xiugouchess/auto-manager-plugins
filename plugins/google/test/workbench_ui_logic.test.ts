@@ -4,7 +4,9 @@ import { parseHostBridgeMessage, resolveBridgeTimeoutMs } from '../ui/src/bridge
 import {
   familyStatusBadgeClass,
   familyStatusLabel,
+  formatDefaultProxyOffHint,
   ModuleActionError,
+  redactProxyLineForDisplay,
 } from '../ui/src/types.ts';
 import {
   parseDeleteBooleanResponse,
@@ -384,5 +386,57 @@ test('viewData validates operation logs including R7-01 nullable target and acti
       totalPages: 1,
       actions: [123],
     }),
+  );
+});
+
+test('redactProxyLineForDisplay masks credentials, queries, and unknown strings (R6-12)', () => {
+  assert.equal(redactProxyLineForDisplay('http://user:secretToken@resin.local:8080?key=abc'), 'http://***@resin.local:8080');
+  assert.equal(redactProxyLineForDisplay('socks5://tok:pass@1.2.3.4:1080'), 'socks5://***@1.2.3.4:1080');
+  assert.equal(redactProxyLineForDisplay('1.2.3.4:8080:user:pass'), '1.2.3.4:8080:***');
+  assert.equal(redactProxyLineForDisplay('[2001:db8::1]:1080:u:p'), '[2001:db8::1]:1080:***');
+  assert.equal(redactProxyLineForDisplay('host/8080/u/p'), 'host/8080/***');
+  assert.equal(redactProxyLineForDisplay('raw-secret-token'), '<redacted>');
+  assert.equal(redactProxyLineForDisplay(''), '');
+});
+
+test('formatDefaultProxyOffHint covers user and admin states', () => {
+  // Normal user
+  assert.equal(
+    formatDefaultProxyOffHint(false, { available: true, regionLabel: '美国' }),
+    '关闭时将使用系统默认出网代理（地区：美国）',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(false, { available: true, regionCode: 'JP' }),
+    '关闭时将使用系统默认出网代理（地区：JP）',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(false, { available: true }),
+    '关闭时将使用系统默认出网代理',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(false, { available: false }),
+    '系统未配置默认代理，请切换为手动代理并填写代理地址',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(false, undefined),
+    '系统未配置默认代理，请切换为手动代理并填写代理地址',
+  );
+
+  // Admin
+  assert.equal(
+    formatDefaultProxyOffHint(true, { available: true, applyToAdminWhenProxyOff: true, regionLabel: '日本' }),
+    '关闭时将使用全局默认出网代理（地区：日本）',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(true, { available: true, applyToAdminWhenProxyOff: true }),
+    '关闭时将使用全局默认出网代理',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(true, { available: true, applyToAdminWhenProxyOff: false, regionLabel: '日本' }),
+    '',
+  );
+  assert.equal(
+    formatDefaultProxyOffHint(true, { available: false, applyToAdminWhenProxyOff: true }),
+    '',
   );
 });

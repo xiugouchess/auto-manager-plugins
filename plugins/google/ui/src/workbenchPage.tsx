@@ -7,6 +7,7 @@ import { useHostContext } from './context';
 import {
   FAILURE_MODE_OPTIONS,
   FAMILY_MODES,
+  formatDefaultProxyOffHint,
   PROXY_MODE_OPTIONS,
   type FamilyMode,
   type WorkbenchMode,
@@ -17,10 +18,9 @@ export function GoogleWorkbenchPage() {
   const isAdmin = currentUser.role === 'admin';
   const canUseResin = isAdmin || Boolean(currentUser.resinAvailable);
   const defaultOutboundProxy = currentUser.defaultOutboundProxy;
-  const defaultProxyRegion = defaultOutboundProxy?.regionLabel || defaultOutboundProxy?.regionCode || '';
   const proxyModeOptions = isAdmin
     ? PROXY_MODE_OPTIONS
-    : PROXY_MODE_OPTIONS.filter((option) => option.value === 'manual' || (canUseResin && option.value === 'resin'));
+    : PROXY_MODE_OPTIONS.filter((option) => option.value === 'none' || option.value === 'manual' || (canUseResin && option.value === 'resin'));
   const [mode, setMode] = useState<WorkbenchMode>('antigravity_rt');
   const [accountsText, setAccountsText] = useState('');
   const [checkRegion, setCheckRegion] = useState(false);
@@ -34,7 +34,7 @@ export function GoogleWorkbenchPage() {
   const [failureMode, setFailureMode] = useState('off');
   const [paymentCard, setPaymentCard] = useState('');
 
-  const [proxyMode, setProxyMode] = useState(isAdmin ? 'none' : 'manual');
+  const [proxyMode, setProxyMode] = useState('none');
   const [proxyLinesText, setProxyLinesText] = useState('');
   const [proxyUseLimit, setProxyUseLimit] = useState('1');
   const [resinCountry, setResinCountry] = useState('');
@@ -52,7 +52,8 @@ export function GoogleWorkbenchPage() {
     };
   }, []);
 
-  const effectiveProxyMode = isAdmin ? proxyMode : canUseResin && proxyMode === 'resin' ? 'resin' : 'manual';
+  const effectiveProxyMode = proxyMode === 'resin' && !canUseResin ? 'none' : (proxyMode || 'none');
+  const defaultOffHint = formatDefaultProxyOffHint(isAdmin, defaultOutboundProxy);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -76,7 +77,7 @@ export function GoogleWorkbenchPage() {
         familyJoinFailureMode: failureMode,
         familyPaymentCard: paymentCard,
         proxyMode: effectiveProxyMode,
-        proxyLinesText,
+        proxyLinesText: effectiveProxyMode === 'manual' ? proxyLinesText : '',
         proxyUseLimit: Number.parseInt(proxyUseLimit, 10) || 1,
         resinCountry,
         resinRegion,
@@ -248,6 +249,11 @@ export function GoogleWorkbenchPage() {
               </label>
             ) : null}
           </div>
+          {effectiveProxyMode === 'none' && defaultOffHint ? (
+            <p className="pool-muted" role="status" style={{ marginTop: 0 }}>
+              {defaultOffHint}
+            </p>
+          ) : null}
           {effectiveProxyMode === 'manual' ? (
             <label className="task-form-field">
               <span>手动代理列表（{mode === 'antigravity_rt' ? '每行一条，按顺序分配' : '单条代理'}）</span>
@@ -258,13 +264,6 @@ export function GoogleWorkbenchPage() {
                 placeholder="http://user:pass@host:port 或 socks5://..."
                 autoComplete="off"
               />
-              {!isAdmin && !proxyLinesText.trim() ? (
-                <em className="pool-muted" role="status">
-                  {defaultOutboundProxy?.available && defaultProxyRegion
-                    ? `未填写时将回退系统默认代理（地区：${defaultProxyRegion}）`
-                    : '系统未配置默认代理，请填写手动代理'}
-                </em>
-              ) : null}
             </label>
           ) : null}
           {canUseResin && effectiveProxyMode === 'resin' ? (

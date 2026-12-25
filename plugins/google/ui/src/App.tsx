@@ -55,6 +55,10 @@ function normalizeContext(raw: unknown): PluginContext | null {
             typeof raw.defaultOutboundProxy.available === 'boolean'
               ? raw.defaultOutboundProxy.available
               : undefined,
+          applyToAdminWhenProxyOff:
+            typeof raw.defaultOutboundProxy.applyToAdminWhenProxyOff === 'boolean'
+              ? raw.defaultOutboundProxy.applyToAdminWhenProxyOff
+              : undefined,
         }
       : undefined,
     pageId: typeof raw.pageId === 'string' ? raw.pageId.trim() : '',

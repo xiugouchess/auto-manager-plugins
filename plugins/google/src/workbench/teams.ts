@@ -51,7 +51,6 @@ import {
   recordOperationLog,
   resolveWorkbenchProxyConfig,
   taskConfigWithSections,
-  validateProxyAddress,
   workbenchActionError,
   type StoredTaskRecord,
 } from './helpers.ts';
@@ -348,13 +347,17 @@ export function handleTeamUpdate(payload: unknown): Record<string, unknown> {
   const req = parsePayload<WorkspaceTeamSaveRequest>(payload);
   const doc = loadWorkspaceTeamDoc(req.id ?? '');
   if (String(req.name ?? '').trim()) doc.name = String(req.name).trim();
-  if (req.proxyMode !== undefined && req.proxyMode !== '') {
-    doc.proxyMode = String(req.proxyMode).trim();
+  const nextMode =
+    req.proxyMode !== undefined && req.proxyMode !== ''
+      ? String(req.proxyMode).trim().toLowerCase()
+      : String(doc.proxyMode ?? 'none').trim().toLowerCase();
+  let nextLine = req.proxyLine !== undefined ? String(req.proxyLine).trim() : String(doc.proxyLine ?? '').trim();
+  if (nextMode !== 'manual') {
+    nextLine = '';
   }
-  if (String(req.proxyLine ?? '').trim()) {
-    validateProxyAddress(String(req.proxyLine).trim());
-  }
-  doc.proxyLine = String(req.proxyLine ?? '').trim();
+  checkWorkbenchProxySelection(nextMode, nextLine);
+  doc.proxyMode = nextMode;
+  doc.proxyLine = nextLine;
   const saved = saveWorkspaceTeamDoc(doc);
   return { team: saved };
 }
@@ -383,13 +386,15 @@ export function handleTeamRefresh(payload: unknown): Record<string, unknown> {
   const doc = loadWorkspaceTeamDoc(req.teamId ?? '');
   const release = acquireAccounts(doc.adminEmail);
   try {
-    let proxyMode = String(req.proxyMode ?? '').trim();
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
     let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
       acquired = acquireProtocolClientForEmail(doc.adminEmail, proxyMode, proxyLine);
@@ -437,13 +442,15 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
   const doc = loadWorkspaceTeamDoc(req.teamId ?? '');
   const release = acquireAccounts(doc.adminEmail);
   try {
-    let proxyMode = String(req.proxyMode ?? '').trim();
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
     let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
       acquired = acquireProtocolClientForEmail(doc.adminEmail, proxyMode, proxyLine);
@@ -581,13 +588,15 @@ export function handleTeamDeleteUsers(payload: unknown): Record<string, unknown>
   const doc = loadWorkspaceTeamDoc(req.teamId ?? '');
   const release = acquireAccounts(doc.adminEmail);
   try {
-    let proxyMode = String(req.proxyMode ?? '').trim();
+    let proxyMode = String(req.proxyMode ?? '').trim().toLowerCase();
     let proxyLine = String(req.proxyLine ?? '').trim();
     if (!proxyMode && !proxyLine) {
-      proxyMode = doc.proxyMode ?? '';
-      proxyLine = doc.proxyLine ?? '';
+      proxyMode = String(doc.proxyMode ?? '').trim().toLowerCase();
+      proxyLine = String(doc.proxyLine ?? '').trim();
     }
-    checkWorkbenchProxySelection(proxyLine);
+    if (!proxyMode && proxyLine) proxyMode = 'manual';
+    if (proxyMode !== 'manual') proxyLine = '';
+    checkWorkbenchProxySelection(proxyMode, proxyLine);
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
       acquired = acquireProtocolClientForEmail(doc.adminEmail, proxyMode, proxyLine);

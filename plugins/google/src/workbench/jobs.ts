@@ -28,7 +28,6 @@ import {
 import { errorMessage, type GoogleAccountRecord } from '../runtime.ts';
 import { ensureFamilyGroupForTask } from './families.ts';
 import {
-  checkWorkbenchProxySelection,
   ensureWorkbenchGroup,
   isCredentialLine,
   latestTaskSessionID,
@@ -69,7 +68,6 @@ function resolveIDs(req: JobIDsRequest): string[] {
 
 export function handleJobsSubmit(payload: unknown): Record<string, unknown> {
   const req = parsePayload<JobSubmitRequest>(payload);
-  checkWorkbenchProxySelection('');
   const groupId = ensureWorkbenchGroup();
   const mode = String(req.mode ?? '').trim().toLowerCase() || 'antigravity_rt';
 
@@ -79,6 +77,9 @@ export function handleJobsSubmit(payload: unknown): Record<string, unknown> {
       throw new Error('请输入至少一条 Google 账号');
     }
     const proxyLines = splitNonEmptyLines(req.proxyLinesText);
+    if (String(req.proxyMode ?? '').trim().toLowerCase() === 'manual' && proxyLines.length === 0) {
+      throw new Error('手动代理模式下请填写至少一条代理地址');
+    }
     for (const proxyLine of proxyLines) {
       validateProxyAddress(proxyLine);
     }

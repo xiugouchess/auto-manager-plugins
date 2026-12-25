@@ -982,4 +982,143 @@ describe('antigravity, colabauth & workbench actions', () => {
       assert.equal(persistedMember?.displayStatus, undefined);
     });
   });
+
+  it('R6-07 + G0-5: docGet/docList and loadFamilyAutoMemberProxyConfig throw explicit error on corrupted JSON', async () => {
+    const handlers = createStatefulMockHandlers();
+    handlers['documents.get'] = (params) => {
+      const p = params as { collection?: string; key: string };
+      if (p.key === 'corrupt_key') {
+        return { value: '{broken-json', exists: true };
+      }
+      if (p.key === 'family_auto_member_proxy') {
+        return { value: '{bad-auto-proxy', exists: true };
+      }
+      return { value: null, exists: false };
+    };
+    handlers['documents.list'] = (params) => {
+      const col = (params as { collection?: string }).collection ?? 'default';
+      return [
+        {
+          moduleId: 'google',
+          collection: col,
+          docKey: 'op_corrupt_1',
+          valueJson: '{not-valid-json',
+          updatedAt: Date.now(),
+        },
+      ];
+    };
+
+    await withMockAm(handlers, async () => {
+      const { docGet, docList, handleOperationLogsList } = await import('../src/workbench/helpers.ts');
+      const { handleFamilyAutoMemberProxyGet } = await import('../src/workbench/families.ts');
+
+      assert.throws(
+        () => docGet('corrupt_key', 'workbench_settings'),
+        (err: unknown) => err instanceof Error && err.message.includes('workbench_settings/corrupt_key'),
+      );
+      assert.throws(
+        () => docList('operation_logs'),
+        (err: unknown) => err instanceof Error && err.message.includes('op_corrupt_1'),
+      );
+      assert.throws(
+        () => handleOperationLogsList({}),
+        (err: unknown) => err instanceof Error && err.message.includes('op_corrupt_1'),
+      );
+      assert.throws(
+        () => handleFamilyAutoMemberProxyGet(),
+        (err: unknown) => err instanceof Error && err.message.includes('workbench_settings/family_auto_member_proxy'),
+      );
+    });
+  });
+
+  it('F-P1 strict manual proxy rejects empty manual lines and allows none mode', async () => {
+    const handlers = createStatefulMockHandlers();
+    handlers['accountPool.findGoogleByEmail'] = (params) => {
+      const email = String((params as { email?: string }).email ?? '').trim().toLowerCase();
+      return {
+        found: true,
+        account: { id: `acc-${email}`, email, password: 'pw', status: 'normal', pluginData: {} },
+      };
+    };
+
+    await withMockAm(handlers, async () => {
+      const { resolveWorkbenchProtocolProxy, checkWorkbenchProxySelection } = await import('../src/workbench/helpers.ts');
+      const { handleFamilyGroupCreate } = await import('../src/workbench/families.ts');
+      const { handleTeamCreate } = await import('../src/workbench/teams.ts');
+      const { handleJobsSubmit } = await import('../src/workbench/jobs.ts');
+
+      assert.throws(
+        () => checkWorkbenchProxySelection('manual', ''),
+        /手动代理模式下请填写/,
+      );
+      assert.doesNotThrow(() => checkWorkbenchProxySelection('none', ''));
+
+      assert.throws(
+        () => resolveWorkbenchProtocolProxy('u@gmail.com', { mode: 'manual', manualProxy: '' }),
+        /手动代理模式下请填写/,
+      );
+      assert.deepEqual(
+        resolveWorkbenchProtocolProxy('u@gmail.com', { mode: 'none', manualProxy: '' }),
+        { binding: null, leaseId: '' },
+      );
+
+      assert.throws(
+        () => handleFamilyGroupCreate({ managerLine: 'mgr@gmail.com', proxyMode: 'manual', proxyLine: '' }),
+        /手动代理模式下请填写/,
+      );
+      const fg = handleFamilyGroupCreate({
+        managerLine: 'mgr@gmail.com',
+        proxyMode: 'none',
+        proxyLine: 'http://203.0.113.10:8080',
+      }) as { group: { proxyMode?: string; proxyLine?: string } };
+      assert.equal(fg.group.proxyMode, 'none');
+      assert.equal(fg.group.proxyLine, '');
+
+      assert.throws(
+        () => handleTeamCreate({ adminEmail: 'admin@example.com', proxyMode: 'manual', proxyLine: '' }),
+        /手动代理模式下请填写/,
+      );
+      const teamRes = handleTeamCreate({ adminEmail: 'admin@example.com', proxyMode: 'none', proxyLine: '' }) as {
+        team: { proxyMode?: string; proxyLine?: string };
+      };
+      assert.equal(teamRes.team.proxyMode, 'none');
+
+      assert.throws(
+        () =>
+          handleJobsSubmit({
+            mode: 'antigravity_rt',
+            accountsText: 'u1@gmail.com',
+            proxyMode: 'manual',
+            proxyLinesText: '',
+          }),
+        /手动代理模式下请填写至少一条代理地址/,
+      );
+      assert.throws(
+        () =>
+          handleJobsSubmit({
+            mode: 'family',
+            managerLine: 'mgr@gmail.com',
+            proxyMode: 'manual',
+            proxyLinesText: '',
+          }),
+        /手动代理模式下请填写/,
+      );
+
+      const rtJob = handleJobsSubmit({
+        mode: 'antigravity_rt',
+        accountsText: 'u1@gmail.com',
+        proxyMode: 'none',
+        proxyLinesText: '',
+      }) as { tasks: Array<{ config?: { proxy?: { source?: string } } }> };
+      assert.equal(rtJob.tasks[0]?.config?.proxy?.source, 'none');
+
+      const famJob = handleJobsSubmit({
+        mode: 'family',
+        managerLine: 'mgr@gmail.com',
+        proxyMode: 'none',
+        proxyLinesText: '',
+      }) as { tasks: Array<{ config?: { proxy?: { source?: string } } }> };
+      assert.equal(famJob.tasks[0]?.config?.proxy?.source, 'none');
+    });
+  });
 });

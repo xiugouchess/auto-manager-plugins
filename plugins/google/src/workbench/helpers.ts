@@ -153,16 +153,22 @@ export function parsePayload<T>(payload: unknown): T {
   return payload as T;
 }
 
-export function parseStoredDocValue<T>(raw: unknown): T | null {
+export function parseStoredDocValue<T>(raw: unknown, docKeyHint?: string): T | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
   const obj = raw as Record<string, unknown>;
+  const docKey =
+    typeof obj.docKey === 'string' && obj.docKey.trim()
+      ? obj.docKey.trim()
+      : typeof obj.key === 'string' && obj.key.trim()
+        ? obj.key.trim()
+        : (docKeyHint || '<unknown>');
   if (typeof obj.valueJson === 'string') {
     try {
       return JSON.parse(obj.valueJson) as T;
-    } catch {
-      return null;
+    } catch (err) {
+      throw new Error(`存储文档 ${docKey} 的 JSON 数据已损坏: ${errorMessage(err)}`);
     }
   }
   if (obj.value !== undefined) {
@@ -179,8 +185,8 @@ export function docGet<T>(key: string, collection: string): { value: T | null; e
   if (typeof res.value === 'string') {
     try {
       return { value: JSON.parse(res.value) as T, exists: true };
-    } catch {
-      return { value: null, exists: false };
+    } catch (err) {
+      throw new Error(`存储文档 ${collection}/${key} 的 JSON 数据已损坏: ${errorMessage(err)}`);
     }
   }
   return { value: res.value as T, exists: true };
@@ -190,7 +196,7 @@ export function docList<T>(collection: string): T[] {
   const rawList = documentList<unknown>(collection);
   const out: T[] = [];
   for (const raw of rawList) {
-    const parsed = parseStoredDocValue<T>(raw);
+    const parsed = parseStoredDocValue<T>(raw, collection);
     if (parsed !== null) {
       out.push(parsed);
     }
@@ -414,8 +420,12 @@ export function buildWorkbenchProxyConfig(
   }
 }
 
-export function checkWorkbenchProxySelection(manualLine: string): void {
+export function checkWorkbenchProxySelection(mode: string, manualLine: string): void {
+  const normMode = String(mode ?? '').trim().toLowerCase();
   const line = String(manualLine ?? '').trim();
+  if (normMode === 'manual' && !line) {
+    throw new Error('手动代理模式下请填写代理地址');
+  }
   if (line) {
     validateProxyAddress(line);
   }
@@ -430,9 +440,7 @@ export function resolveWorkbenchProxyConfig(
 ): WorkbenchProxyConfig {
   const normMode = String(mode ?? '').trim().toLowerCase();
   const line = String(manualLine ?? '').trim();
-  if (line) {
-    validateProxyAddress(line);
-  }
+  checkWorkbenchProxySelection(normMode, line);
   return buildWorkbenchProxyConfig(normMode, line, resinCountry, resinRegion, resinCity);
 }
 
@@ -1075,7 +1083,9 @@ export function resolveWorkbenchProtocolProxy(
   if (!normMode && line) normMode = 'manual';
 
   if (normMode === 'manual') {
-    if (!line) return { binding: null, leaseId: '' };
+    if (!line) {
+      throw new Error('手动代理模式下请填写代理地址');
+    }
     validateProxyAddress(line);
     const leaseId = `google-workbench-proxy:${normalizeIntakeEmail(email)}:${nowUnixMs()}`;
     let resolved: Record<string, unknown>;

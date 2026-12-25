@@ -7,7 +7,7 @@ export type PluginContext = {
   ownerScope?: string;
   username?: string;
   resinAvailable?: boolean;
-  defaultOutboundProxy?: { regionLabel?: string; regionCode?: string; available?: boolean };
+  defaultOutboundProxy?: { regionLabel?: string; regionCode?: string; available?: boolean; applyToAdminWhenProxyOff?: boolean };
   pageId: string;
   pluginId: string;
   moduleId: string;
