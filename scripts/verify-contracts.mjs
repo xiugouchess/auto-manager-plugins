@@ -52,6 +52,14 @@ const DEFAULT_BROWSER_ACTIONS = new Set([
   'capture_hcaptcha_dataset',
   'read_hcaptcha_dataset_chunk',
   'release_hcaptcha_dataset_capture',
+  'start_network_capture',
+  'list_network_capture',
+  'read_network_capture_chunk',
+  'release_network_capture',
+  'query_frame_dom',
+  'capture_frame_screenshot',
+  'fetch_in_frame',
+  'eval_main_world',
   'submit_hcaptcha_answer',
   'refresh_hcaptcha_challenge',
   'click_point_native',
@@ -77,7 +85,7 @@ function loadBrowserActionWhitelist() {
         actions.add(sm[1]);
       }
     }
-    if (actions.size > 0) return actions;
+    if (actions.size > 0) return new Set([...DEFAULT_BROWSER_ACTIONS, ...actions]);
   }
   return DEFAULT_BROWSER_ACTIONS;
 }

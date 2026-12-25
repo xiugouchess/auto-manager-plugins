@@ -29,7 +29,7 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 
 ### 主机能力 API 参考
 
-全部 26 个命名空间、236 项主机能力按类别收录在以下 4 份参考手册中：
+全部 26 个命名空间、244 项主机能力按类别收录在以下 4 份参考手册中：
 9. [核心运行时、存储与落盘 API](api-reference/core-and-storage.md) — `runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
 10. [网络、浏览器与会话 API](api-reference/network-and-browser.md) — `http` (1)、`protocol` (5)、`proxy` (10)、`browser` (56)、`controlNodes` (12)、`webSession` (10)。
 11. [业务资源与自动化设备 API](api-reference/resources.md) — `accountPool` (27)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。

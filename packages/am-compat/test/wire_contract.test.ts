@@ -27,6 +27,14 @@ import {
   browserRefreshHcaptchaChallenge,
   browserExportBrowserPlaces,
   browserWaitControlNodeReady,
+  browserFramesQuery,
+  browserFramesScreenshot,
+  browserFramesFetch,
+  browserNetworkCaptureStart,
+  browserNetworkCaptureList,
+  browserNetworkCaptureReadChunk,
+  browserNetworkCaptureRelease,
+  browserEvalMainWorld,
   buildAccountPoolRequest,
   buildProxyRequest,
   openProtocolClient,
@@ -358,11 +366,11 @@ test('mock capability surface matches the host wire contract', () => {
     return count + countMethods(methods);
   }, 0);
   assert.equal(namespaces.length, 26);
-  assert.equal(capabilityCount, 236);
+  assert.equal(capabilityCount, 244);
   assert.equal('accountPool' in mock.am, true);
 });
 
-test('SDK declarations exactly cover the 26 mock capabilities and 236 methods', () => {
+test('SDK declarations exactly cover the 26 mock capabilities and 244 methods', () => {
   const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
   const source = ts.createSourceFile(
     declarationPath,
@@ -419,7 +427,7 @@ test('SDK declarations exactly cover the 26 mock capabilities and 236 methods', 
   runtimeMethods.delete('log.info');
   runtimeMethods.delete('log.warn');
   runtimeMethods.delete('log.error');
-  assert.equal(declaredMethods.size, 236);
+  assert.equal(declaredMethods.size, 244);
   assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
 
   const dynamicReturns = new Set([
@@ -462,4 +470,95 @@ test('SDK declarations exactly cover the 26 mock capabilities and 236 methods', 
       }
     }
   }
+});
+
+test('generic network capture, read-only frame primitives, and evalMainWorld preserve wire contracts', () => {
+  const node = { id: 'node-2' };
+  const mock = createMockAm({
+    'browser.networkCapture.start': () => ({ captureId: 'cap-1' }),
+    'browser.networkCapture.list': () => ({
+      captureId: 'cap-1',
+      active: false,
+      resources: [
+        {
+          resourceId: 'res-1',
+          requestId: 'req-1',
+          contextId: 'ctx-1',
+          url: 'https://example.test/hsw.js',
+          method: 'GET',
+          status: 200,
+          completed: true,
+          mimeType: 'application/javascript',
+          bytes: 128,
+        },
+      ],
+    }),
+    'browser.networkCapture.readChunk': () => ({
+      captureId: 'cap-1',
+      resourceId: 'res-1',
+      offset: 0,
+      nextOffset: 4,
+      totalBytes: 4,
+      done: true,
+      data: 'dGVzdA==',
+    }),
+    'browser.networkCapture.release': () => ({ released: true }),
+    'browser.frames.query': () => ({
+      targetId: 'ctx-1',
+      found: true,
+      url: 'https://example.test/frame',
+      baseUri: 'https://example.test/frame',
+      text: 'hello',
+      selectorCounts: { '.prompt': 1 },
+      selectorTexts: { '.prompt': 'hello' },
+      media: [],
+    }),
+    'browser.frames.screenshot': () => ({
+      targetId: 'ctx-1',
+      format: 'png',
+      data: 'iVBORw0=',
+      width: 100,
+      height: 80,
+      bytes: 5,
+    }),
+    'browser.frames.fetch': () => ({
+      targetId: 'ctx-1',
+      url: 'https://example.test/img.png',
+      status: 200,
+      ok: true,
+      contentType: 'image/png',
+    }),
+    'browser.evalMainWorld': () => ({ targetId: 'ctx-1', value: { ok: true } }),
+  });
+  const restore = mock.install();
+  try {
+    assert.equal(browserNetworkCaptureStart({ rules: [{ pathSuffixes: ['/hsw.js'] }] }, node).captureId, 'cap-1');
+    assert.equal(browserNetworkCaptureList({ captureId: 'cap-1', stop: true }, node).resources.length, 1);
+    assert.equal(browserNetworkCaptureReadChunk({ captureId: 'cap-1', resourceId: 'res-1', offset: 0 }, node).done, true);
+    assert.equal(browserNetworkCaptureRelease('cap-1', node).released, true);
+    assert.equal(browserFramesQuery({ targetId: 'ctx-1', selectors: ['.prompt'] }, node).found, true);
+    assert.equal(browserFramesScreenshot({ targetId: 'ctx-1', selector: '.challenge-view' }, node).width, 100);
+    assert.equal(browserFramesFetch({ targetId: 'ctx-1', url: 'https://example.test/img.png', credentials: 'include' }, node).ok, true);
+    assert.deepEqual(
+      browserEvalMainWorld(
+        { targetId: 'ctx-1', script: 'return { ok: true };', preloadCapture: { captureId: 'cap-1', resourceId: 'res-1' } },
+        node,
+      ).value,
+      { ok: true },
+    );
+  } finally {
+    restore();
+  }
+
+  const byCap = new Map(mock.calls.map((c) => [c.cap, c.params]));
+  assert.equal(byCap.size, 8);
+  assert.deepEqual(byCap.get('browser.networkCapture.release'), { node, captureId: 'cap-1' });
+  assert.deepEqual(byCap.get('browser.evalMainWorld'), {
+    node,
+    request: {
+      targetId: 'ctx-1',
+      script: 'return { ok: true };',
+      preloadCapture: { captureId: 'cap-1', resourceId: 'res-1' },
+    },
+  });
 });

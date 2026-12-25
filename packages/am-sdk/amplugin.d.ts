@@ -1007,10 +1007,130 @@ export interface BrowserCapability {
   solveHcaptcha(params:Record<string,unknown>):CaptchaChallengeResult;
   inspectHcaptcha(params:Record<string,unknown>):{result:CaptchaChallengeResult;challenge:HcaptchaChallenge};
   waitControlNodeReady(params?:{node?:BrowserNode}):null;
+  evalMainWorld(params: {
+    node?: Record<string, unknown>;
+    request: {
+      targetId?: string;
+      script: string;
+      args?: unknown;
+      preloadCapture?: { captureId: string; resourceId: string };
+    };
+  }): { targetId: string; value: unknown };
   frames: {
-    inspect(params: { node?: BrowserNode; request: Record<string, unknown> }): BrowserFrameInspectionResult;
-    click(params: { node?: BrowserNode; request: Record<string, unknown> }): BrowserFrameClickResult;
+    inspect(params: { node?: BrowserNode | Record<string, unknown>; request: Record<string, unknown> }): BrowserFrameInspectionResult;
+    click(params: { node?: BrowserNode | Record<string, unknown>; request: Record<string, unknown> }): BrowserFrameClickResult;
+    query(params: {
+      node?: Record<string, unknown>;
+      request: {
+        targetId: string;
+        rootSelector?: string;
+        selectors?: string[];
+        mediaSelectors?: string[];
+        includeResources?: boolean;
+      };
+    }): {
+      targetId: string;
+      found: boolean;
+      url: string;
+      baseUri: string;
+      rect?: { x: number; y: number; width: number; height: number };
+      text: string;
+      selectorCounts: Record<string, number>;
+      selectorTexts: Record<string, string>;
+      media: Array<{ role: string; selector?: string; uri: string }>;
+      resourceUrls?: string[];
+    };
+    screenshot(params: {
+      node?: Record<string, unknown>;
+      request: {
+        targetId: string;
+        selector?: string;
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+      };
+    }): {
+      targetId: string;
+      format: string;
+      data: string;
+      width: number;
+      height: number;
+      bytes: number;
+    };
+    fetch(params: {
+      node?: Record<string, unknown>;
+      request: {
+        targetId: string;
+        url: string;
+        credentials?: 'include' | 'same-origin' | 'omit';
+      };
+    }): {
+      targetId: string;
+      url: string;
+      status: number;
+      ok: boolean;
+      contentType: string;
+    };
+
   };
+  networkCapture: {
+    start(params: {
+      node?: Record<string, unknown>;
+      request: {
+        rules: Array<{
+          hostContains?: string;
+          pathContains?: string;
+          pathSuffixes?: string[];
+          mimeTypes?: string[];
+        }>;
+        maxResources?: number;
+        maxTotalBytes?: number;
+      };
+    }): { captureId: string };
+    list(params: {
+      node?: Record<string, unknown>;
+      request: {
+        captureId: string;
+        stop?: boolean;
+      };
+    }): {
+      captureId: string;
+      active: boolean;
+      error?: string;
+      resources: Array<{
+        resourceId: string;
+        requestId: string;
+        contextId: string;
+        url: string;
+        method: string;
+        status: number;
+        completed: boolean;
+        mimeType: string;
+        bytes: number;
+      }>;
+      failedUrls?: string[];
+    };
+    readChunk(params: {
+      node?: Record<string, unknown>;
+      request: {
+        captureId: string;
+        resourceId: string;
+        offset: number;
+        limit?: number;
+      };
+    }): {
+      captureId: string;
+      resourceId: string;
+      offset: number;
+      nextOffset: number;
+      totalBytes: number;
+      done: boolean;
+      data: string;
+    };
+    release(params: { node?: Record<string, unknown>; captureId: string }): { released: boolean };
+  };
+  /** Executes a script in the browser page main world. Allowed for administrator global plugins or verified official-source plugins; rejected with FORBIDDEN for untrusted user plugins. */
   addons: {
     call(params: { node?: BrowserNode; action: string; types?: string[]; includeBuiltins?: boolean; addonId?: string; enabled?: boolean }): BrowserAddonInfo[] | BrowserAddonInfo;
   };

@@ -465,6 +465,90 @@ export function browserWaitControlNodeReady(node?: ControlNode): void {
   am.browser.waitControlNodeReady(nodePayload(node));
 }
 
+export function browserFramesQuery(
+  request: {
+    targetId: string;
+    rootSelector?: string;
+    selectors?: string[];
+    mediaSelectors?: string[];
+    includeResources?: boolean;
+  },
+  node?: ControlNode,
+) {
+  return am.browser.frames.query({ ...nodePayload(node), request });
+}
+
+export function browserFramesScreenshot(
+  request: {
+    targetId: string;
+    selector?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  },
+  node?: ControlNode,
+) {
+  return am.browser.frames.screenshot({ ...nodePayload(node), request });
+}
+
+export function browserFramesFetch(
+  request: {
+    targetId: string;
+    url: string;
+    credentials?: 'include' | 'same-origin' | 'omit';
+  },
+  node?: ControlNode,
+) {
+  return am.browser.frames.fetch({ ...nodePayload(node), request });
+}
+
+export function browserNetworkCaptureStart(
+  request: {
+    rules: Array<{
+      hostContains?: string;
+      pathContains?: string;
+      pathSuffixes?: string[];
+      mimeTypes?: string[];
+    }>;
+    maxResources?: number;
+    maxTotalBytes?: number;
+  },
+  node?: ControlNode,
+) {
+  return am.browser.networkCapture.start({ ...nodePayload(node), request });
+}
+
+export function browserNetworkCaptureList(
+  request: { captureId: string; stop?: boolean },
+  node?: ControlNode,
+) {
+  return am.browser.networkCapture.list({ ...nodePayload(node), request });
+}
+
+export function browserNetworkCaptureReadChunk(
+  request: { captureId: string; resourceId: string; offset: number; limit?: number },
+  node?: ControlNode,
+) {
+  return am.browser.networkCapture.readChunk({ ...nodePayload(node), request });
+}
+
+export function browserNetworkCaptureRelease(captureId: string, node?: ControlNode) {
+  return am.browser.networkCapture.release({ ...nodePayload(node), captureId });
+}
+
+export function browserEvalMainWorld(
+  request: {
+    targetId?: string;
+    script: string;
+    args?: unknown;
+    preloadCapture?: { captureId: string; resourceId: string };
+  },
+  node?: ControlNode,
+) {
+  return am.browser.evalMainWorld({ ...nodePayload(node), request });
+}
+
 // --- ControlNodes wrappers ---
 
 export function controlNodesAcquire(request: Record<string, unknown>): ControlNode {

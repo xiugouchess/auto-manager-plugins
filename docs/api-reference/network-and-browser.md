@@ -1,6 +1,6 @@
 # 网络、浏览器与会话 API 参考
 
-本文档涵盖以下 6 个命名空间共 **94 项**主机能力：`http` (1)、`protocol` (5)、`proxy` (10)、`browser` (56)、`controlNodes` (12)、`webSession` (10)。
+本文档涵盖以下 6 个命名空间共 **102 项**主机能力：`http` (1)、`protocol` (5)、`proxy` (10)、`browser` (64)、`controlNodes` (12)、`webSession` (10)。
 
 ---
 
@@ -335,7 +335,7 @@ try {
 
 ---
 
-## 4. `browser` 命名空间（56 项）
+## 4. `browser` 命名空间（64 项）
 
 需声明 `"browser"`。所有方法均通过可选的 `node` 对象（`ControlNode`，如省略则回退读取当前运行线程绑定的活动浏览器节点）定位目标控制节点。全量清空整个浏览器档案的 `ClearWebSession` 仅在底座档案管理中执行；插件按明确域名清理站点数据请使用 `browser.clearCookies` / `browser.removeLocalStorage` / `webSession.saveWithRemovedSites`，且全部操作严格受 `ownerScope` 租户隔离约束。
 
@@ -407,7 +407,21 @@ try {
   - 列表查询：`am.browser.addons.call({ node?, action: 'list'; types?: string[]; includeBuiltins?: boolean })` -> `BrowserAddonInfo[]`
   - 启停扩展：`am.browser.addons.call({ node?, action: 'setEnabled'; addonId: string; enabled: boolean })` -> `BrowserAddonInfo`
 
-- **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`INVALID_PROXY_REF`
+### 通用网络响应捕获、只读 Frame 与受控主世界原语（8 项，Agent Hub v14）
+> Agent Hub v14 已彻底移除写死页面导航与点击流程的旧版 `capture_hcaptcha_dataset` / `read_hcaptcha_dataset_chunk` / `release_hcaptcha_dataset_capture`，统一收敛为以下 8 项站点无关通用原语，由工作流在已打开或新建的页面上自行编排：
+
+- `browser.networkCapture.start`：`am.browser.networkCapture.start({ node?, request: { rules: Array<{ hostContains?: string; pathContains?: string; pathSuffixes?: string[]; mimeTypes?: string[] }>; maxResources?: number; maxTotalBytes?: number } })` -> `{ captureId: string }`（按规则订阅 `network.responseCompleted` 并落盘至 Agent 临时目录；不主动触发任何导航或页面交互）
+- `browser.networkCapture.list`：`am.browser.networkCapture.list({ node?, request: { captureId: string; stop?: boolean } })` -> `{ captureId: string; active: boolean; error?: string; resources: Array<{ resourceId: string; requestId: string; contextId: string; url: string; method: string; status: number; completed: boolean; mimeType: string; bytes: number }>; failedUrls?: string[] }`（传 `stop: true` 时停止继续订阅并排空在途正文读取，保留已捕获字节）
+- `browser.networkCapture.readChunk`：`am.browser.networkCapture.readChunk({ node?, request: { captureId: string; resourceId: string; offset: number; limit?: number } })` -> `{ captureId: string; resourceId: string; offset: number; nextOffset: number; totalBytes: number; done: boolean; data: string }`（单块上限 32 KiB 原始字节，`data` 为 Base64）
+- `browser.networkCapture.release`：`am.browser.networkCapture.release({ node?, captureId: string })` -> `{ released: boolean }`（停止订阅并删除对应 Agent 临时目录；节点释放时也会兜底清理）
+- `browser.frames.query`：`am.browser.frames.query({ node?, request: { targetId: string; rootSelector?: string; selectors?: string[]; mediaSelectors?: string[]; includeResources?: boolean } })` -> `{ targetId: string; found: boolean; url: string; baseUri: string; rect?: { x: number; y: number; width: number; height: number }; text: string; selectorCounts: Record<string, number>; selectorTexts: Record<string, string>; media: Array<{ role: string; selector?: string; uri: string }>; resourceUrls?: string[] }`（在目标 frame 隔离沙箱内执行只读结构化查询）
+- `browser.frames.screenshot`：`am.browser.frames.screenshot({ node?, request: { targetId: string; selector?: string; x?: number; y?: number; width?: number; height?: number } })` -> `{ targetId: string; format: string; data: string; width: number; height: number; bytes: number }`（对目标 frame 元素、显式 clip 或整帧截图，返回 PNG Base64 与像素尺寸）
+- `browser.frames.fetch`：`am.browser.frames.fetch({ node?, request: { targetId: string; url: string; credentials?: 'include' | 'same-origin' | 'omit' } })` -> `{ targetId: string; url: string; status: number; ok: boolean; contentType: string }`（校验 `http`/`https` 并在目标 frame 发起真实网络请求，便于由已开启的网络捕获会话按 `requestId` 采集响应字节）
+- `browser.evalMainWorld`：`am.browser.evalMainWorld({ node?, request: { targetId?: string; script: string; args?: unknown; preloadCapture?: { captureId: string; resourceId: string } } })` -> `{ targetId: string; value: unknown }`
+  - 支持通过 `preloadCapture` 直接在 Agent 本地加载已捕获脚本（如 `hsw.js`）进主世界后再执行 `script`，避免大脚本跨网络分块往返。
+  - **权限门禁**：仅放行 **管理员全局插件** 或 **官方仓库来源插件（`sourceKind == "official"`）**；普通用户上传或自定义 URL 安装的插件调用 `browser.evalMainWorld` 或 `browser.executeAction({ commandType: 'eval_main_world' })` 均在宿主机网关层直接返回 `FORBIDDEN`。
+
+- **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`FORBIDDEN`、`INVALID_PROXY_REF`
 
 ```ts
 // 示例：定位 iframe 内的按钮并点击
