@@ -30,13 +30,12 @@ import {
   handleFamilyGroupUpdateMemberStatus,
   handleFamilyGroupUpdateState,
   handleFamilyGroupsList,
+  loadFamilyGroupDoc,
   mutateFamilyGroupDoc,
   recordRemovedMember,
   setManagerCookieExpired,
-  setMemberErrorInGroup,
   taskMemberEmailsFromConfig,
   tryRefreshFamilyGroupDoc,
-  upsertMemberInGroup,
 } from './families.ts';
 import {
   handleOperationLogsList,
@@ -193,6 +192,34 @@ export function handleWorkbenchTick(): TickResult {
   return { sleep: !active };
 }
 
+function taskCompletedCleanly(rawTask: Partial<StoredTaskRecord> | undefined | null): boolean {
+  if (!rawTask || typeof rawTask !== 'object') return false;
+  if (rawTask.status !== TASK_STATUS_COMPLETED) return false;
+  const isFailureKey = (key: string): boolean => {
+    const lower = key.trim().toLowerCase();
+    return lower === 'failure' || lower === 'failed' || lower === 'exception' || lower === 'error';
+  };
+  for (const counters of [rawTask.runStats, rawTask.runSummaryCounters]) {
+    if (!counters || typeof counters !== 'object') continue;
+    for (const [k, v] of Object.entries(counters)) {
+      if (isFailureKey(k) && typeof v === 'number' && v > 0) {
+        return false;
+      }
+    }
+  }
+  if (Array.isArray(rawTask.nodes)) {
+    for (const node of rawTask.nodes) {
+      if (!node || typeof node !== 'object') continue;
+      const status = String(node.status ?? '').trim().toLowerCase();
+      const resultCode = String(node.resultCode ?? '').trim().toLowerCase();
+      if (status === 'failed' || resultCode === 'failure' || resultCode === 'exception') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function handleWorkbenchTaskFinished(req: ActionRequest): void {
   const rawTask = (req.task ?? (req.payload as { task?: unknown } | undefined)?.task ?? req.payload) as
     | Partial<StoredTaskRecord>
@@ -202,7 +229,8 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
 
   const rt = taskRuntimeConfig(rawTask.config);
   if (rt.workflow !== WORKFLOW_FAMILY_PROTOCOL && rt.workflow !== WORKFLOW_PROTOCOL_LOGIN) return;
-  if (rt.workflow === WORKFLOW_PROTOCOL_LOGIN && rawTask.status !== TASK_STATUS_COMPLETED) return;
+  const completedCleanly = taskCompletedCleanly(rawTask);
+  if (rt.workflow === WORKFLOW_PROTOCOL_LOGIN && !completedCleanly) return;
 
   const acc = taskAccountSettings(rawTask.config);
   let managerEmail = '';
@@ -217,7 +245,7 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
   const group = findFamilyGroupByManagerEmail(managerEmail);
   if (!group) return;
 
-  if (rt.workflow === WORKFLOW_PROTOCOL_LOGIN && rawTask.status === TASK_STATUS_COMPLETED) {
+  if (rt.workflow === WORKFLOW_PROTOCOL_LOGIN && completedCleanly) {
     setManagerCookieExpired(group.id, false);
   }
   const taskId = String(rawTask.id ?? '').trim();
@@ -235,7 +263,7 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
 
   if (
     rt.workflow === WORKFLOW_FAMILY_PROTOCOL &&
-    rawTask.status === TASK_STATUS_COMPLETED &&
+    completedCleanly &&
     rt.executionRange === FAMILY_EXECUTION_RANGE_DELETE
   ) {
     try {
@@ -257,38 +285,52 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
     return;
   }
 
-  if (
+  const isRemoveTask =
     rt.workflow === WORKFLOW_FAMILY_PROTOCOL &&
-    rawTask.status === TASK_STATUS_COMPLETED &&
-    rt.executionRange === FAMILY_EXECUTION_RANGE_REMOVE
-  ) {
-    const removedEmails = taskMemberEmailsFromConfig(rawTask.config);
+    completedCleanly &&
+    rt.executionRange === FAMILY_EXECUTION_RANGE_REMOVE;
+  const beforeRemoveSnapshot = new Map<string, { email: string; kind: string }>();
+  if (isRemoveTask) {
+    const targetSet = new Set(
+      taskMemberEmailsFromConfig(rawTask.config)
+        .map((em) => em.trim().toLowerCase())
+        .filter(Boolean),
+    );
     try {
-      mutateFamilyGroupDoc(group.id, (doc) => {
-        for (const em of removedEmails) {
-          recordRemovedMember(doc, em, 'member', '踢出');
-        }
-      });
+      const preDoc = loadFamilyGroupDoc(group.id);
+      for (const m of preDoc.members) {
+        const key = String(m.email ?? '').trim().toLowerCase();
+        if (!key || !targetSet.has(key)) continue;
+        if (m.isManager || key === String(preDoc.managerEmail ?? '').trim().toLowerCase()) continue;
+        beforeRemoveSnapshot.set(key, { email: key, kind: String(m.kind ?? '').trim() || 'member' });
+      }
     } catch {
-      // ignore
+      // ignore snapshot failure
     }
   }
 
   try {
-    tryRefreshFamilyGroupDoc(group.id, '', '', false);
-  } catch {
-    if (
-      rt.workflow === WORKFLOW_FAMILY_PROTOCOL &&
-      rawTask.status === TASK_STATUS_COMPLETED &&
-      rt.executionRange === 'member'
-    ) {
-      const memberEmails = taskMemberEmailsFromConfig(rawTask.config);
-      if (memberEmails.length > 0) {
+    const refreshed = tryRefreshFamilyGroupDoc(group.id, '', '', false);
+    if (isRemoveTask && beforeRemoveSnapshot.size > 0) {
+      const presentRemoteEmails = new Set<string>();
+      for (const m of refreshed.members) {
+        const key = String(m.email ?? '').trim().toLowerCase();
+        if (key && (m.status === 'joined' || m.status === 'invited' || m.status === 'manager')) {
+          presentRemoteEmails.add(key);
+        }
+      }
+      const confirmedRemoved: Array<{ email: string; kind: string }> = [];
+      for (const [key, info] of beforeRemoveSnapshot.entries()) {
+        if (!presentRemoteEmails.has(key)) {
+          confirmedRemoved.push(info);
+        }
+      }
+      if (confirmedRemoved.length > 0) {
         try {
           mutateFamilyGroupDoc(group.id, (doc) => {
-            for (const em of memberEmails) {
-              upsertMemberInGroup(doc, em, 'member', 'joined', '', taskId, sessionId);
-              setMemberErrorInGroup(doc, em, '');
+            for (const item of confirmedRemoved) {
+              const reason = item.kind.toLowerCase() === 'invitation' ? '撤回邀请' : '踢出';
+              recordRemovedMember(doc, item.email, item.kind, reason);
             }
           });
         } catch {
@@ -296,5 +338,7 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
         }
       }
     }
+  } catch {
+    // Do not fabricate joined/removed status when remote refresh fails.
   }
 }

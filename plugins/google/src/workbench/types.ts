@@ -78,6 +78,7 @@ export interface FamilyMemberDoc {
   twoFactor?: string;
   kind: string;
   status: string;
+  displayStatus?: 'failed';
   antigravityStatus?: string;
   isManager?: boolean;
   inviteLink?: string;
@@ -245,6 +246,7 @@ export interface OperationLogListResponse {
   page: number;
   pageSize: number;
   totalPages: number;
+  actions: string[];
 }
 
 export interface WorkspaceTeamMemberDoc {
@@ -409,6 +411,7 @@ export interface IntakePushDoc {
   siteAccountId: string;
   email: string;
   status: string;
+  authRetryable?: boolean;
   requestId?: string;
   jobId?: string;
   proxyId?: string;
@@ -439,4 +442,5 @@ export interface IntakePushInput {
   rt: string;
   proxyId: string;
   proxyUrl: string;
+  requestId?: string;
 }

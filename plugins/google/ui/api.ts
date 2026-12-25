@@ -1,10 +1,6 @@
 import { bridge } from './src/bridge';
 
-export class ModuleActionError extends Error {
-  status = 0;
-  code = '';
-  details?: unknown;
-}
+export { ModuleActionError } from './src/types';
 
 export function googleAction<T>(action: string, payload: unknown = {}): Promise<T> {
   return bridge.pluginAction<T>(action, payload);

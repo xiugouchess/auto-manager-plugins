@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { notify } from '../notifications';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction } from './api';
@@ -43,16 +43,28 @@ export function GoogleWorkbenchPage() {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const effectiveProxyMode = isAdmin ? proxyMode : canUseResin && proxyMode === 'resin' ? 'resin' : 'manual';
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy) {
+      return;
+    }
+    const submittedMode = mode;
     setBusy(true);
     setError('');
     try {
       await googleAction('jobs/submit', {
-        mode,
+        mode: submittedMode,
         accountsText,
         checkRegion,
         checkGcp,
@@ -70,20 +82,39 @@ export function GoogleWorkbenchPage() {
         resinRegion,
         resinCity,
       });
-      if (mode === 'antigravity_rt') {
-        setAccountsText('');
-      } else {
-        setManagerLine('');
-        setMembersText('');
-      }
-      await bridge.refreshAccountPool();
-      notify.success('已在「谷歌工作台」分组创建并启动任务');
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '操作失败';
       setError(msg);
-      notify.error(msg);
-    } finally {
       setBusy(false);
+      notify.error(msg);
+      return;
+    }
+
+    if (!mountedRef.current) {
+      return;
+    }
+    if (submittedMode === 'antigravity_rt') {
+      setAccountsText('');
+    } else {
+      setManagerLine('');
+      setMembersText('');
+    }
+    notify.success('已在「谷歌工作台」分组创建并启动任务');
+
+    try {
+      await bridge.refreshAccountPool();
+    } catch (refreshErr) {
+      if (!mountedRef.current) {
+        return;
+      }
+      notify.warning(`任务已创建，但账号池刷新失败：${(refreshErr as Error).message || '未知错误'}`);
+    } finally {
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 

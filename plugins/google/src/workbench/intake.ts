@@ -63,7 +63,7 @@ import {
   type IntakeSiteSaveRequest,
 } from './types.ts';
 import {
-  acquireStateLock,
+  acquireRenewableStateLock,
   docDelete,
   docGet,
   docList,
@@ -90,8 +90,8 @@ import {
   TASK_STATUS_RUNNING,
   TASK_STATUS_STOPPING,
   taskWebSessionKey,
-  waitStateLock,
   workbenchActionError,
+  type RenewableStateLockHandle,
   type StoredTaskRecord,
 } from './helpers.ts';
 import {
@@ -327,7 +327,7 @@ function updateIntakeRuntimeStatus(mutate: (st: IntakeRuntimeStatus) => void): v
         ? { ...cur.value }
         : { running: false, lastRunAt: 0, lastTickAt: 0, lastSummary: '', lastError: '' };
     mutate(base);
-    if (stateCas(STATE_KEY_INTAKE_STATUS, cur.exists ? cur.value : null, base, INTAKE_STATUS_TTL_MS)) {
+    if (stateCas(STATE_KEY_INTAKE_STATUS, cur.exists ? cur.value : undefined, base, INTAKE_STATUS_TTL_MS)) {
       return;
     }
   }
@@ -842,7 +842,7 @@ function addIntakeCooldownKey(siteId: string): void {
     const cur = stateGet<string[]>(STATE_KEY_INTAKE_COOLDOWN_KEYS);
     const list = cur.exists && Array.isArray(cur.value) ? cur.value : [];
     if (list.includes(siteId)) return;
-    if (stateCas(STATE_KEY_INTAKE_COOLDOWN_KEYS, cur.exists ? cur.value : null, [...list, siteId], 0)) {
+    if (stateCas(STATE_KEY_INTAKE_COOLDOWN_KEYS, cur.exists ? cur.value : undefined, [...list, siteId], 0)) {
       return;
     }
   }
@@ -1042,8 +1042,13 @@ function intakeRefreshSiteSummary(siteId: string): void {
   saveIntakeSiteDoc(doc);
 }
 
-function lockIntakeSite(siteId: string): () => void {
-  return waitStateLock(STATE_PREFIX_INTAKE_SITE_LOCK + siteId.trim(), INTAKE_SITE_LOCK_TTL_MS);
+function lockIntakeSite(siteId: string, waitTimeoutMs = 5_000): RenewableStateLockHandle {
+  const key = STATE_PREFIX_INTAKE_SITE_LOCK + siteId.trim();
+  const handle = acquireRenewableStateLock(key, INTAKE_SITE_LOCK_TTL_MS, waitTimeoutMs);
+  if (!handle.acquired) {
+    throw workbenchActionError('CONFLICT', `站点 ${siteId.trim()} 正在执行其他操作，请稍后重试`);
+  }
+  return handle;
 }
 
 function isIntakeGapFullError(message: string): boolean {
@@ -1097,6 +1102,7 @@ function isIntakeProxyOccupiedError(message: string): boolean {
 }
 
 function shouldRetryFailedIntakePush(doc: IntakePushDoc, currentProxyId: string): boolean {
+  if (doc.authRetryable) return true;
   if (isIntakeAccountAlreadyRecordedError(doc.lastError ?? '')) return false;
   if (isIntakeGapFullError(doc.lastError ?? '')) return true;
   return String(currentProxyId ?? '').trim() !== String(doc.proxyId ?? '').trim();
@@ -1122,16 +1128,27 @@ export function buildIntakePushPlan(
     seen.add(email);
     const key = intakePushKey(sId, email);
     const existing = pushes.get(key);
+    let retryRequestId = '';
     if (existing) {
       if (existing.status === INTAKE_PUSH_STATUS_PUSHED) {
         alreadyPushed.push(email);
         continue;
       }
-      if (existing.status === INTAKE_PUSH_STATUS_QUEUED || existing.status === INTAKE_PUSH_STATUS_PENDING) {
+      if (existing.status === INTAKE_PUSH_STATUS_QUEUED) {
         continue;
       }
-      if (existing.status === INTAKE_PUSH_STATUS_FAILED && !shouldRetryFailedIntakePush(existing, a.proxyId ?? '')) {
-        continue;
+      if (existing.status === INTAKE_PUSH_STATUS_PENDING) {
+        if (String(existing.jobId ?? '').trim() !== '') {
+          continue;
+        }
+        retryRequestId = String(existing.requestId ?? '').trim();
+      } else if (existing.status === INTAKE_PUSH_STATUS_FAILED) {
+        if (!shouldRetryFailedIntakePush(existing, a.proxyId ?? '')) {
+          continue;
+        }
+        if (existing.authRetryable === true) {
+          retryRequestId = String(existing.requestId ?? '').trim();
+        }
       }
     }
     const account = lookup(email);
@@ -1162,7 +1179,13 @@ export function buildIntakePushPlan(
         continue;
       }
     }
-    selected.push({ email, rt, proxyId, proxyUrl });
+    selected.push({
+      email,
+      rt,
+      proxyId,
+      proxyUrl,
+      ...(retryRequestId ? { requestId: retryRequestId } : {}),
+    });
   }
   alreadyPushed.sort();
   return { selected, skipped, alreadyPushed };
@@ -1200,6 +1223,7 @@ function recordIntakePushOutcome(
   return {
     ...doc,
     status: status.trim(),
+    authRetryable: undefined,
     jobId: jobId.trim() || doc.jobId,
     pushId: pushId.trim() || doc.pushId,
     lastError: lastError.trim(),
@@ -1562,12 +1586,14 @@ function runIntakeJobsWithClient(
   sharedClient: ProtocolClientHandle,
   site: IntakeSiteAccountDoc,
   channel: IntakeChannelOption,
+  onRenew?: () => void,
 ): { submittedJobIds: Set<string>; needReconcile: boolean; cookiesDirty: boolean; authErr: unknown } {
   const submittedJobIds = new Set<string>();
   let needReconcile = false;
   let cookiesDirty = false;
 
   try {
+    onRenew?.();
     ensureAvailableProxiesForSite(site.id);
     const assignments = loadIntakeAssignmentDocs();
     const pushDocs = loadIntakePushDocs();
@@ -1611,7 +1637,11 @@ function runIntakeJobsWithClient(
       const triedProxyIds = new Set<string>();
       const triedHosts = new Set<string>();
       for (let attempt = 0; attempt < maxProxySwitchAttempts; attempt++) {
-        const clientSubmissionId = newIntakeUUID();
+        onRenew?.();
+        const clientSubmissionId =
+          attempt === 0 && item.requestId && item.requestId.trim()
+            ? item.requestId.trim()
+            : newIntakeUUID();
         const pendingDoc: IntakePushDoc = {
           key: intakePushKey(site.id, item.email),
           siteAccountId: site.id,
@@ -1639,7 +1669,12 @@ function runIntakeJobsWithClient(
 
         if (submitErr || status < 200 || status >= 300) {
           let message = submitErr ? errorMessage(submitErr) : intakeErrorMessageFromBody(status, respBody, '站点单条 JSON 上号提交失败');
-          let pushStatus = status >= 400 && status < 500 ? INTAKE_PUSH_STATUS_FAILED : INTAKE_PUSH_STATUS_PENDING;
+          const authFailure = isIntakeAuthError(submitErr);
+          let pushStatus = authFailure
+            ? INTAKE_PUSH_STATUS_FAILED
+            : status >= 400 && status < 500
+              ? INTAKE_PUSH_STATUS_FAILED
+              : INTAKE_PUSH_STATUS_PENDING;
           if (isIntakeAccountAlreadyRecordedError(message)) needReconcile = true;
           if (!submitErr && item.proxyId && isIntakeProxyOccupiedError(message)) {
             markIntakeProxyOccupied(item.proxyId, message);
@@ -1654,8 +1689,9 @@ function runIntakeJobsWithClient(
           }
           pendingDoc.status = pushStatus;
           pendingDoc.lastError = message;
+          pendingDoc.authRetryable = authFailure ? true : undefined;
           saveIntakePushDoc(pendingDoc);
-          if (isIntakeAuthError(submitErr)) {
+          if (authFailure) {
             return { submittedJobIds, needReconcile, cookiesDirty, authErr: submitErr };
           }
           recordOperationLog('account-intake/run', item.email, message, 'error', '', '');
@@ -1676,6 +1712,7 @@ function runIntakeJobsWithClient(
           const message = '站点上号提交响应未返回任务 id';
           pendingDoc.status = INTAKE_PUSH_STATUS_PENDING;
           pendingDoc.lastError = message;
+          pendingDoc.authRetryable = undefined;
           saveIntakePushDoc(pendingDoc);
           intakeSetSiteError(site.id, new Error(message));
           return { submittedJobIds, needReconcile, cookiesDirty, authErr: null };
@@ -1699,6 +1736,7 @@ function runIntakeJobsWithClient(
             jobObj = conf.jobObj;
           } catch (confirmErr) {
             if (isIntakeAuthError(confirmErr)) {
+              saveIntakePushDoc(queuedDoc);
               return { submittedJobIds, needReconcile, cookiesDirty, authErr: confirmErr };
             }
             queuedDoc = recordIntakePushOutcome(queuedDoc, INTAKE_PUSH_STATUS_PENDING, jobId, queuedDoc.pushId ?? '', `自动确认重复交付失败：${errorMessage(confirmErr)}`);
@@ -1761,7 +1799,8 @@ function runIntakeJobsWithClient(
   return { submittedJobIds, needReconcile, cookiesDirty, authErr: null };
 }
 
-function runIntakeForSite(site: IntakeSiteAccountDoc): void {
+function runIntakeForSite(site: IntakeSiteAccountDoc, onRenew?: () => void): void {
+  onRenew?.();
   let loaded: ReturnType<typeof intakeLoadSiteOptionsWithClient>;
   try {
     loaded = intakeLoadSiteOptionsWithClient(site);
@@ -1787,12 +1826,51 @@ function runIntakeForSite(site: IntakeSiteAccountDoc): void {
 
   try {
     const { allowed, reason, channel } = shouldSubmitIntake(loaded.options, site.targetChannelName);
+    const hasOrphanPending = loadIntakePushDocs().some(
+      (p) =>
+        p.siteAccountId === site.id &&
+        p.status === INTAKE_PUSH_STATUS_PENDING &&
+        String(p.jobId ?? '').trim() === '',
+    );
+    if (hasOrphanPending) {
+      onRenew?.();
+      try {
+        const preRec = reconcileIntakeSitePushesWithClient(
+          loaded.client,
+          site,
+          channel?.channelKey ?? '',
+          false,
+        );
+        cookiesDirty = cookiesDirty || preRec.cookiesDirty;
+      } catch (recErr) {
+        if (isIntakeAuthError(recErr)) {
+          closeClient();
+          try {
+            intakeRefreshSiteSession(site, recErr);
+            intakeSetSiteUnchecked(site.id);
+          } catch (refreshErr) {
+            intakeSetSiteError(site.id, refreshErr);
+          }
+          return;
+        }
+        recordOperationLog(
+          'account-intake/reconcile',
+          site.id,
+          `对账待确认上号记录失败：${errorMessage(recErr)}`,
+          'warn',
+          '',
+          '',
+        );
+      }
+    }
+
     let { boundTotal, pushedTotal, unpushedTotal } = loadIntakeSiteProgress(site.id);
 
     let submittedJobIds: Set<string> | undefined;
     let needReconcile = false;
     if (allowed && channel && boundTotal > 0 && unpushedTotal > 0) {
-      const runRes = runIntakeJobsWithClient(loaded.client, site, channel);
+      onRenew?.();
+      const runRes = runIntakeJobsWithClient(loaded.client, site, channel, onRenew);
       submittedJobIds = runRes.submittedJobIds;
       needReconcile = runRes.needReconcile;
       cookiesDirty = cookiesDirty || runRes.cookiesDirty;
@@ -1808,6 +1886,7 @@ function runIntakeForSite(site: IntakeSiteAccountDoc): void {
       }
     }
 
+    onRenew?.();
     try {
       const dirty = pollPendingIntakeJobsWithClient(loaded.client, site, submittedJobIds);
       cookiesDirty = cookiesDirty || dirty;
@@ -1828,6 +1907,7 @@ function runIntakeForSite(site: IntakeSiteAccountDoc): void {
     }
 
     if (needReconcile && !closed && channel) {
+      onRenew?.();
       try {
         const rec = reconcileIntakeSitePushesWithClient(loaded.client, site, channel.channelKey, true);
         cookiesDirty = cookiesDirty || rec.cookiesDirty;
@@ -1854,7 +1934,7 @@ function runIntakeForSite(site: IntakeSiteAccountDoc): void {
   }
 }
 
-function runIntakeOnce(): void {
+function runIntakeOnce(onRunRenew?: () => void): void {
   let sites: IntakeSiteAccountDoc[];
   try {
     sites = loadIntakeSiteDocs();
@@ -1866,11 +1946,23 @@ function runIntakeOnce(): void {
   }
   for (const site of sites) {
     if (!site.enabled) continue;
-    const unlock = lockIntakeSite(site.id);
+    onRunRenew?.();
+    let siteLock: RenewableStateLockHandle;
     try {
-      runIntakeForSite(site);
+      siteLock = lockIntakeSite(site.id, 0);
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && String((err as { code?: unknown }).code ?? '') === 'CONFLICT') {
+        continue;
+      }
+      throw err;
+    }
+    try {
+      runIntakeForSite(site, () => {
+        onRunRenew?.();
+        siteLock.renew();
+      });
     } finally {
-      unlock();
+      siteLock.release();
     }
   }
   const nowMs = nowUnixMs();
@@ -1895,14 +1987,14 @@ export function runIntakeTickMode(automatic: boolean): boolean {
       return false;
     }
   }
-  const lock = acquireStateLock(STATE_KEY_INTAKE_RUN_LOCK, INTAKE_RUN_LOCK_TTL_MS);
+  const lock = acquireRenewableStateLock(STATE_KEY_INTAKE_RUN_LOCK, INTAKE_RUN_LOCK_TTL_MS, 0);
   if (!lock.acquired) return true;
   try {
     updateIntakeRuntimeStatus((st) => {
       st.running = true;
     });
     try {
-      runIntakeOnce();
+      runIntakeOnce(() => lock.renew());
     } finally {
       updateIntakeRuntimeStatus((st) => {
         st.running = false;
@@ -2056,7 +2148,7 @@ export function handleIntakeSitesListWithState(): Record<string, unknown> {
 export function handleIntakeSitesSave(payload: unknown): Record<string, unknown> {
   const req = parsePayload<IntakeSiteSaveRequest>(payload);
   const siteId = String(req.id ?? '').trim() || newDocID('intake');
-  const unlock = lockIntakeSite(siteId);
+  const siteLock = lockIntakeSite(siteId);
   try {
     const existing = loadIntakeSiteDoc(siteId);
     const reqUser = String(req.username ?? '').trim();
@@ -2099,9 +2191,12 @@ export function handleIntakeSitesSave(payload: unknown): Record<string, unknown>
       try {
         if (credentialsChanged) {
           clearIntakeRefreshCooldown(doc.id);
+          siteLock.renew();
           intakeLoginWithBrowser(doc.id, doc.password);
+          siteLock.renew();
           options = intakeFetchOptions(doc.id);
         } else {
+          siteLock.renew();
           options = intakeLoadSiteOptions(doc);
         }
       } catch (err) {
@@ -2114,6 +2209,7 @@ export function handleIntakeSitesSave(payload: unknown): Record<string, unknown>
       }
       const { allowed, reason, channel } = shouldSubmitIntake(options, doc.targetChannelName);
       try {
+        siteLock.renew();
         syncIntakeSitePushes(doc, channel?.channelKey ?? '', true);
       } catch {
         // ignore push sync warning on save
@@ -2124,7 +2220,7 @@ export function handleIntakeSitesSave(payload: unknown): Record<string, unknown>
     }
     return { item: safeIntakeSiteView(doc) };
   } finally {
-    unlock();
+    siteLock.release();
   }
 }
 
@@ -2132,7 +2228,7 @@ export function handleIntakeSitesDelete(payload: unknown): Record<string, unknow
   const req = parsePayload<{ id?: string }>(payload);
   const id = String(req.id ?? '').trim();
   if (!id) throw new Error('站点账号 ID 不能为空');
-  const unlock = lockIntakeSite(id);
+  const siteLock = lockIntakeSite(id);
   try {
     const existing = loadIntakeSiteDoc(id);
     if (existing) {
@@ -2151,9 +2247,17 @@ export function handleIntakeSitesDelete(payload: unknown): Record<string, unknow
       }
     }
     const deleted = docDelete(id, COLLECTION_INTAKE_SITES);
-    return { deleted };
+    recordOperationLog(
+      'account-intake/sites/delete',
+      existing?.name || id,
+      deleted ? '删除上号站点账号' : '删除上号站点账号（目标已不存在）',
+      deleted ? 'ok' : 'warn',
+      '',
+      '',
+    );
+    return { ok: true, deleted };
   } finally {
-    unlock();
+    siteLock.release();
   }
 }
 
@@ -2161,10 +2265,11 @@ export function handleIntakeSitesCheck(payload: unknown): Record<string, unknown
   const req = parsePayload<{ id?: string }>(payload);
   let site = loadIntakeSiteDoc(String(req.id ?? ''));
   if (!site || !site.id.trim()) throw new Error('上号站点账号不存在');
-  const unlock = lockIntakeSite(site.id);
+  const siteLock = lockIntakeSite(site.id);
   try {
     let options: IntakeOptionsPayload;
     try {
+      siteLock.renew();
       options = intakeLoadSiteOptions(site);
     } catch (err) {
       intakeSetSiteError(site.id, err);
@@ -2172,6 +2277,7 @@ export function handleIntakeSitesCheck(payload: unknown): Record<string, unknown
     }
     const { allowed, reason, channel } = shouldSubmitIntake(options, site.targetChannelName);
     try {
+      siteLock.renew();
       syncIntakeSitePushes(site, channel?.channelKey ?? '', true);
     } catch (err) {
       intakeSetSiteError(site.id, err);
@@ -2188,7 +2294,7 @@ export function handleIntakeSitesCheck(payload: unknown): Record<string, unknown
     site = loadIntakeSiteDoc(site.id) ?? site;
     return { item: safeIntakeSiteView(site), reason, message: summary };
   } finally {
-    unlock();
+    siteLock.release();
   }
 }
 
@@ -2280,7 +2386,15 @@ export function handleIntakeAssignmentsDelete(payload: unknown): Record<string, 
   const prevSiteId = prev ? String(prev.siteAccountId ?? '').trim() : '';
   const deleted = docDelete(intakeAssignmentKey(groupId, email), COLLECTION_INTAKE_ASSIGNMENTS);
   if (prevSiteId) intakeRefreshSiteSummary(prevSiteId);
-  return { deleted };
+  recordOperationLog(
+    'account-intake/assignments/delete',
+    email || groupId,
+    deleted ? '删除上号分配' : '删除上号分配（目标已不存在）',
+    deleted ? 'ok' : 'warn',
+    '',
+    '',
+  );
+  return { ok: true, deleted };
 }
 
 export function handleIntakePushesUpdate(payload: unknown): Record<string, unknown> {
@@ -2290,7 +2404,7 @@ export function handleIntakePushesUpdate(payload: unknown): Record<string, unkno
   if (!siteId || !email) throw new Error('站点账号和邮箱不能为空');
   if (!loadIntakeSiteDoc(siteId)) throw workbenchActionError('NOT_FOUND', '上号站点账号不存在');
 
-  const unlock = lockIntakeSite(siteId);
+  const siteLock = lockIntakeSite(siteId);
   try {
     const key = intakePushKey(siteId, email);
     const pushes = loadIntakePushDocs();
@@ -2310,6 +2424,7 @@ export function handleIntakePushesUpdate(payload: unknown): Record<string, unkno
         if (assign?.proxyId) existing.proxyId = assign.proxyId.trim();
       }
       existing.status = INTAKE_PUSH_STATUS_PUSHED;
+      existing.authRetryable = undefined;
       existing.lastError = '';
       saveIntakePushDoc(existing);
       if (existing.proxyId) markIntakeProxyOccupied(existing.proxyId, `已用于 ${email}`);
@@ -2323,12 +2438,19 @@ export function handleIntakePushesUpdate(payload: unknown): Record<string, unkno
       }
       const deleted = docDelete(intakePushKey(siteId, email), COLLECTION_INTAKE_PUSHES);
       intakeRefreshSiteSummary(siteId);
-      recordOperationLog('account-intake/pushes/update', email, '重置上号状态为待上号', 'ok', '', '');
-      return { deleted };
+      recordOperationLog(
+        'account-intake/pushes/update',
+        email,
+        deleted ? '重置上号状态为待上号' : '重置上号状态为待上号（目标已不存在）',
+        deleted ? 'ok' : 'warn',
+        '',
+        '',
+      );
+      return { ok: true, deleted };
     }
     throw new Error(`不支持的上号状态 ${JSON.stringify(req.status ?? '')}（仅支持 pushed 或重置为空）`);
   } finally {
-    unlock();
+    siteLock.release();
   }
 }
 

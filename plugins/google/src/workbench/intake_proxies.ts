@@ -24,6 +24,7 @@ import {
   nowUnixMs,
   parsePayload,
   recordOperationLog,
+  redactProxyLineForError,
   sha256Hex,
 } from './helpers.ts';
 
@@ -121,14 +122,14 @@ export function parseIntakeProxyLine(raw: string, defaultProtocol: string): Inta
     let parsed: URL;
     try {
       parsed = new URL(line);
-    } catch (err) {
-      throw new Error(`解析代理地址失败: ${String(err)}`);
+    } catch {
+      throw new Error(`解析代理地址失败: ${redactProxyLineForError(line)}`);
     }
     const scheme = normalizeIntakeProxyProtocol(parsed.protocol.replace(/:$/, ''));
     const host = parsed.hostname.trim().replace(/^\[|\]$/g, '');
     const port = Number.parseInt(parsed.port.trim(), 10);
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`代理地址缺少有效主机或端口: ${JSON.stringify(line)}`);
+      throw new Error(`代理地址缺少有效主机或端口: ${JSON.stringify(redactProxyLineForError(line))}`);
     }
     return {
       id: '',
@@ -152,7 +153,7 @@ export function parseIntakeProxyLine(raw: string, defaultProtocol: string): Inta
     const host = parts[0].trim();
     const port = Number.parseInt(parts[1].trim(), 10);
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`代理格式无效（需要 host:port 或 host:port:user:pass）: ${JSON.stringify(line)}`);
+      throw new Error(`代理格式无效（需要 host:port 或 host:port:user:pass）: ${JSON.stringify(redactProxyLineForError(line))}`);
     }
     return { id: '', protocol: proto, host, port, enabled: true, createdAt: 0, updatedAt: 0 };
   }
@@ -160,7 +161,7 @@ export function parseIntakeProxyLine(raw: string, defaultProtocol: string): Inta
     const host = parts[0].trim();
     const port = Number.parseInt(parts[1].trim(), 10);
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`代理格式无效（需要 host:port:user:pass）: ${JSON.stringify(line)}`);
+      throw new Error(`代理格式无效（需要 host:port:user:pass）: ${JSON.stringify(redactProxyLineForError(line))}`);
     }
     return {
       id: '',
@@ -194,7 +195,7 @@ export function parseIntakeProxyLine(raw: string, defaultProtocol: string): Inta
       };
     }
   }
-  throw new Error(`代理格式无效（支持 socks5://、http://、host:port:user:pass 或 host/port/user/pass）: ${JSON.stringify(line)}`);
+  throw new Error(`代理格式无效（支持 socks5://、http://、host:port:user:pass 或 host/port/user/pass）: ${JSON.stringify(redactProxyLineForError(line))}`);
 }
 
 export function loadIntakeProxyDoc(id: string): IntakeProxyDoc | null {
@@ -439,15 +440,24 @@ export function handleIntakeProxiesDelete(payload: unknown): Record<string, unkn
   const id = String(req.id ?? '').trim();
   if (!id) throw new Error('代理 ID 不能为空');
   const deleted = docDelete(id, COLLECTION_INTAKE_PROXIES);
-  for (const a of loadAssignmentsRaw()) {
-    if (String(a.proxyId ?? '').trim() === id) {
-      a.proxyId = '';
-      a.updatedAt = nowUnixMs();
-      docPut(intakeAssignmentKey(a.groupId, a.email), a, COLLECTION_INTAKE_ASSIGNMENTS);
+  if (deleted) {
+    for (const a of loadAssignmentsRaw()) {
+      if (String(a.proxyId ?? '').trim() === id) {
+        a.proxyId = '';
+        a.updatedAt = nowUnixMs();
+        docPut(intakeAssignmentKey(a.groupId, a.email), a, COLLECTION_INTAKE_ASSIGNMENTS);
+      }
     }
   }
-  recordOperationLog('account-intake/proxies/delete', id, '删除上号代理', 'ok', '', '');
-  return { deleted };
+  recordOperationLog(
+    'account-intake/proxies/delete',
+    id,
+    deleted ? '删除上号代理' : '删除上号代理（目标已不存在）',
+    deleted ? 'ok' : 'warn',
+    '',
+    '',
+  );
+  return { ok: true, deleted };
 }
 
 export function handleIntakeProxiesStatus(payload: unknown): Record<string, unknown> {

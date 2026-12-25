@@ -1,11 +1,11 @@
 import { useCurrentUser } from '../authSession';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { formatTime } from '../api';
 import { ModalTitleBar } from '../modalTitleBar';
 import { notify } from '../notifications';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction } from './api';
-import { TaskLogModal } from './taskLogModal';
+import { useOpenTaskLog } from './taskLogModal';
 import {
   antigravityStatusBadgeClass,
   antigravityStatusLabel,
@@ -13,6 +13,15 @@ import {
   type WorkspaceTeamDoc,
   type WorkspaceTeamMemberDoc,
 } from './types';
+import {
+  parseDeleteBooleanResponse,
+  parseResinSubscriptionsResponse,
+  parseTeamCreateUsersResponse,
+  parseTeamDeleteUsersResponse,
+  parseTeamQueueLoginResponse,
+  parseTeamResponse,
+  parseTeamsListResponse,
+} from './viewData';
 
 type ResinSubscriptionOption = {
   id: string;
@@ -21,7 +30,42 @@ type ResinSubscriptionOption = {
 
 type CreateUsersMode = 'prefix' | 'manual';
 
-type TeamEditor = { mode: 'create' } | { mode: 'edit'; team: WorkspaceTeamDoc };
+type TeamEditor =
+  | { mode: 'create'; session: number }
+  | { mode: 'edit'; team: WorkspaceTeamDoc; session: number };
+
+type TeamDraft = {
+  createMode: CreateUsersMode;
+  userPrefix: string;
+  userCount: string;
+  userCountEdited: boolean;
+  userPassword: string;
+  manualUsersText: string;
+  changePwdAtNextLogin: boolean;
+  syncToPool: boolean;
+};
+
+type RemoveTeamTarget = { team: WorkspaceTeamDoc; session: number };
+type DeleteMemberTarget = { team: WorkspaceTeamDoc; member: WorkspaceTeamMemberDoc; session: number };
+type LoginModalTarget = { team: WorkspaceTeamDoc; emails: string[]; session: number };
+
+function defaultUserCountForTeam(team: WorkspaceTeamDoc): string {
+  const remaining = team.maxSeats > 0 ? Math.max(0, team.maxSeats - team.usedSeats) : 4;
+  return String(Math.min(4, Math.max(1, remaining || 1)));
+}
+
+function createDefaultDraft(team?: WorkspaceTeamDoc): TeamDraft {
+  return {
+    createMode: 'prefix',
+    userPrefix: 'team',
+    userCount: team ? defaultUserCountForTeam(team) : '4',
+    userCountEdited: false,
+    userPassword: '',
+    manualUsersText: '',
+    changePwdAtNextLogin: false,
+    syncToPool: true,
+  };
+}
 
 function withWaitLabel(label: string, waiting: boolean): string {
   return waiting ? `${label}（等待）` : label;
@@ -36,11 +80,14 @@ export function GoogleTeamsPage() {
   const proxyModeOptions = isAdmin
     ? PROXY_MODE_OPTIONS
     : PROXY_MODE_OPTIONS.filter((option) => option.value === 'manual' || (canUseResin && option.value === 'resin'));
+
   const [teams, setTeams] = useState<WorkspaceTeamDoc[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [errorByTeam, setErrorByTeam] = useState<Record<string, string>>({});
+  const [draftByTeam, setDraftByTeam] = useState<Record<string, TeamDraft>>({});
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState('');
 
@@ -53,24 +100,12 @@ export function GoogleTeamsPage() {
   const [teamProxyMode, setTeamProxyMode] = useState('none');
   const [teamProxyLine, setTeamProxyLine] = useState('');
 
-  // Inline create child users state (reuses familyPage inline section structure)
-  const [createMode, setCreateMode] = useState<CreateUsersMode>('prefix');
-  const [userPrefix, setUserPrefix] = useState('team');
-  const [userCount, setUserCount] = useState('4');
-  const [userPassword, setUserPassword] = useState('');
-  const [manualUsersText, setManualUsersText] = useState('');
-  const [changePwdAtNextLogin, setChangePwdAtNextLogin] = useState(false);
-  const [syncToPool, setSyncToPool] = useState(true);
-
-  // Confirm modals (matching familyPage pool-modal-compact)
-  const [removeTeamTarget, setRemoveTeamTarget] = useState<WorkspaceTeamDoc | null>(null);
-  const [deleteMemberTarget, setDeleteMemberTarget] = useState<{
-    team: WorkspaceTeamDoc;
-    member: WorkspaceTeamMemberDoc;
-  } | null>(null);
+  // Confirm modals
+  const [removeTeamTarget, setRemoveTeamTarget] = useState<RemoveTeamTarget | null>(null);
+  const [deleteMemberTarget, setDeleteMemberTarget] = useState<DeleteMemberTarget | null>(null);
 
   // Queue login + RT modal
-  const [loginModal, setLoginModal] = useState<{ team: WorkspaceTeamDoc; emails: string[] } | null>(null);
+  const [loginModal, setLoginModal] = useState<LoginModalTarget | null>(null);
   const [antigravityAuth, setAntigravityAuth] = useState(true);
   const [loginAllowSMS, setLoginAllowSMS] = useState(true);
   const [loginProxyMode, setLoginProxyMode] = useState(canUseResin ? 'resin' : 'manual');
@@ -83,34 +118,109 @@ export function GoogleTeamsPage() {
   const [smsMaxPrice, setSmsMaxPrice] = useState('0.05');
   const [concurrency, setConcurrency] = useState('2');
 
-  // Task log modal
-  const [logModal, setLogModal] = useState<{ taskId: string; sessionId?: string; title?: string } | null>(null);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const selectedIdRef = useRef('');
+  const prevTeamIdsRef = useRef<Set<string>>(new Set());
+  const resinSeqRef = useRef(0);
+  const editorSessionRef = useRef(0);
+  const removeSessionRef = useRef(0);
+  const deleteMemberSessionRef = useRef(0);
+  const loginSessionRef = useRef(0);
 
-  const refresh = useCallback(async () => {
-    const res = await googleAction<{ teams: WorkspaceTeamDoc[] }>('teams/list', {});
-    const items = res.teams || [];
-    setTeams(items);
-    setSelectedId((current) => (items.some((item) => item.id === current) ? current : items[0]?.id || ''));
+  const { openTaskLog, logOpenError, clearLogOpenError, retryOpenTaskLog } = useOpenTaskLog();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const refresh = useCallback(async (): Promise<boolean> => {
+    const seq = ++refreshSeqRef.current;
+    try {
+      const raw = await googleAction<unknown>('teams/list', {});
+      const res = parseTeamsListResponse(raw);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return true;
+      }
+      const items = res.teams;
+      const nextIds = new Set(items.map((item) => item.id));
+      const removedIds: string[] = [];
+      for (const prevId of prevTeamIdsRef.current) {
+        if (!nextIds.has(prevId)) {
+          removedIds.push(prevId);
+        }
+      }
+      prevTeamIdsRef.current = nextIds;
+
+      setTeams(items);
+      if (removedIds.length > 0) {
+        setDraftByTeam((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        setErrorByTeam((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+
+      const curSelected = selectedIdRef.current;
+      if (curSelected && !nextIds.has(curSelected)) {
+        setSelectedId('');
+        notify.warning('当前选中的团队已不存在，请重新选择');
+      } else if (!curSelected && items.length > 0 && !hasLoadedRef.current) {
+        setSelectedId(items[0].id);
+      }
+
+      hasLoadedRef.current = true;
+      setLoadError('');
+      setHasLoaded(true);
+      return true;
+    } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return false;
+      }
+      setLoadError((err as Error).message || '加载 Teams 列表失败');
+      return false;
+    } finally {
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshAfterWrite = useCallback(
+    async (actionLabel: string) => {
+      const ok = await refresh();
+      if (!mountedRef.current) { return; }
+      if (!ok) {
+        notify.warning(`${actionLabel}，但刷新列表失败，请稍后重试`);
+      }
+    },
+    [refresh],
+  );
 
   useEffect(() => {
     let disposed = false;
     let timer = 0;
     const poll = async () => {
-      try {
-        await refresh();
-        if (!disposed) {
-          setLoadError('');
-        }
-      } catch (err) {
-        if (!disposed) {
-          setLoadError((err as Error).message || '加载 Teams 列表失败');
-        }
-      } finally {
-        if (!disposed) {
-          setLoading(false);
-          timer = window.setTimeout(() => void poll(), 5000);
-        }
+      await refresh();
+      if (!disposed && mountedRef.current) {
+        timer = window.setTimeout(() => void poll(), 5000);
       }
     };
     void poll();
@@ -121,11 +231,18 @@ export function GoogleTeamsPage() {
   }, [refresh]);
 
   const loadResinSubscriptions = useCallback(async () => {
-    const res = await googleAction<{ subscriptions?: Array<{ id?: string; name?: string }> }>('teams/resin-subscriptions');
-    const list = (res.subscriptions || [])
-      .map((item) => ({ id: (item.id || '').trim(), name: (item.name || item.id || '').trim() }))
-      .filter((item) => item.id);
-    setResinSubOptions(list);
+    const seq = ++resinSeqRef.current;
+    try {
+      const raw = await googleAction<unknown>('teams/resin-subscriptions');
+      const res = parseResinSubscriptionsResponse(raw);
+      if (mountedRef.current && seq === resinSeqRef.current) {
+        setResinSubOptions(res.subscriptions);
+      }
+    } catch {
+      if (mountedRef.current && seq === resinSeqRef.current) {
+        setResinSubOptions([]);
+      }
+    }
   }, []);
 
   const filteredTeams = useMemo(() => {
@@ -143,13 +260,17 @@ export function GoogleTeamsPage() {
     );
   }, [teams, search]);
 
+  // G01: strictly derive activeTeam from filteredTeams
   const activeTeam = useMemo(
-    () => teams.find((item) => item.id === selectedId) || filteredTeams[0] || null,
-    [teams, filteredTeams, selectedId],
+    () => (selectedId ? filteredTeams.find((item) => item.id === selectedId) || null : null),
+    [filteredTeams, selectedId],
+  );
+  const selectedHiddenByFilter = Boolean(
+    selectedId && !activeTeam && teams.some((item) => item.id === selectedId),
   );
 
   const activeTeamId = activeTeam?.id || '';
-  const activeError = (activeTeamId ? errorByTeam[activeTeamId] : '') || loadError;
+  const activeError = activeTeamId ? errorByTeam[activeTeamId] || '' : '';
 
   const setTeamError = (teamId: string, msg: string) => {
     if (!teamId) {
@@ -159,13 +280,31 @@ export function GoogleTeamsPage() {
     setErrorByTeam((prev) => ({ ...prev, [teamId]: msg }));
   };
 
-  useEffect(() => {
-    if (!activeTeam) {
-      return;
-    }
-    const remaining = activeTeam.maxSeats > 0 ? Math.max(0, activeTeam.maxSeats - activeTeam.usedSeats) : 4;
-    setUserCount(String(Math.min(4, Math.max(1, remaining || 1))));
-  }, [activeTeam?.id, activeTeam?.usedSeats, activeTeam?.maxSeats]);
+  const getTeamDraft = useCallback(
+    (team: WorkspaceTeamDoc): TeamDraft => {
+      const existing = draftByTeam[team.id];
+      if (!existing) {
+        return createDefaultDraft(team);
+      }
+      if (!existing.userCountEdited) {
+        return { ...existing, userCount: defaultUserCountForTeam(team) };
+      }
+      return existing;
+    },
+    [draftByTeam],
+  );
+
+  const updateTeamDraft = useCallback((team: WorkspaceTeamDoc, patch: Partial<TeamDraft>) => {
+    setDraftByTeam((prev) => {
+      const base = prev[team.id] ?? createDefaultDraft(team);
+      return { ...prev, [team.id]: { ...base, ...patch } };
+    });
+  }, []);
+
+  const activeDraft = useMemo(
+    () => (activeTeam ? getTeamDraft(activeTeam) : createDefaultDraft()),
+    [activeTeam, getTeamDraft],
+  );
 
   const copyEmail = async (email: string) => {
     try {
@@ -180,125 +319,207 @@ export function GoogleTeamsPage() {
   const effectiveLoginProxyMode = isAdmin ? loginProxyMode : canUseResin && loginProxyMode === 'resin' ? 'resin' : 'manual';
 
   const openCreateTeamModal = () => {
+    const session = ++editorSessionRef.current;
     setEditorError('');
     setTeamName('');
     setAdminEmail('');
     setTeamProxyMode(isAdmin ? 'none' : 'manual');
     setTeamProxyLine('');
-    setTeamEditor({ mode: 'create' });
+    setTeamEditor({ mode: 'create', session });
   };
 
   const openEditTeamModal = (team: WorkspaceTeamDoc) => {
+    const session = ++editorSessionRef.current;
     setEditorError('');
     setTeamName(team.name || '');
     setAdminEmail(team.adminEmail || '');
     setTeamProxyMode(isAdmin ? team.proxyMode || 'none' : canUseResin && team.proxyMode === 'resin' ? 'resin' : 'manual');
     setTeamProxyLine(team.proxyLine || '');
-    setTeamEditor({ mode: 'edit', team });
+    setTeamEditor({ mode: 'edit', team, session });
   };
 
   const handleSaveTeam = async (event: FormEvent) => {
     event.preventDefault();
-    if (!teamEditor) {
+    if (!teamEditor || editorSaving) {
       return;
     }
+    const activeEditor = teamEditor;
     setEditorSaving(true);
     setEditorError('');
-    try {
-      if (teamEditor.mode === 'create') {
-        const proxyMode = effectiveTeamProxyMode;
-        const res = await googleAction<{ team: WorkspaceTeamDoc; refreshed?: boolean; warning?: string }>('teams/create', {
+    if (activeEditor.mode === 'create') {
+      let res: { team: WorkspaceTeamDoc; refreshed?: boolean; warning?: string };
+      try {
+        const raw = await googleAction<unknown>('teams/create', {
           name: teamName.trim(),
           adminEmail: adminEmail.trim(),
-          proxyMode,
+          proxyMode: effectiveTeamProxyMode,
           proxyLine: teamProxyLine.trim(),
         });
-        setTeamEditor(null);
-        await refresh();
-        if (res.team?.id) {
-          setSelectedId(res.team.id);
+        res = parseTeamResponse(raw, 'teams/create');
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
         }
-        if (res.warning) {
-          notify.warning(`团队已添加，但初次协议拉取失败：${res.warning}`);
-        } else {
-          notify.success(`团队 ${res.team.name} 已添加并完成成员/席位同步`);
+        if (editorSessionRef.current === activeEditor.session) {
+          setEditorError((err as Error).message || '保存团队失败');
         }
-      } else {
-        const proxyMode = effectiveTeamProxyMode;
-        await googleAction('teams/update', {
-          id: teamEditor.team.id,
-          name: teamName.trim(),
-          proxyMode,
-          proxyLine: teamProxyLine.trim(),
-        });
-        setTeamEditor(null);
-        await refresh();
-        notify.success('团队配置已更新');
+        setEditorSaving(false);
+        return;
       }
-    } catch (err) {
-      setEditorError((err as Error).message || '保存团队失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setTeamEditor(null);
+      }
+      setTeams((prev) => {
+        const exists = prev.some((item) => item.id === res.team.id);
+        return exists ? prev.map((item) => (item.id === res.team.id ? res.team : item)) : [...prev, res.team];
+      });
+      prevTeamIdsRef.current.add(res.team.id);
+      setSelectedId(res.team.id);
       setEditorSaving(false);
+      if (res.warning) {
+        notify.warning(`团队已添加，但初次协议拉取失败：${res.warning}`);
+      } else {
+        notify.success(`团队 ${res.team.name} 已添加并完成成员/席位同步`);
+      }
+      await refreshAfterWrite('团队已添加');
+      return;
     }
+
+    try {
+      const raw = await googleAction<unknown>('teams/update', {
+        id: activeEditor.team.id,
+        name: teamName.trim(),
+        proxyMode: effectiveTeamProxyMode,
+        proxyLine: teamProxyLine.trim(),
+      });
+      const res = parseTeamResponse(raw, 'teams/update');
+      if (!mountedRef.current) {
+        return;
+      }
+      setTeams((prev) => prev.map((item) => (item.id === res.team.id ? res.team : item)));
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setEditorError((err as Error).message || '保存团队失败');
+      }
+      setEditorSaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (editorSessionRef.current === activeEditor.session) {
+      setTeamEditor(null);
+    }
+    setEditorSaving(false);
+    notify.success('团队配置已更新');
+    await refreshAfterWrite('团队配置已更新');
   };
 
   const handleRefreshTeam = async (team: WorkspaceTeamDoc) => {
+    if (busyKey) {
+      return;
+    }
     setBusyKey(`refresh:${team.id}`);
     setTeamError(team.id, '');
     try {
-      const res = await googleAction<{ team: WorkspaceTeamDoc }>('teams/refresh', { teamId: team.id });
+      const raw = await googleAction<unknown>('teams/refresh', { teamId: team.id });
+      const res = parseTeamResponse(raw, 'teams/refresh');
+      if (!mountedRef.current) {
+        return;
+      }
       setTeams((prev) => prev.map((item) => (item.id === team.id ? res.team : item)));
       notify.success(`已刷新 ${res.team.name}（席位 ${res.team.usedSeats}/${res.team.maxSeats || '?'}）`);
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '刷新团队失败';
       setTeamError(team.id, msg);
       notify.error(msg);
     } finally {
-      setBusyKey('');
+      if (mountedRef.current) {
+        setBusyKey('');
+      }
     }
   };
 
+  const openRemoveTeam = (team: WorkspaceTeamDoc) => {
+    const session = ++removeSessionRef.current;
+    setRemoveTeamTarget({ team, session });
+  };
+
   const confirmRemoveTeamRecord = async () => {
-    if (!removeTeamTarget) {
+    if (!removeTeamTarget || busyKey) {
       return;
     }
     const target = removeTeamTarget;
-    setBusyKey(`remove:${target.id}`);
-    setTeamError(target.id, '');
+    setBusyKey(`remove:${target.team.id}`);
+    setTeamError(target.team.id, '');
+    let deleted = false;
     try {
-      await googleAction('teams/delete', { teamId: target.id });
-      setRemoveTeamTarget(null);
-      await refresh();
-      notify.success('已移除团队记录');
+      const raw = await googleAction<unknown>('teams/delete', { teamId: target.team.id });
+      deleted = parseDeleteBooleanResponse(raw).deleted;
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '移除记录失败';
-      setTeamError(target.id, msg);
-      notify.error(msg);
-    } finally {
+      setTeamError(target.team.id, msg);
       setBusyKey('');
+      notify.error(msg);
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (removeSessionRef.current === target.session) {
+      setRemoveTeamTarget(null);
+    }
+    setDraftByTeam((prev) => {
+      const next = { ...prev };
+      delete next[target.team.id];
+      return next;
+    });
+    if (deleted && selectedIdRef.current === target.team.id) {
+      selectedIdRef.current = '';
+      setSelectedId('');
+    }
+    setBusyKey('');
+    if (deleted) {
+      notify.success('已移除团队记录');
+    } else {
+      notify.warning('目标记录未删除或已不存在，请刷新确认');
+    }
+    await refreshAfterWrite(deleted ? '团队记录已移除' : '删除状态已确认');
   };
 
   const handleCreateUsers = async (event: FormEvent) => {
     event.preventDefault();
-    if (!activeTeam) {
+    if (!activeTeam || busyKey) {
       return;
     }
     const team = activeTeam;
+    const draft = getTeamDraft(team);
     setBusyKey(`create-users:${team.id}`);
     setTeamError(team.id, '');
     try {
       const payload: Record<string, unknown> = {
         teamId: team.id,
-        password: userPassword.trim(),
-        changePasswordAtNextLogin: changePwdAtNextLogin,
-        syncToPool,
+        password: draft.userPassword.trim(),
+        changePasswordAtNextLogin: draft.changePwdAtNextLogin,
+        syncToPool: draft.syncToPool,
       };
-      if (createMode === 'prefix') {
-        payload.prefix = userPrefix.trim();
-        payload.count = Number.parseInt(userCount, 10) || 1;
+      if (draft.createMode === 'prefix') {
+        payload.prefix = draft.userPrefix.trim();
+        payload.count = Number.parseInt(draft.userCount, 10) || 1;
       } else {
-        const rows = manualUsersText
+        const rows = draft.manualUsersText
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter(Boolean)
@@ -313,68 +534,107 @@ export function GoogleTeamsPage() {
           });
         payload.users = rows;
       }
-      const res = await googleAction<{
-        team: WorkspaceTeamDoc;
-        created: Array<{ email: string }>;
-        errors?: string[];
-      }>('teams/create-users', payload);
+      const raw = await googleAction<unknown>('teams/create-users', payload);
+      const res = parseTeamCreateUsersResponse(raw);
+      if (!mountedRef.current) {
+        return;
+      }
       setTeams((prev) => prev.map((item) => (item.id === team.id ? res.team : item)));
-      if (res.errors && res.errors.length > 0) {
-        notify.warning(`已创建 ${res.created.length} 个子号，失败 ${res.errors.length} 个：${res.errors[0]}`);
-      } else {
+      if (draft.createMode === 'manual') {
+        setDraftByTeam((prev) => {
+          const existing = prev[team.id];
+          if (!existing) {
+            return prev;
+          }
+          return { ...prev, [team.id]: { ...existing, manualUsersText: '' } };
+        });
+      }
+
+      const poolSyncErrors = res.created
+        .filter((item) => Boolean(item.poolSyncError))
+        .map((item) => `${item.email}: ${item.poolSyncError}`);
+      const allErrors = [...(res.errors || []), ...poolSyncErrors];
+
+      if (allErrors.length > 0) {
+        notify.warning(
+          `已创建 ${res.created.length} 个子号，异常 ${allErrors.length} 项：${allErrors[0]}`,
+        );
+      } else if (draft.syncToPool) {
         notify.success(
           `成功创建 ${res.created.length} 个子号并同步账号池（当前席位 ${res.team.usedSeats}/${res.team.maxSeats || '?'}）`,
         );
-      }
-      if (createMode === 'manual') {
-        setManualUsersText('');
+      } else {
+        notify.success(
+          `成功创建 ${res.created.length} 个子号（未同步账号池，当前席位 ${res.team.usedSeats}/${res.team.maxSeats || '?'}）`,
+        );
       }
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '创建子号失败';
       setTeamError(team.id, msg);
       notify.error(msg);
     } finally {
-      setBusyKey('');
+      if (mountedRef.current) {
+        setBusyKey('');
+      }
     }
   };
 
+  const openDeleteMember = (team: WorkspaceTeamDoc, member: WorkspaceTeamMemberDoc) => {
+    const session = ++deleteMemberSessionRef.current;
+    setDeleteMemberTarget({ team, member, session });
+  };
+
   const confirmDeleteMember = async () => {
-    if (!deleteMemberTarget) {
+    if (!deleteMemberTarget || busyKey) {
       return;
     }
-    const { team, member } = deleteMemberTarget;
+    const { team, member, session } = deleteMemberTarget;
     setBusyKey(`delete-member:${team.id}:${member.uid}`);
     setTeamError(team.id, '');
     try {
-      const res = await googleAction<{ team: WorkspaceTeamDoc; deleted: string[]; seatReleased: boolean }>(
-        'teams/delete-users',
-        {
-          teamId: team.id,
-          uids: [member.uid],
-          waitSeatRelease: true,
-        },
-      );
+      const raw = await googleAction<unknown>('teams/delete-users', {
+        teamId: team.id,
+        uids: [member.uid],
+        waitSeatRelease: true,
+      });
+      const res = parseTeamDeleteUsersResponse(raw);
+      if (!mountedRef.current) {
+        return;
+      }
       setTeams((prev) => prev.map((item) => (item.id === team.id ? res.team : item)));
-      setDeleteMemberTarget(null);
-      if (res.seatReleased) {
+      if (deleteMemberSessionRef.current === session) {
+        setDeleteMemberTarget(null);
+      }
+      if (res.deleted.length === 0) {
+        notify.warning(`未删除子号 ${member.email}，请刷新确认`);
+      } else if (res.seatReleased) {
         notify.success(`已删除 ${member.email} 且席位已释放（当前 ${res.team.usedSeats}/${res.team.maxSeats || '?'}）`);
       } else {
         notify.warning(`已提交删除 ${member.email}，但席位释放仍在异步同步中，请稍后点「刷新成员与席位」确认`);
       }
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '删除子号失败';
       setTeamError(team.id, msg);
       notify.error(msg);
     } finally {
-      setBusyKey('');
+      if (mountedRef.current) {
+        setBusyKey('');
+      }
     }
   };
 
   const openLoginModal = (team: WorkspaceTeamDoc, emails: string[]) => {
+    const session = ++loginSessionRef.current;
     if (canUseResin) {
       void loadResinSubscriptions();
     }
-    setLoginModal({ team, emails });
+    setLoginModal({ team, emails, session });
     setAntigravityAuth(true);
     setLoginAllowSMS(true);
     setLoginProxyMode(canUseResin ? 'resin' : 'manual');
@@ -384,16 +644,17 @@ export function GoogleTeamsPage() {
 
   const handleQueueLogin = async (event: FormEvent) => {
     event.preventDefault();
-    if (!loginModal) {
+    if (!loginModal || busyKey) {
       return;
     }
-    const targetTeam = loginModal.team;
+    const { team: targetTeam, emails, session } = loginModal;
     setBusyKey(`queue-login:${targetTeam.id}`);
     setTeamError(targetTeam.id, '');
+    let res: { taskId: string; sessionId?: string; emails: string[] };
     try {
-      const res = await googleAction<{ taskId: string; sessionId?: string; emails: string[] }>('teams/queue-login', {
+      const raw = await googleAction<unknown>('teams/queue-login', {
         teamId: targetTeam.id,
-        emails: loginModal.emails,
+        emails,
         antigravityAuth,
         loginAllowSms: loginAllowSMS,
         proxyMode: effectiveLoginProxyMode,
@@ -405,20 +666,29 @@ export function GoogleTeamsPage() {
         smsMaxPrice: smsMaxPrice.trim(),
         concurrency: Number.parseInt(concurrency, 10) || 2,
       });
-      notify.success(`已创建并启动 ${res.emails.length} 个子号的登录取 RT 任务`);
-      setLogModal({
-        taskId: res.taskId,
-        sessionId: res.sessionId,
-        title: `Teams 子号登录取 RT · ${targetTeam.name}`,
-      });
-      setLoginModal(null);
+      res = parseTeamQueueLoginResponse(raw);
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = (err as Error).message || '启动子号登录任务失败';
       setTeamError(targetTeam.id, msg);
-      notify.error(msg);
-    } finally {
       setBusyKey('');
+      notify.error(msg);
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (loginSessionRef.current === session) {
+      setLoginModal(null);
+    }
+    setBusyKey('');
+    notify.success(`已创建并启动 ${res.emails.length} 个子号的登录取 RT 任务`);
+    if (res.taskId) {
+      void openTaskLog(res.taskId, 0);
+    }
+    await refreshAfterWrite('登录取 RT 任务已启动');
   };
 
   const toggleResinSub = (id: string) => {
@@ -466,6 +736,15 @@ export function GoogleTeamsPage() {
                   <span className="mail-spinner" />
                   <strong>加载 Teams 中...</strong>
                 </div>
+              ) : loadError && teams.length === 0 ? (
+                <div className="inbox-state">
+                  <strong>加载 Teams 失败</strong>
+                </div>
+              ) : !hasLoaded ? (
+                <div className="inbox-state">
+                  <span className="mail-spinner" />
+                  <strong>加载 Teams 中...</strong>
+                </div>
               ) : filteredTeams.length === 0 ? (
                 <div className="inbox-state">
                   <strong>{search.trim() ? '未匹配到团队' : '暂无 Workspace Teams'}</strong>
@@ -480,7 +759,6 @@ export function GoogleTeamsPage() {
                       className={`inbox-account-item ${activeTeam?.id === item.id ? 'active' : ''}`}
                       onClick={() => {
                         setSelectedId(item.id);
-                        setManualUsersText('');
                       }}
                     >
                       <span className="google-family-item-title">{item.name || item.adminEmail}</span>
@@ -500,6 +778,29 @@ export function GoogleTeamsPage() {
           </aside>
 
           <section className="inbox-detail-panel google-family-detail">
+            {loadError ? (
+              <div role="alert" className="google-family-banner tone-error">
+                <span>{loadError}</span>
+                <button type="button" className="text-btn" onClick={() => void refresh()}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+
+            {logOpenError ? (
+              <div role="alert" className="google-family-banner tone-error">
+                <span>打开任务日志失败（{logOpenError.taskId}）：{logOpenError.message}</span>
+                <div style={{ display: 'inline-flex', gap: 8 }}>
+                  <button type="button" className="text-btn" onClick={retryOpenTaskLog}>
+                    重试
+                  </button>
+                  <button type="button" className="text-btn danger-text-btn" onClick={clearLogOpenError}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {activeTeam ? (
               <>
                 <div className="google-family-section">
@@ -573,7 +874,7 @@ export function GoogleTeamsPage() {
                         type="button"
                         className="pill-btn danger-pill-btn"
                         disabled={anyBusy}
-                        onClick={() => setRemoveTeamTarget(activeTeam)}
+                        onClick={() => openRemoveTeam(activeTeam)}
                       >
                         移除记录
                       </button>
@@ -682,7 +983,7 @@ export function GoogleTeamsPage() {
                                         type="button"
                                         className="text-btn danger-text-btn"
                                         disabled={anyBusy}
-                                        onClick={() => setDeleteMemberTarget({ team: activeTeam, member })}
+                                        onClick={() => openDeleteMember(activeTeam, member)}
                                       >
                                         {deleting ? '释放中…' : '删除子号'}
                                       </button>
@@ -720,29 +1021,29 @@ export function GoogleTeamsPage() {
                     <div className="pool-tab-row" style={{ gap: 6 }}>
                       <button
                         type="button"
-                        className={`pill-btn ${createMode === 'prefix' ? 'brand-pill-btn' : 'ghost-pill-btn'}`}
-                        onClick={() => setCreateMode('prefix')}
+                        className={`pill-btn ${activeDraft.createMode === 'prefix' ? 'brand-pill-btn' : 'ghost-pill-btn'}`}
+                        onClick={() => updateTeamDraft(activeTeam, { createMode: 'prefix' })}
                       >
                         按前缀批量生成
                       </button>
                       <button
                         type="button"
-                        className={`pill-btn ${createMode === 'manual' ? 'brand-pill-btn' : 'ghost-pill-btn'}`}
-                        onClick={() => setCreateMode('manual')}
+                        className={`pill-btn ${activeDraft.createMode === 'manual' ? 'brand-pill-btn' : 'ghost-pill-btn'}`}
+                        onClick={() => updateTeamDraft(activeTeam, { createMode: 'manual' })}
                       >
                         手动指定列表
                       </button>
                     </div>
                   </div>
 
-                  {createMode === 'prefix' ? (
+                  {activeDraft.createMode === 'prefix' ? (
                     <div className="account-single-grid">
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 10 }}>
                         <label className="task-form-field">
                           <span>邮箱前缀</span>
                           <input
-                            value={userPrefix}
-                            onChange={(e) => setUserPrefix(e.target.value)}
+                            value={activeDraft.userPrefix}
+                            onChange={(e) => updateTeamDraft(activeTeam, { userPrefix: e.target.value })}
                             placeholder="team"
                             required
                             autoComplete="off"
@@ -754,8 +1055,10 @@ export function GoogleTeamsPage() {
                             type="number"
                             min={1}
                             max={activeTeam.maxSeats > 0 ? Math.max(1, activeRemainingSeats) : 10}
-                            value={userCount}
-                            onChange={(e) => setUserCount(e.target.value)}
+                            value={activeDraft.userCount}
+                            onChange={(e) =>
+                              updateTeamDraft(activeTeam, { userCount: e.target.value, userCountEdited: true })
+                            }
                             required
                           />
                         </label>
@@ -763,8 +1066,8 @@ export function GoogleTeamsPage() {
                       <label className="task-form-field">
                         <span>统一初始密码（可选，留空自动生成 16 位强密码）</span>
                         <input
-                          value={userPassword}
-                          onChange={(e) => setUserPassword(e.target.value)}
+                          value={activeDraft.userPassword}
+                          onChange={(e) => updateTeamDraft(activeTeam, { userPassword: e.target.value })}
                           placeholder="留空自动生成强密码"
                           autoComplete="off"
                         />
@@ -776,8 +1079,8 @@ export function GoogleTeamsPage() {
                         <span>子号列表（每行：邮箱或前缀,名,姓,密码；后三项可省略）</span>
                         <textarea
                           rows={3}
-                          value={manualUsersText}
-                          onChange={(e) => setManualUsersText(e.target.value)}
+                          value={activeDraft.manualUsersText}
+                          onChange={(e) => updateTeamDraft(activeTeam, { manualUsersText: e.target.value })}
                           placeholder={'team1,Team,One\nteam2,Team,Two'}
                           required
                           autoComplete="off"
@@ -786,8 +1089,8 @@ export function GoogleTeamsPage() {
                       <label className="task-form-field">
                         <span>统一初始密码（可选，留空自动生成 16 位强密码）</span>
                         <input
-                          value={userPassword}
-                          onChange={(e) => setUserPassword(e.target.value)}
+                          value={activeDraft.userPassword}
+                          onChange={(e) => updateTeamDraft(activeTeam, { userPassword: e.target.value })}
                           placeholder="行内未指定密码时使用此密码或自动生成"
                           autoComplete="off"
                         />
@@ -800,16 +1103,16 @@ export function GoogleTeamsPage() {
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         <input
                           type="checkbox"
-                          checked={!changePwdAtNextLogin}
-                          onChange={(e) => setChangePwdAtNextLogin(!e.target.checked)}
+                          checked={!activeDraft.changePwdAtNextLogin}
+                          onChange={(e) => updateTeamDraft(activeTeam, { changePwdAtNextLogin: !e.target.checked })}
                         />
                         <span>首次登录无需强制改密</span>
                       </label>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         <input
                           type="checkbox"
-                          checked={syncToPool}
-                          onChange={(e) => setSyncToPool(e.target.checked)}
+                          checked={activeDraft.syncToPool}
+                          onChange={(e) => updateTeamDraft(activeTeam, { syncToPool: e.target.checked })}
                         />
                         <span>自动同步写入账号池</span>
                       </label>
@@ -817,7 +1120,7 @@ export function GoogleTeamsPage() {
                     <button
                       type="submit"
                       className="pill-btn brand-pill-btn"
-                      disabled={anyBusy || activeSeatsFull || (createMode === 'manual' && !manualUsersText.trim())}
+                      disabled={anyBusy || activeSeatsFull || (activeDraft.createMode === 'manual' && !activeDraft.manualUsersText.trim())}
                       title={activeSeatsFull ? '席位已满，请先删除旧子号并确认席位释放' : undefined}
                     >
                       {activeCreating ? '创建中…' : '确认创建'}
@@ -825,6 +1128,10 @@ export function GoogleTeamsPage() {
                   </div>
                 </form>
               </>
+            ) : selectedHiddenByFilter ? (
+              <div className="inbox-state">
+                <strong>当前选中项不在筛选结果中，请从左侧重新选择</strong>
+              </div>
             ) : (
               <div className="inbox-state">
                 <strong>选择或新建 Workspace Team 以管理席位与子号</strong>
@@ -835,7 +1142,15 @@ export function GoogleTeamsPage() {
       </section>
 
       {teamEditor ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setTeamEditor(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!editorSaving) {
+              setTeamEditor(null);
+            }
+          }}
+        >
           <form
             autoComplete="off"
             className="pool-modal task-create-modal"
@@ -846,7 +1161,12 @@ export function GoogleTeamsPage() {
           >
             <ModalTitleBar
               title={teamEditor.mode === 'create' ? '新建 Workspace Team' : `编辑 Team 配置 · ${teamEditor.team.name}`}
-              onClose={() => setTeamEditor(null)}
+              disabled={editorSaving}
+              onClose={() => {
+                if (!editorSaving) {
+                  setTeamEditor(null);
+                }
+              }}
             />
             {editorError ? (
               <div role="alert" className="google-family-banner tone-error">
@@ -897,7 +1217,15 @@ export function GoogleTeamsPage() {
               </label>
             ) : null}
             <div className="modal-actions">
-              <button type="button" onClick={() => setTeamEditor(null)} disabled={editorSaving}>
+              <button
+                type="button"
+                disabled={editorSaving}
+                onClick={() => {
+                  if (!editorSaving) {
+                    setTeamEditor(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button type="submit" className="modal-primary-btn" disabled={editorSaving}>
@@ -909,19 +1237,43 @@ export function GoogleTeamsPage() {
       ) : null}
 
       {removeTeamTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setRemoveTeamTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!anyBusy) {
+              setRemoveTeamTarget(null);
+            }
+          }}
+        >
           <div
             className="pool-modal pool-modal-compact"
             role="dialog"
             aria-modal="true"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <ModalTitleBar title="移除 Team 记录" onClose={() => setRemoveTeamTarget(null)} />
+            <ModalTitleBar
+              title="移除 Team 记录"
+              disabled={anyBusy}
+              onClose={() => {
+                if (!anyBusy) {
+                  setRemoveTeamTarget(null);
+                }
+              }}
+            />
             <p className="task-group-delete-text">
-              确认从工作台移除团队记录「{removeTeamTarget.name || removeTeamTarget.adminEmail}」？（仅移除本地工作台记录，不会删除 Google Workspace 中的任何成员）
+              确认从工作台移除团队记录「{removeTeamTarget.team.name || removeTeamTarget.team.adminEmail}」？（仅移除本地工作台记录，不会删除 Google Workspace 中的任何成员）
             </p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setRemoveTeamTarget(null)} disabled={anyBusy}>
+              <button
+                type="button"
+                disabled={anyBusy}
+                onClick={() => {
+                  if (!anyBusy) {
+                    setRemoveTeamTarget(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button
@@ -930,7 +1282,7 @@ export function GoogleTeamsPage() {
                 disabled={anyBusy}
                 onClick={() => void confirmRemoveTeamRecord()}
               >
-                {busyKey === `remove:${removeTeamTarget.id}` ? '移除中…' : '确认移除'}
+                {busyKey === `remove:${removeTeamTarget.team.id}` ? '移除中…' : '确认移除'}
               </button>
             </div>
           </div>
@@ -938,19 +1290,43 @@ export function GoogleTeamsPage() {
       ) : null}
 
       {deleteMemberTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setDeleteMemberTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!anyBusy) {
+              setDeleteMemberTarget(null);
+            }
+          }}
+        >
           <div
             className="pool-modal pool-modal-compact"
             role="dialog"
             aria-modal="true"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <ModalTitleBar title="删除 Workspace 子号" onClose={() => setDeleteMemberTarget(null)} />
+            <ModalTitleBar
+              title="删除 Workspace 子号"
+              disabled={anyBusy}
+              onClose={() => {
+                if (!anyBusy) {
+                  setDeleteMemberTarget(null);
+                }
+              }}
+            />
             <p className="task-group-delete-text">
               确认删除子号「{deleteMemberTarget.member.email}」？删除后系统会自动轮询等待 Google 释放该许可证席位（约 10–25 秒），确认席位释放后才会返回。
             </p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setDeleteMemberTarget(null)} disabled={anyBusy}>
+              <button
+                type="button"
+                disabled={anyBusy}
+                onClick={() => {
+                  if (!anyBusy) {
+                    setDeleteMemberTarget(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button
@@ -967,7 +1343,15 @@ export function GoogleTeamsPage() {
       ) : null}
 
       {loginModal ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setLoginModal(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!anyBusy) {
+              setLoginModal(null);
+            }
+          }}
+        >
           <form
             autoComplete="off"
             className="pool-modal task-create-modal"
@@ -978,7 +1362,12 @@ export function GoogleTeamsPage() {
           >
             <ModalTitleBar
               title={`子号登录取 RT · ${loginModal.team.name}（${loginModal.emails.length} 个）`}
-              onClose={() => setLoginModal(null)}
+              disabled={anyBusy}
+              onClose={() => {
+                if (!anyBusy) {
+                  setLoginModal(null);
+                }
+              }}
             />
             <div className="pool-muted" style={{ marginTop: 0, wordBreak: 'break-all' }}>
               目标子号：{loginModal.emails.join('、')}
@@ -1086,7 +1475,15 @@ export function GoogleTeamsPage() {
             ) : null}
 
             <div className="modal-actions">
-              <button type="button" onClick={() => setLoginModal(null)} disabled={anyBusy}>
+              <button
+                type="button"
+                disabled={anyBusy}
+                onClick={() => {
+                  if (!anyBusy) {
+                    setLoginModal(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button type="submit" className="modal-primary-btn" disabled={anyBusy}>
@@ -1095,18 +1492,6 @@ export function GoogleTeamsPage() {
             </div>
           </form>
         </div>
-      ) : null}
-
-      {logModal ? (
-        <TaskLogModal
-          taskId={logModal.taskId}
-          initialSessionId={logModal.sessionId}
-          title={logModal.title}
-          onClose={() => {
-            setLogModal(null);
-            void refresh();
-          }}
-        />
       ) : null}
     </div>
   );

@@ -1,8 +1,12 @@
 import {
+  runtimeSleep,
   tasksCreateTask,
+  tasksDeleteTask,
   tasksForceStopTask,
   tasksStopTask,
+  upsertGoogleAccount,
 } from '@am/compat';
+import { parseGoogleAccountQuickFill } from '../config/batch_preflight.ts';
 import {
   FAMILY_EXECUTION_RANGE_DELETE,
   FAMILY_EXECUTION_RANGE_MANAGER,
@@ -21,19 +25,24 @@ import {
   WORKFLOW_FAMILY_PROTOCOL,
   WORKFLOW_PROTOCOL_LOGIN,
 } from '../contract.ts';
-import { errorMessage } from '../runtime.ts';
+import { errorMessage, type GoogleAccountRecord } from '../runtime.ts';
 import { ensureFamilyGroupForTask } from './families.ts';
 import {
   checkWorkbenchProxySelection,
   ensureWorkbenchGroup,
+  isCredentialLine,
   latestTaskSessionID,
+  lookupGoogleAccount,
   parseOrResolveAccountLine,
   parsePayload,
+  parsePureEmail,
   recordOperationLog,
   resolveWorkbenchProxyConfig,
   runSafeTasksGet,
   splitNonEmptyLines,
   taskConfigWithSections,
+  TASK_STATUS_RUNNING,
+  TASK_STATUS_STOPPING,
   validateProxyAddress,
   workbenchActionError,
   type StoredTaskRecord,
@@ -74,14 +83,45 @@ export function handleJobsSubmit(payload: unknown): Record<string, unknown> {
       validateProxyAddress(proxyLine);
     }
     const limit = req.proxyUseLimit && req.proxyUseLimit > 0 ? req.proxyUseLimit : 1;
-    const created: StoredTaskRecord[] = [];
+
+    // Phase 1: Pure validation of all accounts and proxies before any mutation.
+    const preparedAccounts: Array<{
+      email: string;
+      upsertPayload?: Record<string, unknown>;
+      taskName: string;
+      proxyCfg: ReturnType<typeof resolveWorkbenchProxyConfig>;
+    }> = [];
     for (let idx = 0; idx < lines.length; idx++) {
-      const { email } = parseOrResolveAccountLine(lines[idx], false);
+      const trimmed = String(lines[idx] ?? '').trim();
+      if (!trimmed) {
+        throw new Error('账号不能为空');
+      }
+      let email = '';
+      let upsertPayload: Record<string, unknown> | undefined;
+      if (isCredentialLine(trimmed)) {
+        const parsed = parseGoogleAccountQuickFill(trimmed);
+        email = String(parsed.email ?? '').trim().toLowerCase();
+        upsertPayload = {
+          email: parsed.email,
+          password: parsed.password,
+          recoveryEmail: parsed.recoveryEmail ?? '',
+          twoFactorSecret: parsed.twoFactorSecret ?? '',
+          phoneNumber: parsed.phoneNumber ?? '',
+          phoneCodeUrl: parsed.phoneCodeUrl ?? '',
+          status: 'normal',
+        };
+      } else {
+        const pureEmail = parsePureEmail(trimmed);
+        const found = lookupGoogleAccount(pureEmail);
+        if (!found || !String(found.email ?? '').trim()) {
+          throw new Error(`账号 ${pureEmail} 不在账号池中，请按 邮箱----密码 格式提供完整凭据`);
+        }
+        email = String(found.email ?? pureEmail).trim().toLowerCase();
+      }
       let manualProxy = '';
       if (String(req.proxyMode ?? '').trim().toLowerCase() === 'manual' && proxyLines.length > 0) {
         manualProxy = proxyLines[Math.floor(idx / limit) % proxyLines.length];
       }
-      const taskName = String(req.name ?? '').trim() || `反重力提RT · ${email}`;
       const proxyCfg = resolveWorkbenchProxyConfig(
         req.proxyMode ?? '',
         manualProxy,
@@ -89,6 +129,57 @@ export function handleJobsSubmit(payload: unknown): Record<string, unknown> {
         req.resinRegion ?? '',
         req.resinCity ?? '',
       );
+      preparedAccounts.push({
+        email,
+        upsertPayload,
+        taskName: String(req.name ?? '').trim() || `反重力提RT · ${email}`,
+        proxyCfg,
+      });
+    }
+
+    // Persist validated credential lines only after the whole batch passes validation.
+    for (const item of preparedAccounts) {
+      if (item.upsertPayload) {
+        const saved = upsertGoogleAccount(item.upsertPayload) as GoogleAccountRecord;
+        item.email = String(saved.email ?? item.email).trim().toLowerCase();
+        if (!String(req.name ?? '').trim()) {
+          item.taskName = `反重力提RT · ${item.email}`;
+        }
+      }
+    }
+
+    // Phase 2A: Create all tasks first; rollback all created tasks if any create fails.
+    const createdTasks: Array<{ email: string; task: StoredTaskRecord }> = [];
+    const createdIds: string[] = [];
+    const rollbackTasks = (startedIds: Set<string>): string[] => {
+      const residualIds: string[] = [];
+      for (const id of createdIds) {
+        try {
+          if (startedIds.has(id)) {
+            tasksForceStopTask(id);
+            let stopped = false;
+            for (let poll = 0; poll < 25; poll++) {
+              const cur = runSafeTasksGet(id);
+              if (!cur || (cur.status !== TASK_STATUS_RUNNING && cur.status !== TASK_STATUS_STOPPING)) {
+                stopped = true;
+                break;
+              }
+              runtimeSleep(20);
+            }
+            if (!stopped) {
+              residualIds.push(id);
+              continue;
+            }
+          }
+          tasksDeleteTask(id);
+        } catch {
+          residualIds.push(id);
+        }
+      }
+      return residualIds;
+    };
+
+    for (const item of preparedAccounts) {
       const cfg = taskConfigWithSections({
         workflow: WORKFLOW_PROTOCOL_LOGIN,
         module: {
@@ -101,21 +192,48 @@ export function handleJobsSubmit(payload: unknown): Record<string, unknown> {
         },
         account: {
           source: 'manual',
-          manualAccounts: [email],
+          manualAccounts: [item.email],
         },
-        proxy: proxyCfg,
+        proxy: item.proxyCfg,
       });
+      try {
+        const t = tasksCreateTask({
+          groupId,
+          name: item.taskName,
+          moduleId: MODULE_GOOGLE,
+          config: cfg,
+        }) as unknown as StoredTaskRecord;
+        if (t?.id) createdIds.push(t.id);
+        createdTasks.push({ email: item.email, task: t });
+      } catch (err) {
+        const residualIds = rollbackTasks(new Set());
+        if (residualIds.length > 0) {
+          throw new Error(`${errorMessage(err)}（回滚失败，残留任务: ${residualIds.join(', ')}）`);
+        }
+        throw err;
+      }
+    }
 
-      const t = tasksCreateTask({
-        groupId,
-        name: taskName,
-        moduleId: MODULE_GOOGLE,
-        config: cfg,
-      }) as unknown as StoredTaskRecord;
-      const started = am.tasks.startTask({ id: t.id, options: { runCount: 1, concurrency: 1 } }) as StoredTaskRecord;
-      const sessionId = latestTaskSessionID(started.id);
-      recordOperationLog('jobs/submit', email, '提交反重力授权任务', 'ok', started.id, sessionId);
-      created.push(started);
+    // Phase 2B: Start all created tasks; rollback unstarted (delete) and started (forceStop + poll + delete) on failure.
+    const startedIds = new Set<string>();
+    const created: StoredTaskRecord[] = [];
+    for (const item of createdTasks) {
+      try {
+        const started = am.tasks.startTask({
+          id: item.task.id,
+          options: { runCount: 1, concurrency: 1 },
+        }) as StoredTaskRecord;
+        startedIds.add(item.task.id);
+        const sessionId = latestTaskSessionID(started.id);
+        recordOperationLog('jobs/submit', item.email, '提交反重力授权任务', 'ok', started.id, sessionId);
+        created.push(started);
+      } catch (err) {
+        const residualIds = rollbackTasks(startedIds);
+        if (residualIds.length > 0) {
+          throw new Error(`${errorMessage(err)}（回滚失败，残留任务: ${residualIds.join(', ')}）`);
+        }
+        throw err;
+      }
     }
     return { tasks: created, groupId };
   }

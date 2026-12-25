@@ -1,3 +1,17 @@
+export class ModuleActionError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+
+  constructor(message: string, status = 0, code = '', details?: unknown) {
+    super(message);
+    this.name = 'ModuleActionError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
 export type WorkbenchMode = 'antigravity_rt' | 'family';
 export type FamilyMode = 'full' | 'manager' | 'member' | 'remove' | 'delete';
 
@@ -9,6 +23,7 @@ export type FamilyMemberDoc = {
   twoFactor?: string;
   kind: string;
   status: string;
+  displayStatus?: 'failed';
   antigravityStatus?: string;
   isManager?: boolean;
   inviteLink?: string;
@@ -87,6 +102,7 @@ export type OperationLogListResponse = {
   page: number;
   pageSize: number;
   totalPages: number;
+  actions?: string[];
 };
 
 export type WorkspaceTeamMemberDoc = {
@@ -241,9 +257,24 @@ export function familyStatusLabel(status?: string): string {
     case 'member':
       return '家庭成员';
     case 'unjoined':
+      return '未加入';
     case 'pending':
     default:
       return '未知';
+  }
+}
+
+export function familyStatusBadgeClass(status?: string): string {
+  switch ((status || '').toLowerCase()) {
+    case 'created':
+      return 'plugin-field-badge tone-success';
+    case 'member':
+      return 'plugin-field-badge tone-info';
+    case 'unjoined':
+      return 'plugin-field-badge tone-warning';
+    case 'pending':
+    default:
+      return 'status-badge';
   }
 }
 

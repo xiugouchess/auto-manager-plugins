@@ -127,6 +127,20 @@ function createStatefulMockHandlers() {
       hit.status = 'stopped';
       return hit;
     },
+    'tasks.forceStopTask': (params) => {
+      const id = (params as { id: string }).id;
+      const hit = tasks.find((t) => t.id === id);
+      if (!hit) throw new Error(`task ${id} not found`);
+      hit.status = 'stopped';
+      return hit;
+    },
+    'tasks.deleteTask': (params) => {
+      const id = (params as { id: string }).id;
+      const idx = tasks.findIndex((t) => t.id === id);
+      if (idx < 0) return { deleted: false };
+      tasks.splice(idx, 1);
+      return { deleted: true };
+    },
     'tasks.snapshot': () => ({ tasks, groups }),
     'tasks.runtimeLogs': () => ({ sessions: [{ id: 'sess-1' }] }),
     'accountPool.findGoogleByEmail': (params) => {
@@ -379,5 +393,593 @@ describe('antigravity, colabauth & workbench actions', () => {
     assert.throws(() => parseAntigravityAppealSubmitOutcome('null'), /非法响应结构/);
     assert.throws(() => parseAntigravityAppealSubmitOutcome('[0]'), /未知或异常 outcome=0/);
     assert.throws(() => parseAntigravityAppealSubmitOutcome('[99]'), /未知或异常 outcome=99/);
+  });
+
+  it('G13 + B2-WB-1: emits structured AUTH_REQUIRED/CREDENTIALS_REQUIRED with details and ADMIN_AUTH_REQUIRED for teams', async () => {
+    const savedSnap = {
+      identity: { seed: 's', deviceId: 'd', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://myaccount.google.com': [{ name: 'SID', value: 'sid' }] },
+      complete: true,
+    };
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'accountPool.findGoogleByEmail': (params) => {
+        const email = String((params as { email?: string }).email ?? '').toLowerCase();
+        if (email === 'mgr@gmail.com' || email === 'admin@example.com') {
+          return {
+            found: true,
+            account: { id: `acc-${email}`, pool: 'google', email, status: 'normal', password: 'pw', pluginData: {} },
+          };
+        }
+        return { found: false, account: { id: '', pool: 'google', email: '', status: '' } };
+      },
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'l1' }),
+      'webSession.load': () => ({ found: false, snapshot: {} }),
+      'webSession.save': () => ({}),
+    };
+
+    await withMockAm(handlers, () => {
+      const fg = googlePlugin.action?.({
+        action: 'family-groups/create',
+        payload: { managerLine: 'mgr@gmail.com', membersText: 'sub1@gmail.com', proxyMode: 'none' },
+      }) as { group: { id: string } };
+
+      // protocol-invite missing cookie -> AUTH_REQUIRED with email + memberEmails
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'family-groups/protocol-invite',
+            payload: { groupId: fg.group.id, memberEmails: ['sub1@gmail.com'] },
+          }),
+        (err: unknown) => {
+          const e = err as { code?: string; details?: { email?: string; memberEmails?: string[] } };
+          assert.equal(e.code, 'AUTH_REQUIRED');
+          assert.equal(e.details?.email, 'mgr@gmail.com');
+          assert.deepEqual(e.details?.memberEmails, ['sub1@gmail.com']);
+          return true;
+        },
+      );
+
+      // Update member to invited (non-staged synthetic fm_* id)
+      googlePlugin.action?.({
+        action: 'family-groups/update-member-status',
+        payload: { groupId: fg.group.id, email: 'sub1@gmail.com', status: 'invited' },
+      });
+
+      // protocol-remove on invited member without cookie -> AUTH_REQUIRED with email + memberEmails
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'family-groups/protocol-remove',
+            payload: { groupId: fg.group.id, memberEmail: 'sub1@gmail.com' },
+          }),
+        (err: unknown) => {
+          const e = err as { code?: string; details?: { email?: string; memberEmails?: string[] } };
+          assert.equal(e.code, 'AUTH_REQUIRED');
+          assert.equal(e.details?.email, 'mgr@gmail.com');
+          assert.deepEqual(e.details?.memberEmails, ['sub1@gmail.com']);
+          return true;
+        },
+      );
+
+      // Missing credentials in pool -> CREDENTIALS_REQUIRED with email
+      const fgNoCred = googlePlugin.action?.({
+        action: 'family-groups/create',
+        payload: { managerLine: 'missing@gmail.com', proxyMode: 'none' },
+      }) as { group: { id: string } };
+      assert.throws(
+        () => googlePlugin.action?.({ action: 'family-groups/dissolve', payload: { groupId: fgNoCred.group.id } }),
+        (err: unknown) => {
+          const e = err as { code?: string; details?: { email?: string } };
+          assert.equal(e.code, 'CREDENTIALS_REQUIRED');
+          assert.equal(e.details?.email, 'missing@gmail.com');
+          return true;
+        },
+      );
+
+      // teams refresh/create-users/delete-users missing cookie -> ADMIN_AUTH_REQUIRED (never UNAUTHORIZED)
+      const teamRes = googlePlugin.action?.({
+        action: 'teams/create',
+        payload: { adminEmail: 'admin@example.com', name: 'T1' },
+      }) as { team: { id: string } };
+
+      for (const [action, payload] of [
+        ['teams/refresh', { teamId: teamRes.team.id }],
+        ['teams/create-users', { teamId: teamRes.team.id, count: 1 }],
+        ['teams/delete-users', { teamId: teamRes.team.id, emails: ['u1@example.com'] }],
+      ] as const) {
+        assert.throws(
+          () => googlePlugin.action?.({ action, payload }),
+          (err: unknown) => {
+            const e = err as { code?: string; details?: { email?: string } };
+            assert.equal(e.code, 'ADMIN_AUTH_REQUIRED');
+            assert.equal(e.details?.email, 'admin@example.com');
+            return true;
+          },
+        );
+      }
+
+      const listed = googlePlugin.action?.({ action: 'teams/list', payload: {} }) as {
+        teams: Array<{ id: string; adminCookieExpired?: boolean }>;
+      };
+      assert.equal(listed.teams[0]?.adminCookieExpired, true);
+    });
+
+    // Also test acquireProtocolClientWithProxy CREDENTIALS_REQUIRED directly
+    const { acquireProtocolClientWithProxy } = await import('../src/workbench/helpers.ts');
+    await withMockAm({ ...handlers, 'webSession.load': () => ({ found: true, snapshot: savedSnap }) }, () => {
+      assert.throws(
+        () => acquireProtocolClientWithProxy('nobody@gmail.com', { mode: 'none', manualProxy: '' }),
+        (err: unknown) => {
+          const e = err as { code?: string; details?: { email?: string } };
+          assert.equal(e.code, 'CREDENTIALS_REQUIRED');
+          assert.equal(e.details?.email, 'nobody@gmail.com');
+          return true;
+        },
+      );
+    });
+  });
+
+  it('G03 + B2-WB-5: missing-record deletes return ok:true, deleted:false, log warn, and keep proxy bindings', async () => {
+    const handlers = createStatefulMockHandlers();
+    await withMockAm(handlers, () => {
+      const site = googlePlugin.action?.({
+        action: 'account-intake/sites/save',
+        payload: { name: 'S1', username: 'u1', password: 'p1', enabled: false },
+      }) as { item: { id: string } };
+      const proxy = googlePlugin.action?.({
+        action: 'account-intake/proxies/save',
+        payload: { line: 'socks5://u:p@1.2.3.4:1080' },
+      }) as { item: { id: string } };
+      googlePlugin.action?.({
+        action: 'account-intake/assignments/save',
+        payload: { groupId: 'fg_1', email: 'sub@gmail.com', siteAccountId: site.item.id, proxyId: proxy.item.id },
+      });
+
+      const dFamily = googlePlugin.action?.({ action: 'family-groups/delete', payload: { groupId: 'nope' } }) as { ok: boolean; deleted: boolean };
+      const dTeam = googlePlugin.action?.({ action: 'teams/delete', payload: { teamId: 'nope' } }) as { ok: boolean; deleted: boolean };
+      const dSite = googlePlugin.action?.({ action: 'account-intake/sites/delete', payload: { id: 'nope' } }) as { ok: boolean; deleted: boolean };
+      const dProxy = googlePlugin.action?.({ action: 'account-intake/proxies/delete', payload: { id: 'nope' } }) as { ok: boolean; deleted: boolean };
+      const dAssign = googlePlugin.action?.({ action: 'account-intake/assignments/delete', payload: { groupId: 'g', email: 'x@y.com' } }) as { ok: boolean; deleted: boolean };
+      const dPush = googlePlugin.action?.({ action: 'account-intake/pushes/update', payload: { siteAccountId: site.item.id, email: 'x@y.com', status: 'reset' } }) as { ok: boolean; deleted: boolean };
+
+      for (const r of [dFamily, dTeam, dSite, dProxy, dAssign, dPush]) {
+        assert.deepEqual(r, { ok: true, deleted: false });
+      }
+
+      const assigns = googlePlugin.action?.({ action: 'account-intake/assignments/list', payload: {} }) as {
+        items: Array<{ proxyId: string }>;
+      };
+      assert.equal(assigns.items[0]?.proxyId, proxy.item.id);
+
+      const logs = googlePlugin.action?.({ action: 'operation-logs/list', payload: { page: 1, pageSize: 50 } }) as {
+        items: Array<{ action: string; status: string }>;
+      };
+      for (const act of [
+        'family-groups/delete',
+        'teams.delete',
+        'account-intake/sites/delete',
+        'account-intake/proxies/delete',
+        'account-intake/assignments/delete',
+        'account-intake/pushes/update',
+      ]) {
+        const entry = logs.items.find((i) => i.action === act);
+        assert.equal(entry?.status, 'warn', `expected warn log for ${act}`);
+      }
+    });
+  });
+
+  it('G08 + G11: operation-logs/list clamps page and pageSize and returns full sorted actions list', async () => {
+    const handlers = createStatefulMockHandlers();
+    await withMockAm(handlers, async () => {
+      const { recordOperationLog, handleOperationLogsList } = await import('../src/workbench/helpers.ts');
+      recordOperationLog('zeta/action', 't1', 's1', 'ok', '', '');
+      recordOperationLog('alpha/action', 't2', 's2', 'ok', '', '');
+      recordOperationLog('alpha/action', 't3', 's3', 'ok', '', '');
+
+      const res = handleOperationLogsList({ page: 99, pageSize: 999, action: 'alpha/action' });
+      assert.equal(res.pageSize, 200);
+      assert.equal(res.totalPages, 1);
+      assert.equal(res.page, 1);
+      assert.equal(res.total, 2);
+      assert.deepEqual(res.actions, ['alpha/action', 'zeta/action']);
+    });
+  });
+
+  it('DS-GA-01 + DS-GA-07: acquireAccounts uses undefined expected on missing key and token-scoped release', async () => {
+    const casExpected: unknown[] = [];
+    const base = createStatefulMockHandlers();
+    const handlers: MockHandlers = {
+      ...base,
+      'state.cas': (params, cap) => {
+        const p = params as { expected?: unknown };
+        casExpected.push(p.expected);
+        return base['state.cas']!(params, cap);
+      },
+    };
+    await withMockAm(handlers, async () => {
+      const { acquireAccounts, listBusyAccountsFromState, STATE_KEY_BUSY_ACCOUNTS } = await import('../src/workbench/helpers.ts');
+      const releaseA = acquireAccounts('alice@gmail.com');
+      assert.equal(casExpected[0], undefined);
+      assert.deepEqual(listBusyAccountsFromState(), ['alice@gmail.com']);
+
+      // Simulate another owner overwriting the lock entry with a new token
+      am.state.set({
+        key: STATE_KEY_BUSY_ACCOUNTS,
+        value: { 'alice@gmail.com': { expiresAt: Date.now() + 60_000, token: 'other-token' } },
+      });
+      releaseA();
+      // Stale holder must not delete the new holder's entry
+      assert.deepEqual(listBusyAccountsFromState(), ['alice@gmail.com']);
+    });
+  });
+
+  it('DS-GA-02: protocol-remove blocks manager, allows pure staged offline, requires remote check for invited synthetic id', async () => {
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'accountPool.findGoogleByEmail': (params) => {
+        const email = String((params as { email?: string }).email ?? '').toLowerCase();
+        return { found: true, account: { id: `acc-${email}`, pool: 'google', email, status: 'normal', pluginData: {} } };
+      },
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'l1' }),
+      'webSession.load': () => ({ found: false, snapshot: {} }),
+    };
+    await withMockAm(handlers, () => {
+      const fg = googlePlugin.action?.({
+        action: 'family-groups/create',
+        payload: { managerLine: 'mgr@gmail.com', membersText: 'staged@gmail.com\ninvited@gmail.com', proxyMode: 'none' },
+      }) as { group: { id: string } };
+
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'family-groups/protocol-remove',
+            payload: { groupId: fg.group.id, memberEmail: 'mgr@gmail.com' },
+          }),
+        (err: unknown) => (err as { code?: string }).code === 'INVALID_ARGUMENT',
+      );
+
+      // Pure staged local entry removes offline without cookie
+      const remStaged = googlePlugin.action?.({
+        action: 'family-groups/protocol-remove',
+        payload: { groupId: fg.group.id, memberEmail: 'staged@gmail.com' },
+      }) as { removedLocally?: boolean; group: { members: Array<{ email: string }> } };
+      assert.equal(remStaged.removedLocally, true);
+      assert.equal(remStaged.group.members.some((m) => m.email === 'staged@gmail.com'), false);
+
+      // Invited synthetic member must NOT be removed offline when cookie is invalid
+      googlePlugin.action?.({
+        action: 'family-groups/update-member-status',
+        payload: { groupId: fg.group.id, email: 'invited@gmail.com', status: 'invited' },
+      });
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'family-groups/protocol-remove',
+            payload: { groupId: fg.group.id, memberEmail: 'invited@gmail.com' },
+          }),
+        (err: unknown) => (err as { code?: string }).code === 'AUTH_REQUIRED',
+      );
+      const detail = googlePlugin.action?.({
+        action: 'family-groups/detail',
+        payload: { groupId: fg.group.id },
+      }) as { group: { members: Array<{ email: string }> } };
+      assert.equal(detail.group.members.some((m) => m.email === 'invited@gmail.com'), true);
+    });
+  });
+
+  it('DS-GA-03: teams create-users rejects missing password when syncToPool is false and surfaces poolSyncError', async () => {
+    const savedSnap = {
+      identity: { seed: 's', deviceId: 'd', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://admin.google.com': [{ name: 'SID', value: 'sid' }] },
+      complete: true,
+    };
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'accountPool.findGoogleByEmail': () => ({
+        found: true,
+        account: { id: 'acc-admin', pool: 'google', email: 'admin@example.com', status: 'normal', pluginData: {} },
+      }),
+      'accountPool.upsertGoogle': () => {
+        throw new Error('pool write denied');
+      },
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'l1' }),
+      'webSession.load': () => ({ found: true, snapshot: savedSnap }),
+      'webSession.save': () => ({}),
+      'protocol.open': () => ({ handle: 'proto_admin' }),
+      'protocol.snapshot': () => savedSnap,
+      'protocol.close': () => ({ closed: true }),
+      'protocol.request': (params) => {
+        const p = params as { method?: string; url?: string };
+        const url = p.url ?? '';
+        if (url.includes('batchexecute')) {
+          const batchResp = ')]}\'\n[["wrb.fr","B4oHCe","[\\"uid_new_1\\"]",null,null,null,"generic"]]\n';
+          return { status: 200, finalUrl: url, headers: {}, bodyBase64: Buffer.from(batchResp, 'utf8').toString('base64'), cookies: [] };
+        }
+        const html = '<html><script>window.WIZ_global_data={"SNlM0e":"xsrf-1","FdrFJe":"f1","cfb2h":"b1","cf2O6c":"C0cust1"};AF_initDataCallback({key: \'ds:11\', hash: \'1\', data:[[[[["01org1"]]]]], sideChannel: {}});</script></html>';
+        return { status: 200, finalUrl: url, headers: {}, bodyBase64: Buffer.from(html, 'utf8').toString('base64'), cookies: [] };
+      },
+    };
+    await withMockAm(handlers, () => {
+      const teamRes = googlePlugin.action?.({
+        action: 'teams/create',
+        payload: { adminEmail: 'admin@example.com', name: 'T1' },
+      }) as { team: { id: string } };
+
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'teams/create-users',
+            payload: { teamId: teamRes.team.id, count: 1, syncToPool: false },
+          }),
+        (err: unknown) => (err as { code?: string }).code === 'INVALID_ARGUMENT',
+      );
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'teams/create-users',
+            payload: { teamId: teamRes.team.id, users: [{ email: 'u1@example.com' }], syncToPool: false },
+          }),
+        (err: unknown) => (err as { code?: string }).code === 'INVALID_ARGUMENT',
+      );
+    });
+  });
+
+  it('DS-GA-04 + B2-WB-4: buildIntakePushPlan retries orphan PENDING and authRetryable FAILED with original requestId', async () => {
+    const { buildIntakePushPlan } = await import('../src/workbench/intake.ts');
+    const assigns = [
+      { groupId: 'g1', email: 'orphan@gmail.com', siteAccountId: 's1', proxyId: 'p1', enabled: true, updatedAt: 1 },
+      { groupId: 'g1', email: 'withjob@gmail.com', siteAccountId: 's1', proxyId: 'p1', enabled: true, updatedAt: 1 },
+      { groupId: 'g1', email: 'authfail@gmail.com', siteAccountId: 's1', proxyId: 'p1', enabled: true, updatedAt: 1 },
+      { groupId: 'g1', email: 'hardfail@gmail.com', siteAccountId: 's1', proxyId: 'p1', enabled: true, updatedAt: 1 },
+    ];
+    const pushes = new Map([
+      ['s1|orphan@gmail.com', { key: 's1|orphan@gmail.com', siteAccountId: 's1', email: 'orphan@gmail.com', status: 'pending', requestId: 'req-orphan', updatedAt: 1 }],
+      ['s1|withjob@gmail.com', { key: 's1|withjob@gmail.com', siteAccountId: 's1', email: 'withjob@gmail.com', status: 'pending', requestId: 'req-job', jobId: 'job-1', updatedAt: 1 }],
+      ['s1|authfail@gmail.com', { key: 's1|authfail@gmail.com', siteAccountId: 's1', email: 'authfail@gmail.com', status: 'failed', authRetryable: true, requestId: 'req-auth', proxyId: 'p1', lastError: 'HTTP 401', updatedAt: 1 }],
+      ['s1|hardfail@gmail.com', { key: 's1|hardfail@gmail.com', siteAccountId: 's1', email: 'hardfail@gmail.com', status: 'failed', requestId: 'req-hard', proxyId: 'p1', lastError: 'bad rt', updatedAt: 1 }],
+    ]);
+    const proxies = new Map([
+      ['p1', { id: 'p1', protocol: 'socks5', host: '1.2.3.4', port: 1080, enabled: true, status: 'available', createdAt: 1, updatedAt: 1 }],
+    ]);
+    const plan = buildIntakePushPlan(assigns, 's1', pushes, proxies, (email) => ({
+      id: `id-${email}`,
+      pool: 'google',
+      email,
+      status: 'normal',
+      pluginData: { google: { antigravity_rt: 'rt-1' } },
+    }));
+    assert.deepEqual(
+      plan.selected.map((x) => ({ email: x.email, requestId: x.requestId })),
+      [
+        { email: 'orphan@gmail.com', requestId: 'req-orphan' },
+        { email: 'authfail@gmail.com', requestId: 'req-auth' },
+      ],
+    );
+  });
+
+  it('DS-GA-05 + B2-WB-2: handleWorkbenchTaskFinished checks taskCompletedCleanly and never fabricates joined', async () => {
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'webSession.load': () => ({ found: false, snapshot: {} }),
+    };
+    await withMockAm(handlers, async () => {
+      const { handleWorkbenchTaskFinished } = await import('../src/workbench/engine.ts');
+      const fg = googlePlugin.action?.({
+        action: 'family-groups/create',
+        payload: { managerLine: 'mgr@gmail.com', membersText: 'sub1@gmail.com', proxyMode: 'none' },
+      }) as { group: { id: string } };
+
+      // Failed node / counter must NOT clear managerCookieExpired
+      googlePlugin.action?.({
+        action: 'family-groups/update-group-state',
+        payload: { groupId: fg.group.id, status: 'created' },
+      });
+      const { setManagerCookieExpired } = await import('../src/workbench/families.ts');
+      setManagerCookieExpired(fg.group.id, true);
+
+      handleWorkbenchTaskFinished({
+        action: 'onTaskFinished',
+        task: {
+          id: 't-fail-1',
+          moduleId: 'google',
+          status: 'completed',
+          config: { runtime: { workflow: 'protocol_login' }, account: { manualAccounts: ['mgr@gmail.com'] } },
+          runStats: { failure: 1 },
+        },
+      } as never);
+      let detail = googlePlugin.action?.({ action: 'family-groups/detail', payload: { groupId: fg.group.id } }) as {
+        group: { managerCookieExpired?: boolean; members: Array<{ email: string; status: string }> };
+      };
+      assert.equal(detail.group.managerCookieExpired, true);
+
+      handleWorkbenchTaskFinished({
+        action: 'onTaskFinished',
+        task: {
+          id: 't-fail-2',
+          moduleId: 'google',
+          status: 'completed',
+          config: { runtime: { workflow: 'protocol_login' }, account: { manualAccounts: ['mgr@gmail.com'] } },
+          nodes: [{ id: 'n1', status: 'failed', resultCode: 'failure' }],
+        },
+      } as never);
+      detail = googlePlugin.action?.({ action: 'family-groups/detail', payload: { groupId: fg.group.id } }) as {
+        group: { managerCookieExpired?: boolean; members: Array<{ email: string; status: string }> };
+      };
+      assert.equal(detail.group.managerCookieExpired, true);
+
+      // Family member task with refresh failure must NOT fabricate 'joined'
+      handleWorkbenchTaskFinished({
+        action: 'onTaskFinished',
+        task: {
+          id: 't-mem-1',
+          moduleId: 'google',
+          status: 'completed',
+          config: {
+            runtime: { workflow: 'family_protocol', executionRange: 'member' },
+            account: { manualAccounts: ['mgr@gmail.com'] },
+            module: { familyMemberAccounts: ['sub1@gmail.com'] },
+          },
+        },
+      } as never);
+      detail = googlePlugin.action?.({ action: 'family-groups/detail', payload: { groupId: fg.group.id } }) as {
+        group: { members: Array<{ email: string; status: string }> };
+      };
+      const sub = detail.group.members.find((m) => m.email === 'sub1@gmail.com');
+      assert.equal(sub?.status, 'staged');
+    });
+  });
+
+  it('DS-GA-06: redactProxyLineForError strips userinfo/query/hash and masks 4-part credentials', async () => {
+    const { redactProxyLineForError, validateProxyAddress } = await import('../src/workbench/helpers.ts');
+    const { parseIntakeProxyLine } = await import('../src/workbench/intake_proxies.ts');
+
+    assert.equal(redactProxyLineForError('socks5://secretUser:secretPass@1.2.3.4:1080?tok=abc#frag'), 'socks5://***@1.2.3.4:1080');
+    assert.equal(redactProxyLineForError('1.2.3.4:99999:secretUser:secretPass'), '1.2.3.4:99999:***');
+    assert.equal(redactProxyLineForError('1.2.3.4/99999/secretUser/secretPass'), '1.2.3.4/99999/***');
+    assert.equal(redactProxyLineForError('1.2.3.4:1080:secretUser'), '1.2.3.4:1080:***');
+    assert.equal(redactProxyLineForError('1.2.3.4:1080:secretUser:pass:extra'), '1.2.3.4:1080:***');
+    assert.equal(redactProxyLineForError('1.2.3.4:1080:secretUser:my@secretPass'), '1.2.3.4:1080:***');
+    assert.equal(redactProxyLineForError('1.2.3.4/1080/secretUser'), '1.2.3.4/1080/***');
+    assert.equal(redactProxyLineForError('bareSecretToken'), '<redacted>');
+
+    assert.throws(
+      () => validateProxyAddress('1.2.3.4:99999:secretUser:secretPass'),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(!msg.includes('secretUser') && !msg.includes('secretPass'));
+        return true;
+      },
+    );
+    assert.throws(
+      () => parseIntakeProxyLine('socks5://secretUser:secretPass@1.2.3.4:99999', 'socks5'),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(!msg.includes('secretUser') && !msg.includes('secretPass'));
+        return true;
+      },
+    );
+  });
+
+  it('DS-GA-08 + B2-WB-5: jobs/submit antigravity_rt validates before upserting and rolls back on create/start failures', async () => {
+    const upsertCalls: string[] = [];
+    const deletedTaskIds: string[] = [];
+    const forceStoppedIds: string[] = [];
+    let failStartSeq = 0;
+
+    const base = createStatefulMockHandlers();
+    const handlers: MockHandlers = {
+      ...base,
+      'accountPool.upsertGoogle': (params) => {
+        const acct = (params as { account?: { email?: string } }).account;
+        upsertCalls.push(String(acct?.email ?? ''));
+        return { email: acct?.email ?? '', id: 'acc-new' };
+      },
+      'tasks.startTask': (params, cap) => {
+        failStartSeq += 1;
+        if (failStartSeq === 2) {
+          throw new Error('boom on start 2');
+        }
+        return base['tasks.startTask']!(params, cap);
+      },
+      'tasks.forceStopTask': (params, cap) => {
+        forceStoppedIds.push(String((params as { id: string }).id));
+        return base['tasks.forceStopTask']!(params, cap);
+      },
+      'tasks.deleteTask': (params, cap) => {
+        deletedTaskIds.push(String((params as { id: string }).id));
+        return base['tasks.deleteTask']!(params, cap);
+      },
+    };
+
+    await withMockAm(handlers, () => {
+      // Phase 1 pure validation: second line invalid -> zero upserts!
+      assert.throws(() =>
+        googlePlugin.action?.({
+          action: 'jobs/submit',
+          payload: {
+            mode: 'antigravity_rt',
+            accountsText: 'new1@gmail.com----pw1\nnot-in-pool@gmail.com',
+            proxyMode: 'none',
+          },
+        }),
+      );
+      assert.equal(upsertCalls.length, 0);
+
+      // Phase 2B startTask failure: task-1 was started -> forceStop + delete; task-2 was not started -> delete
+      assert.throws(
+        () =>
+          googlePlugin.action?.({
+            action: 'jobs/submit',
+            payload: {
+              mode: 'antigravity_rt',
+              accountsText: 'rt@gmail.com\nmgr@gmail.com',
+              proxyMode: 'none',
+            },
+          }),
+        /boom on start 2/,
+      );
+      assert.deepEqual(forceStoppedIds, ['task-1']);
+      assert.deepEqual(deletedTaskIds.sort(), ['task-1', 'task-2']);
+    });
+  });
+
+  it('DS-GA-09 + B2-WB-3: waitStateLock throws on timeout/error and acquireRenewableStateLock supports renew/skip', async () => {
+    const handlers: MockHandlers = {
+      ...createStatefulMockHandlers(),
+      'state.lock': () => ({ token: '', acquired: false }),
+    };
+    await withMockAm(handlers, async () => {
+      const { waitStateLock, acquireRenewableStateLock } = await import('../src/workbench/helpers.ts');
+      assert.throws(
+        () => waitStateLock('doc:fg_1', 1000, 0),
+        (err: unknown) => (err as { code?: string }).code === 'CONFLICT',
+      );
+
+      const lock1 = acquireRenewableStateLock('intake:site:s1', 5_000, 0);
+      assert.equal(lock1.acquired, true);
+      const lock2 = acquireRenewableStateLock('intake:site:s1', 5_000, 0);
+      assert.equal(lock2.acquired, false);
+      lock1.assertHeld();
+      lock1.renew(10_000);
+      lock1.release();
+
+      const lock3 = acquireRenewableStateLock('intake:site:s1', 5_000, 0);
+      assert.equal(lock3.acquired, true);
+      lock3.release();
+    });
+  });
+
+  it('R7-05 + R7-06: normalizeFamilyGroupForView deep-clones and keeps displayStatus failed while save strips it', async () => {
+    const handlers = createStatefulMockHandlers();
+    await withMockAm(handlers, async () => {
+      const { normalizeFamilyGroupForView, saveFamilyGroupDoc, loadFamilyGroupDoc } = await import('../src/workbench/families.ts');
+      const doc = {
+        id: 'fg_r7',
+        name: 'G',
+        managerEmail: 'mgr@gmail.com',
+        status: 'created',
+        familyPlan: 'unknown',
+        usedSlots: 1,
+        remainingSlots: 5,
+        members: [
+          { id: 'fm_1', email: 'f@gmail.com', kind: 'invitation', status: 'failed', updatedAt: 1 },
+        ],
+        removedMembers: [{ id: 'fh_1', email: 'old@gmail.com', kind: 'member', reason: '踢出', removedAt: 1 }],
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      const view = normalizeFamilyGroupForView(doc, {});
+      assert.notEqual(view.members, doc.members);
+      assert.notEqual(view.removedMembers, doc.removedMembers);
+      const failedMember = view.members.find((m) => m.email === 'f@gmail.com');
+      assert.equal(failedMember?.status, 'invited');
+      assert.equal(failedMember?.displayStatus, 'failed');
+
+      saveFamilyGroupDoc(view);
+      const persisted = loadFamilyGroupDoc('fg_r7');
+      const persistedMember = persisted.members.find((m) => m.email === 'f@gmail.com');
+      assert.equal(persistedMember?.displayStatus, undefined);
+    });
   });
 });

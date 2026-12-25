@@ -1,18 +1,19 @@
 import { useCurrentUser } from '../authSession';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { formatTime } from '../api';
 import { ModalTitleBar } from '../modalTitleBar';
 import { notify } from '../notifications';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction, ModuleActionError } from './api';
 import type { IntakeProxy, IntakeSiteAccount } from './intakePage';
-import { TaskLogModal } from './taskLogModal';
+import { useOpenTaskLog } from './taskLogModal';
 import {
   antigravityStatusBadgeClass,
   antigravityStatusLabel,
   AUTO_MEMBER_PROXY_MODE_OPTIONS,
   familyPlanBadgeClass,
   familyPlanLabel,
+  familyStatusBadgeClass,
   familyStatusLabel,
   memberStatusLabel,
   PROXY_MODE_OPTIONS,
@@ -22,12 +23,35 @@ import {
   type FamilyGroupDoc,
   type FamilyMemberDoc,
 } from './types';
+import {
+  parseCheckAntigravityResponse,
+  parseConfirmInviteResponse,
+  parseDeleteBooleanResponse,
+  parseDissolveFamilyResponse,
+  parseFamilyAutoMemberProxySaveResponse,
+  parseFamilyGroupResponse,
+  parseFamilyGroupsListResponse,
+  parseFamilyMemberResponse,
+  parseIntakeAssignmentsListResponse,
+  parseProtocolInviteResponse,
+  parseQueueTaskResponse,
+  type AutoPayAssignment,
+} from './viewData';
 
-type FamilyEditor =
+type FamilyEditorTarget =
   | { kind: 'create' }
   | { kind: 'manager'; groupId: string; reason?: string }
   | { kind: 'member'; groupId: string; email: string; memberId?: string; reason?: string }
   | { kind: 'confirm'; groupId: string; email: string; reason: string };
+
+type FamilyEditor = FamilyEditorTarget & { session: number };
+
+type GroupModalTarget = { group: FamilyGroupDoc; session: number };
+
+type InlineMemberDraft = {
+  membersText: string;
+  memberProxyText: string;
+};
 
 type NoticeBanner = {
   message: string;
@@ -53,21 +77,6 @@ type ConfirmInviteResponse = {
   sessionId?: string;
 };
 
-type AutoPayAssignment = {
-  groupId: string;
-  groupKey?: string;
-  email: string;
-  siteAccountId: string;
-  proxyId?: string;
-  enabled: boolean;
-  updatedAt: number;
-  pushStatus?: string;
-  jobId?: string;
-  pushId?: string;
-  lastError?: string;
-  pushUpdatedAt?: number;
-};
-
 function autoPayPushMeta(pushStatus?: string): { label: string; className: string } {
   switch ((pushStatus || '').toLowerCase()) {
     case 'pushed':
@@ -84,7 +93,9 @@ function autoPayPushMeta(pushStatus?: string): { label: string; className: strin
   }
 }
 
-type AutoPayEditor = { groupId: string; email: string; groupName: string };
+type AutoPayEditor = { groupId: string; email: string; groupName: string; session: number };
+
+const EMPTY_INLINE_DRAFT: InlineMemberDraft = { membersText: '', memberProxyText: '' };
 
 function normalizeAccountEmail(email?: string): string {
   return (email || '').trim().toLowerCase();
@@ -141,6 +152,10 @@ function isRealGoogleId(id?: string): boolean {
   return Boolean(trimmed && !trimmed.startsWith('fm_') && !trimmed.startsWith('mgr_'));
 }
 
+function isMemberFailed(member: FamilyMemberDoc, status: 'staged' | 'invited' | 'joined'): boolean {
+  return (member.status || '').toLowerCase() === 'failed' || (status !== 'joined' && member.displayStatus === 'failed');
+}
+
 export function GoogleFamilyPage() {
   const currentUser = useCurrentUser();
   const isAdmin = currentUser.role === 'admin';
@@ -151,6 +166,7 @@ export function GoogleFamilyPage() {
   const [selectedId, setSelectedId] = useState('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [localBusyAccounts, setLocalBusyAccounts] = useState<Record<string, number>>({});
   const [serverBusyAccounts, setServerBusyAccounts] = useState<string[]>([]);
   const [editorSaving, setEditorSaving] = useState(false);
@@ -162,12 +178,11 @@ export function GoogleFamilyPage() {
   const [stagingGroupIds, setStagingGroupIds] = useState<Record<string, boolean>>({});
   const [stoppingTaskIds, setStoppingTaskIds] = useState<Record<string, boolean>>({});
   const [loadError, setLoadError] = useState('');
+  const [autoPayLoadError, setAutoPayLoadError] = useState('');
   const [errorByGroup, setErrorByGroup] = useState<Record<string, string>>({});
   const [noticeByGroup, setNoticeByGroup] = useState<Record<string, NoticeBanner | null>>({});
   const [rejectedByGroup, setRejectedByGroup] = useState<Record<string, Record<string, string> | null>>({});
-
-  const [inlineMembersText, setInlineMembersText] = useState('');
-  const [inlineMemberProxyText, setInlineMemberProxyText] = useState('');
+  const [inlineDraftByGroup, setInlineDraftByGroup] = useState<Record<string, InlineMemberDraft>>({});
 
   const [editor, setEditor] = useState<FamilyEditor | null>(null);
   const [groupName, setGroupName] = useState('');
@@ -182,9 +197,8 @@ export function GoogleFamilyPage() {
   const [proxyMode, setProxyMode] = useState(isAdmin ? 'none' : 'manual');
   const [proxyLine, setProxyLine] = useState('');
 
-  const [deleteTarget, setDeleteTarget] = useState<FamilyGroupDoc | null>(null);
-  const [dissolveTarget, setDissolveTarget] = useState<FamilyGroupDoc | null>(null);
-  const [logTarget, setLogTarget] = useState<{ taskId: string; sessionId?: string; title?: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<GroupModalTarget | null>(null);
+  const [dissolveTarget, setDissolveTarget] = useState<GroupModalTarget | null>(null);
 
   const [autoMemberProxy, setAutoMemberProxy] = useState<FamilyAutoMemberProxyConfig>({
     mode: 'off',
@@ -202,38 +216,151 @@ export function GoogleFamilyPage() {
   const [autoPaySiteId, setAutoPaySiteId] = useState('');
   const [autoPayProxyId, setAutoPayProxyId] = useState('');
   const [autoPayEnabled, setAutoPayEnabled] = useState(true);
+  const [autoPayLoading, setAutoPayLoading] = useState(false);
+  const [autoPayHasLoaded, setAutoPayHasLoaded] = useState(false);
   const [autoPaySaving, setAutoPaySaving] = useState(false);
   const [autoPayError, setAutoPayError] = useState('');
 
-  const refresh = useCallback(async () => {
-    const payload = await googleAction<{
-      items: FamilyGroupDoc[];
-      autoMemberProxy?: FamilyAutoMemberProxyConfig;
-      busyAccounts?: string[];
-      countryOptions?: FamilyCountryOption[];
-    }>('family-groups/list');
-    const items = payload.items || [];
-    setGroups(items);
-    setServerBusyAccounts(payload.busyAccounts || []);
-    if (payload.autoMemberProxy) {
-      setAutoMemberProxy(payload.autoMemberProxy);
-    }
-    if (Array.isArray(payload.countryOptions) && payload.countryOptions.length > 0) {
-      setCountryOptions(payload.countryOptions);
-    }
-    setSelectedId((current) => (items.some((item) => item.id === current) ? current : items[0]?.id || ''));
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const autoPaySeqRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const selectedIdRef = useRef('');
+  const activeGroupIdRef = useRef('');
+  const prevActiveGroupIdRef = useRef('');
+  const prevGroupIdsRef = useRef<Set<string>>(new Set());
+  const editorSessionRef = useRef(0);
+  const deleteSessionRef = useRef(0);
+  const dissolveSessionRef = useRef(0);
+  const autoProxySessionRef = useRef(0);
+  const autoPaySessionRef = useRef(0);
+
+  const { openTaskLog, logOpenError, clearLogOpenError, retryOpenTaskLog } = useOpenTaskLog();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  const refreshAutoPay = useCallback(async () => {
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const refresh = useCallback(async (): Promise<boolean> => {
+    const seq = ++refreshSeqRef.current;
     try {
-      const payload = await googleAction<{ items?: AutoPayAssignment[]; sites?: IntakeSiteAccount[]; proxies?: IntakeProxy[] }>('account-intake/assignments/list', {});
-      setAutoPayAssignments(payload.items || []);
-      setAutoPaySites(payload.sites || []);
-      setAutoPayProxies(payload.proxies || []);
-    } catch {
-      setAutoPayAssignments([]);
-      setAutoPaySites([]);
-      setAutoPayProxies([]);
+      const raw = await googleAction<unknown>('family-groups/list');
+      const payload = parseFamilyGroupsListResponse(raw);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return true;
+      }
+      const items = payload.items;
+      const nextIds = new Set(items.map((item) => item.id));
+      const removedIds: string[] = [];
+      for (const prevId of prevGroupIdsRef.current) {
+        if (!nextIds.has(prevId)) {
+          removedIds.push(prevId);
+        }
+      }
+      prevGroupIdsRef.current = nextIds;
+
+      setGroups(items);
+      setServerBusyAccounts(payload.busyAccounts || []);
+      if (payload.autoMemberProxy) {
+        setAutoMemberProxy(payload.autoMemberProxy);
+      }
+      if (Array.isArray(payload.countryOptions) && payload.countryOptions.length > 0) {
+        setCountryOptions(payload.countryOptions);
+      }
+      if (removedIds.length > 0) {
+        setInlineDraftByGroup((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        setErrorByGroup((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        setNoticeByGroup((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        setRejectedByGroup((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+
+      const curSelected = selectedIdRef.current;
+      if (curSelected && !nextIds.has(curSelected)) {
+        setSelectedId('');
+        notify.warning('当前选中的家庭组已不存在，请重新选择');
+      } else if (!curSelected && items.length > 0 && !hasLoadedRef.current) {
+        setSelectedId(items[0].id);
+      }
+
+      hasLoadedRef.current = true;
+      setLoadError('');
+      setHasLoaded(true);
+      return true;
+    } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return false;
+      }
+      setLoadError((err as Error).message || '加载家庭组失败');
+      return false;
+    } finally {
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshAfterWrite = useCallback(
+    async (actionLabel: string) => {
+      const ok = await refresh();
+      if (!mountedRef.current) { return; }
+      if (!ok) {
+        notify.warning(`${actionLabel}，但刷新列表失败，请稍后重试`);
+      }
+    },
+    [refresh],
+  );
+
+  const refreshAutoPay = useCallback(async (): Promise<boolean> => {
+    const seq = ++autoPaySeqRef.current;
+    try {
+      const raw = await googleAction<unknown>('account-intake/assignments/list', {});
+      const payload = parseIntakeAssignmentsListResponse(raw);
+      if (!mountedRef.current || seq !== autoPaySeqRef.current) {
+        return true;
+      }
+      setAutoPayAssignments(payload.items);
+      setAutoPaySites(payload.sites);
+      setAutoPayProxies(payload.proxies);
+      setAutoPayLoadError('');
+      setAutoPayHasLoaded(true);
+      return true;
+    } catch (err) {
+      if (!mountedRef.current || seq !== autoPaySeqRef.current) {
+        return false;
+      }
+      setAutoPayLoadError((err as Error).message || '加载自动跑付设置失败');
+      return false;
     }
   }, []);
 
@@ -241,20 +368,9 @@ export function GoogleFamilyPage() {
     let disposed = false;
     let timer = 0;
     const poll = async () => {
-      try {
-        await refresh();
-        if (!disposed) {
-          setLoadError('');
-        }
-      } catch (err) {
-        if (!disposed) {
-          setLoadError((err as Error).message || '加载家庭组失败');
-        }
-      } finally {
-        if (!disposed) {
-          setLoading(false);
-          timer = window.setTimeout(() => void poll(), 3000);
-        }
+      await refresh();
+      if (!disposed && mountedRef.current) {
+        timer = window.setTimeout(() => void poll(), 3000);
       }
     };
     void poll();
@@ -265,9 +381,19 @@ export function GoogleFamilyPage() {
   }, [refresh]);
 
   useEffect(() => {
-    void refreshAutoPay();
-    const timer = window.setInterval(() => void refreshAutoPay(), 5000);
-    return () => window.clearInterval(timer);
+    let disposed = false;
+    let timer = 0;
+    const poll = async () => {
+      await refreshAutoPay();
+      if (!disposed && mountedRef.current) {
+        timer = window.setTimeout(() => void poll(), 5000);
+      }
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
   }, [refreshAutoPay]);
 
   const autoPayKey = (groupId: string, email: string) => `${groupId}:${normalizeAccountEmail(email)}`;
@@ -294,67 +420,137 @@ export function GoogleFamilyPage() {
   );
 
   const openAutoPay = async (groupId: string, email: string, groupName: string) => {
+    const session = ++autoPaySessionRef.current;
+    const cached = autoPayAssignments.find(
+      (item) => item.groupId === groupId && normalizeAccountEmail(item.email) === normalizeAccountEmail(email),
+    );
+    setAutoPaySiteId(cached?.siteAccountId || '');
+    setAutoPayProxyId(cached?.proxyId || '');
+    setAutoPayEnabled(cached ? Boolean(cached.enabled) : true);
+    setAutoPayLoading(true);
     setAutoPayError('');
-    setAutoPayEditor({ groupId, email, groupName });
+    setAutoPayEditor({ groupId, email, groupName, session });
     try {
-      const payload = await googleAction<{ items?: AutoPayAssignment[]; sites?: IntakeSiteAccount[]; proxies?: IntakeProxy[] }>('account-intake/assignments/list', {});
-      const assignments = payload.items || [];
-      const sites = payload.sites || [];
-      const proxies = payload.proxies || [];
-      setAutoPayAssignments(assignments);
-      setAutoPaySites(sites);
-      setAutoPayProxies(proxies);
-      const current = assignments.find((item) => item.groupId === groupId && normalizeAccountEmail(item.email) === normalizeAccountEmail(email));
+      const seq = ++autoPaySeqRef.current;
+      const raw = await googleAction<unknown>('account-intake/assignments/list', {});
+      const payload = parseIntakeAssignmentsListResponse(raw);
+      if (!mountedRef.current || autoPaySessionRef.current !== session || activeGroupIdRef.current !== groupId) {
+        return;
+      }
+      if (seq === autoPaySeqRef.current) {
+        setAutoPayAssignments(payload.items);
+        setAutoPaySites(payload.sites);
+        setAutoPayProxies(payload.proxies);
+        setAutoPayLoadError('');
+      }
+      setAutoPayHasLoaded(true);
+      const current = payload.items.find(
+        (item) => item.groupId === groupId && normalizeAccountEmail(item.email) === normalizeAccountEmail(email),
+      );
       setAutoPaySiteId(current?.siteAccountId || '');
       setAutoPayProxyId(current?.proxyId || '');
       setAutoPayEnabled(current ? Boolean(current.enabled) : true);
     } catch (err) {
-      setAutoPayError((err as Error).message || '读取自动跑付设置失败');
+      if (mountedRef.current && autoPaySessionRef.current === session && activeGroupIdRef.current === groupId) {
+        setAutoPayError((err as Error).message || '读取自动跑付设置失败');
+      }
+    } finally {
+      if (mountedRef.current && autoPaySessionRef.current === session) {
+        setAutoPayLoading(false);
+      }
     }
   };
 
   const saveAutoPay = async (event: FormEvent) => {
     event.preventDefault();
-    if (!autoPayEditor || !autoPaySiteId) {
+    if (!autoPayEditor || autoPayLoading || autoPaySaving) {
+      return;
+    }
+    if (!autoPaySiteId) {
       setAutoPayError('请选择一个站点账号');
       return;
     }
+    const target = autoPayEditor;
     setAutoPaySaving(true);
     setAutoPayError('');
     try {
-      await googleAction('account-intake/assignments/save', {
-        groupId: autoPayEditor.groupId,
-        groupName: autoPayEditor.groupName,
-        email: autoPayEditor.email,
+      await googleAction<unknown>('account-intake/assignments/save', {
+        groupId: target.groupId,
+        groupName: target.groupName,
+        email: target.email,
         siteAccountId: autoPaySiteId,
         proxyId: autoPayProxyId,
         enabled: autoPayEnabled,
       });
-      notify.success('自动跑付设置已保存');
-      setAutoPayEditor(null);
-      await refreshAutoPay();
     } catch (err) {
-      setAutoPayError((err as Error).message || '保存自动跑付设置失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (autoPaySessionRef.current === target.session) {
+        setAutoPayError((err as Error).message || '保存自动跑付设置失败');
+      }
       setAutoPaySaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (autoPaySessionRef.current === target.session) {
+      setAutoPayEditor(null);
+    }
+    setAutoPaySaving(false);
+    notify.success('自动跑付设置已保存');
+    const ok = await refreshAutoPay();
+    if (!mountedRef.current) {
+      return;
+    }
+    if (!ok) {
+      notify.warning('自动跑付设置已保存，但刷新列表失败，请稍后重试');
     }
   };
 
   const clearAutoPay = async () => {
-    if (!autoPayEditor) {
+    if (!autoPayEditor || autoPayLoading || autoPaySaving) {
       return;
     }
+    const target = autoPayEditor;
     setAutoPaySaving(true);
     setAutoPayError('');
+    let deleted = false;
     try {
-      await googleAction('account-intake/assignments/delete', { groupId: autoPayEditor.groupId, email: autoPayEditor.email });
-      notify.success('已清除自动跑付设置');
-      setAutoPayEditor(null);
-      await refreshAutoPay();
+      const raw = await googleAction<unknown>('account-intake/assignments/delete', {
+        groupId: target.groupId,
+        email: target.email,
+      });
+      deleted = parseDeleteBooleanResponse(raw).deleted;
     } catch (err) {
-      setAutoPayError((err as Error).message || '清除自动跑付设置失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (autoPaySessionRef.current === target.session) {
+        setAutoPayError((err as Error).message || '清除自动跑付设置失败');
+      }
       setAutoPaySaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (autoPaySessionRef.current === target.session) {
+      setAutoPayEditor(null);
+    }
+    setAutoPaySaving(false);
+    if (deleted) {
+      notify.success('已清除自动跑付设置');
+    } else {
+      notify.warning('目标记录未删除或已不存在，请刷新确认');
+    }
+    const ok = await refreshAutoPay();
+    if (!mountedRef.current) {
+      return;
+    }
+    if (!ok) {
+      notify.warning('已提交清除，但刷新列表失败，请稍后重试');
     }
   };
 
@@ -370,23 +566,49 @@ export function GoogleFamilyPage() {
   }, [autoPayAssignments, autoPayEditor]);
 
   const updateAutoPayPushStatus = async (status: 'pushed' | '') => {
-    if (!autoPayEditor || !autoPaySiteId) {
+    if (!autoPayEditor || !autoPaySiteId || autoPayLoading || autoPaySaving) {
       return;
     }
+    const target = autoPayEditor;
     setAutoPaySaving(true);
     setAutoPayError('');
+    let resetDeleted: boolean | undefined;
     try {
-      await googleAction('account-intake/pushes/update', {
+      const raw = await googleAction<unknown>('account-intake/pushes/update', {
         siteAccountId: autoPaySiteId,
-        email: autoPayEditor.email,
+        email: target.email,
         status,
       });
-      notify.success(status === 'pushed' ? '已标记为已上号' : '已重置为待上号');
-      await refreshAutoPay();
+      if (status === '') {
+        resetDeleted = parseDeleteBooleanResponse(raw).deleted;
+      }
     } catch (err) {
-      setAutoPayError((err as Error).message || '更新上号状态失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (autoPaySessionRef.current === target.session) {
+        setAutoPayError((err as Error).message || '更新上号状态失败');
+      }
       setAutoPaySaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    setAutoPaySaving(false);
+    if (status === 'pushed') {
+      notify.success('已标记为已上号');
+    } else if (resetDeleted) {
+      notify.success('已重置为待上号');
+    } else {
+      notify.warning('目标记录未删除或已不存在，请刷新确认');
+    }
+    const ok = await refreshAutoPay();
+    if (!mountedRef.current) {
+      return;
+    }
+    if (!ok) {
+      notify.warning('状态已更新，但刷新列表失败，请稍后重试');
     }
   };
 
@@ -448,7 +670,7 @@ export function GoogleFamilyPage() {
     try {
       return await fn();
     } finally {
-      if (keys.length > 0) {
+      if (keys.length > 0 && mountedRef.current) {
         setLocalBusyAccounts((prev) => {
           const next = { ...prev };
           for (const key of keys) {
@@ -488,15 +710,72 @@ export function GoogleFamilyPage() {
     });
   }, [groups, search]);
 
+  // G01: strictly derive activeGroup from filteredGroups
   const activeGroup = useMemo(
-    () => groups.find((item) => item.id === selectedId) || filteredGroups[0] || null,
-    [groups, filteredGroups, selectedId],
+    () => (selectedId ? filteredGroups.find((item) => item.id === selectedId) || null : null),
+    [filteredGroups, selectedId],
+  );
+  const selectedHiddenByFilter = Boolean(
+    selectedId && !activeGroup && groups.some((item) => item.id === selectedId),
   );
 
   const activeGroupId = activeGroup?.id || '';
+
+  useEffect(() => {
+    activeGroupIdRef.current = activeGroupId;
+    if (prevActiveGroupIdRef.current !== activeGroupId) {
+      prevActiveGroupIdRef.current = activeGroupId;
+      if (!editorSaving && editor?.kind !== 'create') {
+        editorSessionRef.current += 1;
+        setEditorLoading(false);
+      }
+      if (!autoPaySaving) {
+        autoPaySessionRef.current += 1;
+        setAutoPayLoading(false);
+      }
+    }
+    if (!editorSaving && editor && editor.kind !== 'create' && editor.groupId !== activeGroupId) {
+      editorSessionRef.current += 1;
+      setRawCreds('');
+      setCardLine('');
+      setEditor(null);
+      setEditorLoading(false);
+    }
+    if (!autoPaySaving && autoPayEditor && autoPayEditor.groupId !== activeGroupId) {
+      autoPaySessionRef.current += 1;
+      setAutoPayEditor(null);
+      setAutoPayLoading(false);
+    }
+  }, [activeGroupId, editor, autoPayEditor, editorSaving, autoPaySaving]);
+
   const activeNotice = activeGroupId ? noticeByGroup[activeGroupId] || null : null;
   const activeRejectedMap = activeGroupId ? rejectedByGroup[activeGroupId] || null : null;
-  const activeError = (activeGroupId ? errorByGroup[activeGroupId] : '') || loadError;
+  const activeError = activeGroupId ? errorByGroup[activeGroupId] || '' : '';
+  const activeInlineDraft = activeGroupId ? inlineDraftByGroup[activeGroupId] || EMPTY_INLINE_DRAFT : EMPTY_INLINE_DRAFT;
+
+  const updateInlineDraft = (groupId: string, patch: Partial<InlineMemberDraft>) => {
+    if (!groupId) {
+      return;
+    }
+    setInlineDraftByGroup((prev) => {
+      const base = prev[groupId] || EMPTY_INLINE_DRAFT;
+      return { ...prev, [groupId]: { ...base, ...patch } };
+    });
+  };
+
+  const clearInlineDraft = (groupId: string) => {
+    if (!groupId) {
+      return;
+    }
+    setInlineDraftByGroup((prev) => {
+      if (!(groupId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[groupId];
+      return next;
+    });
+  };
 
   const setGroupError = (groupId: string, msg: string) => {
     if (!groupId) {
@@ -521,6 +800,7 @@ export function GoogleFamilyPage() {
   };
 
   const openAutoProxyModal = () => {
+    autoProxySessionRef.current += 1;
     setAutoProxyMode(autoMemberProxy.mode || 'off');
     setAutoProxyResidentialOnly(Boolean(autoMemberProxy.resinResidentialOnly));
     setAutoProxyManualLine(autoMemberProxy.manualProxy || '');
@@ -529,28 +809,41 @@ export function GoogleFamilyPage() {
 
   const handleSaveAutoMemberProxy = async (event: FormEvent) => {
     event.preventDefault();
+    if (autoProxySaving) {
+      return;
+    }
     const effectiveMode: FamilyAutoMemberProxyMode =
       autoProxyMode === 'resin' ? (canUseResin ? 'resin' : 'off') : autoProxyMode === 'manual' ? 'manual' : 'off';
     if (isAdmin && effectiveMode === 'manual' && !autoProxyManualLine.trim()) {
       notify.error('手动填写模式下请输入代理地址');
       return;
     }
+    const session = autoProxySessionRef.current;
     setAutoProxySaving(true);
     try {
-      const res = await googleAction<{ config: FamilyAutoMemberProxyConfig }>('family-groups/auto-member-proxy/save', {
+      const raw = await googleAction<unknown>('family-groups/auto-member-proxy/save', {
         mode: effectiveMode,
         resinResidentialOnly: canUseResin && effectiveMode === 'resin' ? autoProxyResidentialOnly : false,
         manualProxy: effectiveMode === 'manual' ? autoProxyManualLine.trim() : '',
       });
-      if (res.config) {
-        setAutoMemberProxy(res.config);
+      const res = parseFamilyAutoMemberProxySaveResponse(raw);
+      if (!mountedRef.current) {
+        return;
       }
-      setAutoProxyOpen(false);
+      setAutoMemberProxy(res.config);
+      if (autoProxySessionRef.current === session) {
+        setAutoProxyOpen(false);
+      }
       notify.success('自动子号代理设置已保存');
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
       notify.error((err as Error).message || '保存自动子号代理设置失败');
     } finally {
-      setAutoProxySaving(false);
+      if (mountedRef.current) {
+        setAutoProxySaving(false);
+      }
     }
   };
 
@@ -575,7 +868,8 @@ export function GoogleFamilyPage() {
     [countryOptions, editorManagerPlayRegionLabel],
   );
 
-  const openEditor = async (target: FamilyEditor) => {
+  const openEditor = async (target: FamilyEditorTarget) => {
+    const session = ++editorSessionRef.current;
     setEditorError('');
     setGroupName('');
     setEditStatus('pending');
@@ -588,32 +882,47 @@ export function GoogleFamilyPage() {
     setProxyMode(isAdmin ? 'none' : 'manual');
     setProxyLine('');
     if (target.kind === 'create') {
-      setEditor(target);
+      setEditor({ ...target, session });
       return;
     }
     if (target.kind === 'confirm') {
       setEditorLoading(true);
       try {
-        const res = await googleAction<{ member: FamilyMemberDoc }>('family-groups/member-detail', {
+        const raw = await googleAction<unknown>('family-groups/member-detail', {
           groupId: target.groupId,
           email: target.email,
         });
+        const res = parseFamilyMemberResponse(raw);
+        if (!mountedRef.current || editorSessionRef.current !== session || activeGroupIdRef.current !== target.groupId) {
+          return;
+        }
         const m = res.member;
         const parts = [m.email, m.password, m.recoveryEmail, m.twoFactor].filter(Boolean);
         setRawCreds(parts.join('----'));
         setMemberProxyText(m.proxyLine || '');
       } catch {
+        if (!mountedRef.current || editorSessionRef.current !== session || activeGroupIdRef.current !== target.groupId) {
+          return;
+        }
         setRawCreds(target.email);
       } finally {
-        setEditorLoading(false);
+        if (mountedRef.current && editorSessionRef.current === session) {
+          setEditorLoading(false);
+        }
       }
-      setEditor(target);
+      if (mountedRef.current && editorSessionRef.current === session && activeGroupIdRef.current === target.groupId) {
+        setEditor({ ...target, session });
+      }
       return;
     }
     setEditorLoading(true);
     try {
       if (target.kind === 'manager') {
-        const res = await googleAction<{ group: FamilyGroupDoc }>('family-groups/detail', { groupId: target.groupId });
+        const raw = await googleAction<unknown>('family-groups/detail', { groupId: target.groupId });
+        const res = parseFamilyGroupResponse(raw, 'family-groups/detail');
+        if (!mountedRef.current || editorSessionRef.current !== session || activeGroupIdRef.current !== target.groupId) {
+          return;
+        }
         const g = res.group;
         setGroupName(g.name || '');
         setEditStatus(g.status === 'created' ? 'created' : 'pending');
@@ -625,22 +934,32 @@ export function GoogleFamilyPage() {
         setProxyMode(isAdmin ? g.proxyMode || 'none' : 'manual');
         setProxyLine(g.proxyLine || '');
       } else if (target.kind === 'member') {
-        const res = await googleAction<{ member: FamilyMemberDoc }>('family-groups/member-detail', {
+        const raw = await googleAction<unknown>('family-groups/member-detail', {
           groupId: target.groupId,
           memberId: target.memberId,
           email: target.email,
         });
+        const res = parseFamilyMemberResponse(raw);
+        if (!mountedRef.current || editorSessionRef.current !== session || activeGroupIdRef.current !== target.groupId) {
+          return;
+        }
         const m = res.member;
         setEditStatus(normalizedMemberStatus(m));
         const parts = [m.email, m.password, m.recoveryEmail, m.twoFactor].filter(Boolean);
         setRawCreds(parts.join('----'));
         setMemberProxyText(m.proxyLine || '');
       }
-      setEditor(target);
+      if (mountedRef.current && editorSessionRef.current === session && activeGroupIdRef.current === target.groupId) {
+        setEditor({ ...target, session } as FamilyEditor);
+      }
     } catch (err) {
-      notify.error((err as Error).message || '加载凭据失败');
+      if (mountedRef.current && editorSessionRef.current === session) {
+        notify.error((err as Error).message || '加载凭据失败');
+      }
     } finally {
-      setEditorLoading(false);
+      if (mountedRef.current && editorSessionRef.current === session) {
+        setEditorLoading(false);
+      }
     }
   };
 
@@ -650,6 +969,7 @@ export function GoogleFamilyPage() {
     fallbackOp = 'full',
     lockEmails: Array<string | undefined> = [],
     targetGroup?: FamilyGroupDoc | null,
+    parseResponse?: (raw: unknown) => T,
   ): Promise<T | null> => {
     const groupObj = targetGroup ?? activeGroup;
     const targetGroupId = String(payload.groupId || groupObj?.id || '');
@@ -658,16 +978,20 @@ export function GoogleFamilyPage() {
       return null;
     }
     return withAccountsLock(lockEmails, async () => {
-      setGroupError(targetGroupId, '');
+      if (mountedRef.current) {
+        setGroupError(targetGroupId, '');
+      }
+      let res: T;
       try {
-        const res = await googleAction<T>(`family-groups/${action}`, {
+        const raw = await googleAction<unknown>(`family-groups/${action}`, {
           groupId: targetGroupId,
           ...payload,
         });
-        await refresh();
-        setGroupNotice(targetGroupId, null);
-        return res;
+        res = parseResponse ? parseResponse(raw) : (raw as T);
       } catch (err) {
+        if (!mountedRef.current) {
+          return null;
+        }
         if (err instanceof ModuleActionError) {
           if (err.code === 'AUTH_REQUIRED') {
             const details =
@@ -686,7 +1010,7 @@ export function GoogleFamilyPage() {
               memberEmails: resolvedMemberEmails,
               membersText: resolvedMemberEmails?.length ? undefined : (payload.membersText as string | undefined),
             });
-            void refresh();
+            void refresh().catch(() => undefined);
             return null;
           }
           if (err.code === 'CREDENTIALS_REQUIRED') {
@@ -722,11 +1046,30 @@ export function GoogleFamilyPage() {
         notify.error(msg);
         return null;
       }
+
+      if (!mountedRef.current) {
+        return null;
+      }
+      setGroupNotice(targetGroupId, null);
+      if (action === 'delete' && (res as { deleted?: unknown } | null)?.deleted === true && selectedIdRef.current === targetGroupId) {
+        selectedIdRef.current = '';
+        setSelectedId('');
+      }
+      await refreshAfterWrite('操作已完成');
+      if (!mountedRef.current) { return null; }
+      return res;
     });
   };
 
   const handleFetchGroupStatus = async (group: FamilyGroupDoc) => {
-    const res = await runGroupAction<{ group: FamilyGroupDoc }>('refresh', { groupId: group.id }, 'login_refresh', [group.managerEmail], group);
+    const res = await runGroupAction<{ group: FamilyGroupDoc }>(
+      'refresh',
+      { groupId: group.id },
+      'login_refresh',
+      [group.managerEmail],
+      group,
+      (raw) => parseFamilyGroupResponse(raw, 'family-groups/refresh'),
+    );
     if (res?.group) {
       if (res.group.status === 'created') {
         const eff = effectiveFamilyRegion(res.group);
@@ -752,6 +1095,7 @@ export function GoogleFamilyPage() {
       'check_antigravity',
       [member.email],
       group,
+      parseCheckAntigravityResponse,
     );
     if (res) {
       const label = antigravityStatusLabel(res.antigravityStatus);
@@ -763,25 +1107,37 @@ export function GoogleFamilyPage() {
     }
   };
 
-  const handleDissolveFamily = async (target: FamilyGroupDoc) => {
+  const handleDissolveFamily = async (target: GroupModalTarget) => {
+    if (dissolveSaving) {
+      return;
+    }
     setDissolveSaving(true);
     try {
       const res = await runGroupAction<{
         group: FamilyGroupDoc;
         taskId?: string;
         sessionId?: string;
-      }>('dissolve', { groupId: target.id }, 'delete', [target.managerEmail], target);
-      setDissolveTarget(null);
-      if (res?.taskId) {
-        notify.success(`已在「谷歌工作台」启动解散家庭组任务：${target.managerEmail}`);
-        setLogTarget({
-          taskId: res.taskId,
-          sessionId: res.sessionId,
-          title: `解散家庭组 · ${target.managerEmail}`,
-        });
+      }>(
+        'dissolve',
+        { groupId: target.group.id },
+        'delete',
+        [target.group.managerEmail],
+        target.group,
+        parseDissolveFamilyResponse,
+      );
+      if (res) {
+        if (mountedRef.current && dissolveSessionRef.current === target.session) {
+          setDissolveTarget(null);
+        }
+        if (res.taskId) {
+          notify.success(`已在「谷歌工作台」启动解散家庭组任务：${target.group.managerEmail}`);
+          void openTaskLog(res.taskId, 0);
+        }
       }
     } finally {
-      setDissolveSaving(false);
+      if (mountedRef.current) {
+        setDissolveSaving(false);
+      }
     }
   };
 
@@ -797,18 +1153,18 @@ export function GoogleFamilyPage() {
       'invite',
       [group.managerEmail],
       group,
+      parseProtocolInviteResponse,
     );
     if (!res) {
       return;
     }
     const sentCount = (res.sent || []).length;
     const rejected = res.rejected && Object.keys(res.rejected).length > 0 ? res.rejected : null;
-    if (rejected) {
+    if (mountedRef.current && rejected) {
       setGroupRejected(group.id, rejected);
     }
-    if (clearInline && sentCount > 0) {
-      setInlineMembersText('');
-      setInlineMemberProxyText('');
+    if (mountedRef.current && clearInline && sentCount > 0) {
+      clearInlineDraft(group.id);
     }
     if (sentCount > 0 && rejected) {
       notify.info(`已发送 ${sentCount} 个邀请，${Object.keys(rejected).length} 个被拒绝`);
@@ -820,7 +1176,8 @@ export function GoogleFamilyPage() {
   };
 
   const handleInlineStage = async (group: FamilyGroupDoc) => {
-    if (!inlineMembersText.trim()) {
+    const draft = inlineDraftByGroup[group.id] || EMPTY_INLINE_DRAFT;
+    if (!draft.membersText.trim()) {
       notify.error('请输入至少一个子号邮箱或账号信息');
       return;
     }
@@ -830,20 +1187,24 @@ export function GoogleFamilyPage() {
         'stage-members',
         {
           groupId: group.id,
-          membersText: inlineMembersText,
-          memberProxyText: inlineMemberProxyText,
+          membersText: draft.membersText,
+          memberProxyText: draft.memberProxyText,
         },
         'full',
         [],
         group,
+        (raw) => parseFamilyGroupResponse(raw, 'family-groups/stage-members'),
       );
       if (res) {
-        setInlineMembersText('');
-        setInlineMemberProxyText('');
+        if (mountedRef.current) {
+          clearInlineDraft(group.id);
+        }
         notify.success('已添加到家庭组成员列表');
       }
     } finally {
-      setStagingGroupIds((prev) => ({ ...prev, [group.id]: false }));
+      if (mountedRef.current) {
+        setStagingGroupIds((prev) => ({ ...prev, [group.id]: false }));
+      }
     }
   };
 
@@ -854,6 +1215,7 @@ export function GoogleFamilyPage() {
       'accept',
       [email],
       group,
+      parseConfirmInviteResponse,
     );
     if (!res) {
       return;
@@ -868,41 +1230,54 @@ export function GoogleFamilyPage() {
     }
     if (res.taskId) {
       notify.success(`已在「谷歌工作台」启动子号 ${email} 的确认邀请任务`);
-      setLogTarget({
-        taskId: res.taskId,
-        sessionId: res.sessionId,
-        title: `确认邀请日志 · ${email}`,
-      });
+      void openTaskLog(res.taskId, 0);
     }
   };
 
   const handleStopMemberTask = async (taskId: string) => {
+    if (!taskId) {
+      return;
+    }
     setStoppingTaskIds((prev) => ({ ...prev, [taskId]: true }));
     try {
-      await googleAction('jobs/stop', { id: taskId });
-      await refresh();
-      notify.success('已发送停止请求');
+      await googleAction<unknown>('jobs/stop', { id: taskId });
     } catch (err) {
-      notify.error((err as Error).message || '停止任务失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
       setStoppingTaskIds((prev) => {
         const next = { ...prev };
         delete next[taskId];
         return next;
       });
+      notify.error((err as Error).message || '停止任务失败');
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    setStoppingTaskIds((prev) => {
+      const next = { ...prev };
+      delete next[taskId];
+      return next;
+    });
+    notify.success('已发送停止请求');
+    await refreshAfterWrite('已发送停止请求');
   };
 
   const submitEditor = async (event: FormEvent) => {
     event.preventDefault();
-    if (!editor) {
+    if (!editor || editorSaving) {
       return;
     }
+    const activeEditor = editor;
     setEditorSaving(true);
     setEditorError('');
-    try {
-      if (editor.kind === 'create') {
-        const created = await googleAction<{ group: FamilyGroupDoc }>('family-groups/create', {
+
+    if (activeEditor.kind === 'create') {
+      let created: { group: FamilyGroupDoc };
+      try {
+        const raw = await googleAction<unknown>('family-groups/create', {
           name: groupName,
           region: groupRegion,
           managerLine: rawCreds,
@@ -912,15 +1287,39 @@ export function GoogleFamilyPage() {
           proxyMode: isAdmin ? proxyMode : 'manual',
           proxyLine,
         });
-        setEditor(null);
-        await refresh();
-        if (created.group?.id) {
-          setSelectedId(created.group.id);
+        created = parseFamilyGroupResponse(raw, 'family-groups/create');
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
         }
-        notify.success('家庭组已创建');
-      } else if (editor.kind === 'manager') {
-        await googleAction('family-groups/update', {
-          id: editor.groupId,
+        if (editorSessionRef.current === activeEditor.session) {
+          setEditorError((err as Error).message || '保存失败');
+        }
+        setEditorSaving(false);
+        return;
+      }
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setEditor(null);
+      }
+      setGroups((prev) => {
+        const exists = prev.some((item) => item.id === created.group.id);
+        return exists ? prev.map((item) => (item.id === created.group.id ? created.group : item)) : [...prev, created.group];
+      });
+      prevGroupIdsRef.current.add(created.group.id);
+      setSelectedId(created.group.id);
+      setEditorSaving(false);
+      notify.success('家庭组已创建');
+      await refreshAfterWrite('家庭组已创建');
+      return;
+    }
+
+    if (activeEditor.kind === 'manager') {
+      try {
+        const raw = await googleAction<unknown>('family-groups/update', {
+          id: activeEditor.groupId,
           name: groupName,
           status: editStatus,
           region: groupRegion,
@@ -929,70 +1328,126 @@ export function GoogleFamilyPage() {
           proxyMode: isAdmin ? proxyMode : 'manual',
           proxyLine,
         });
+        parseFamilyGroupResponse(raw, 'family-groups/update');
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
+        if (editorSessionRef.current === activeEditor.session) {
+          setEditorError((err as Error).message || '保存失败');
+        }
+        setEditorSaving(false);
+        return;
+      }
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
         setEditor(null);
-        await refresh();
-        notify.success('母号信息与状态已更新');
-      } else if (editor.kind === 'member') {
-        await googleAction('family-groups/update-member', {
-          groupId: editor.groupId,
-          memberId: editor.memberId,
-          email: editor.email,
+      }
+      setEditorSaving(false);
+      notify.success('母号信息与状态已更新');
+      await refreshAfterWrite('母号信息与状态已更新');
+      return;
+    }
+
+    if (activeEditor.kind === 'member') {
+      try {
+        const raw = await googleAction<unknown>('family-groups/update-member', {
+          groupId: activeEditor.groupId,
+          memberId: activeEditor.memberId,
+          email: activeEditor.email,
           status: editStatus,
           memberLine: rawCreds,
           memberProxyText,
         });
-        setEditor(null);
-        await refresh();
-        notify.success('成员信息与状态已更新');
-      } else if (editor.kind === 'confirm') {
-        const res = await withAccountsLock([editor.email], () =>
-          googleAction<ConfirmInviteResponse>('family-groups/confirm-invite', {
-            groupId: editor.groupId,
-            email: editor.email,
-            memberLine: rawCreds,
-            memberProxyText,
-          }),
-        );
-        setEditor(null);
-        await refresh();
-        if (res.acceptedViaProtocol) {
-          notify.success(`子号 ${editor.email} 已通过协议直接确认加入家庭组`);
-        } else if (res.taskId) {
-          notify.success(`已在「谷歌工作台」启动子号 ${editor.email} 的确认邀请任务`);
-          setLogTarget({
-            taskId: res.taskId,
-            sessionId: res.sessionId,
-            title: `确认邀请日志 · ${editor.email}`,
-          });
+        parseFamilyGroupResponse(raw, 'family-groups/update-member');
+      } catch (err) {
+        if (!mountedRef.current) {
+          return;
         }
+        if (editorSessionRef.current === activeEditor.session) {
+          setEditorError((err as Error).message || '保存失败');
+        }
+        setEditorSaving(false);
+        return;
       }
-    } catch (err) {
-      setEditorError((err as Error).message || '保存失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setEditor(null);
+      }
       setEditorSaving(false);
+      notify.success('成员信息与状态已更新');
+      await refreshAfterWrite('成员信息与状态已更新');
+      return;
     }
+
+    let confirmRes: ConfirmInviteResponse;
+    try {
+      const raw = await withAccountsLock([activeEditor.email], () =>
+        googleAction<unknown>('family-groups/confirm-invite', {
+          groupId: activeEditor.groupId,
+          email: activeEditor.email,
+          memberLine: rawCreds,
+          memberProxyText,
+        }),
+      );
+      confirmRes = parseConfirmInviteResponse(raw);
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setEditorError((err as Error).message || '保存失败');
+      }
+      setEditorSaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (editorSessionRef.current === activeEditor.session) {
+      setEditor(null);
+    }
+    setEditorSaving(false);
+    if (confirmRes.acceptedViaProtocol) {
+      notify.success(`子号 ${activeEditor.email} 已通过协议直接确认加入家庭组`);
+    } else if (confirmRes.taskId) {
+      notify.success(`已在「谷歌工作台」启动子号 ${activeEditor.email} 的确认邀请任务`);
+      void openTaskLog(confirmRes.taskId, 0);
+    }
+    await refreshAfterWrite('确认邀请已处理');
   };
 
   const queueTaskFromNotice = async (group: FamilyGroupDoc, notice: NoticeBanner) => {
     const lockTarget = notice.targetEmail || group.managerEmail;
     await withAccountsLock([lockTarget], async () => {
+      let res: { taskId: string; sessionId?: string };
       try {
-        const res = await googleAction<{ taskId: string; sessionId: string }>('family-groups/queue-task', {
+        const raw = await googleAction<unknown>('family-groups/queue-task', {
           groupId: group.id,
           operation: notice.operation || 'login_refresh',
           targetEmail: notice.targetEmail,
           memberEmails: notice.memberEmails,
           membersText: notice.membersText,
         });
-        setGroupNotice(group.id, null);
-        notify.success('已在「谷歌工作台」分组启动任务');
-        await refresh();
-        if (res.taskId) {
-          setLogTarget({ taskId: res.taskId, sessionId: res.sessionId, title: `家庭任务日志 · ${lockTarget}` });
-        }
+        res = parseQueueTaskResponse(raw, 'family-groups/queue-task');
       } catch (err) {
+        if (!mountedRef.current) {
+          return;
+        }
         notify.error((err as Error).message || '转任务失败');
+        return;
       }
+      if (!mountedRef.current) {
+        return;
+      }
+      setGroupNotice(group.id, null);
+      notify.success('已在「谷歌工作台」分组启动任务');
+      void openTaskLog(res.taskId, 0);
+      await refreshAfterWrite('家庭任务已启动');
     });
   };
 
@@ -1048,6 +1503,15 @@ export function GoogleFamilyPage() {
                   <span className="mail-spinner" />
                   <strong>加载家庭组中...</strong>
                 </div>
+              ) : loadError && groups.length === 0 ? (
+                <div className="inbox-state">
+                  <strong>加载家庭组失败</strong>
+                </div>
+              ) : !hasLoaded ? (
+                <div className="inbox-state">
+                  <span className="mail-spinner" />
+                  <strong>加载家庭组中...</strong>
+                </div>
               ) : filteredGroups.length === 0 ? (
                 <div className="inbox-state">
                   <strong>{search.trim() ? '未匹配到家庭组' : '暂无家庭组'}</strong>
@@ -1060,8 +1524,6 @@ export function GoogleFamilyPage() {
                     className={`inbox-account-item ${activeGroup?.id === item.id ? 'active' : ''}`}
                     onClick={() => {
                       setSelectedId(item.id);
-                      setInlineMembersText('');
-                      setInlineMemberProxyText('');
                     }}
                   >
                     <span className="google-family-item-title">{item.name || item.managerEmail}</span>
@@ -1096,6 +1558,38 @@ export function GoogleFamilyPage() {
           </aside>
 
           <section className="inbox-detail-panel google-family-detail">
+            {loadError ? (
+              <div role="alert" className="google-family-banner tone-error">
+                <span>{loadError}</span>
+                <button type="button" className="text-btn" onClick={() => void refresh()}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+
+            {autoPayLoadError ? (
+              <div role="alert" className="google-family-banner tone-warning">
+                <span>自动跑付设置加载失败{autoPayHasLoaded ? '（已保留上次数据）' : ''}：{autoPayLoadError}</span>
+                <button type="button" className="text-btn" onClick={() => void refreshAutoPay()}>
+                  重试
+                </button>
+              </div>
+            ) : null}
+
+            {logOpenError ? (
+              <div role="alert" className="google-family-banner tone-error">
+                <span>打开任务日志失败（{logOpenError.taskId}）：{logOpenError.message}</span>
+                <div style={{ display: 'inline-flex', gap: 8 }}>
+                  <button type="button" className="text-btn" onClick={retryOpenTaskLog}>
+                    重试
+                  </button>
+                  <button type="button" className="text-btn danger-text-btn" onClick={clearLogOpenError}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {activeGroup ? (
               <>
                 <div className="google-family-section">
@@ -1110,8 +1604,8 @@ export function GoogleFamilyPage() {
                       >
                         <strong>{activeGroup.managerEmail}</strong>
                       </button>
-                      <span className={isCreated ? 'plugin-field-badge tone-success' : 'status-badge'}>
-                        {isCreated ? '已创建' : '未知'}
+                      <span className={familyStatusBadgeClass(activeGroup.status)}>
+                        {familyStatusLabel(activeGroup.status)}
                       </span>
                       {(() => {
                         const eff = effectiveFamilyRegion(activeGroup);
@@ -1166,13 +1660,21 @@ export function GoogleFamilyPage() {
                           className="pill-btn brand-pill-btn"
                           disabled={managerWaiting}
                           onClick={() =>
-                            void runGroupAction(
+                            void runGroupAction<{ group: FamilyGroupDoc }>(
                               'protocol-create',
                               { groupId: activeGroup.id },
                               'create',
                               [activeGroup.managerEmail],
                               activeGroup,
-                            )
+                              (raw) => parseFamilyGroupResponse(raw, 'family-groups/protocol-create'),
+                            ).then((res) => {
+                              if (!mountedRef.current) {
+                                return;
+                              }
+                              if (res?.group) {
+                                notify.success('已在 Google 创建家庭组');
+                              }
+                            })
                           }
                         >
                           {withWaitLabel('创建家庭组', managerWaiting)}
@@ -1190,14 +1692,11 @@ export function GoogleFamilyPage() {
                         type="button"
                         className="pill-btn ghost-pill-btn"
                         disabled={!activeGroup.lastTaskId}
-                        onClick={() =>
-                          activeGroup.lastTaskId &&
-                          setLogTarget({
-                            taskId: activeGroup.lastTaskId,
-                            sessionId: activeGroup.lastSessionId,
-                            title: `任务日志 · ${activeGroup.managerEmail}`,
-                          })
-                        }
+                        onClick={() => {
+                          if (activeGroup.lastTaskId) {
+                            void openTaskLog(activeGroup.lastTaskId, 0);
+                          }
+                        }}
                       >
                         任务日志
                       </button>
@@ -1212,7 +1711,10 @@ export function GoogleFamilyPage() {
                       <button
                         type="button"
                         className="pill-btn danger-pill-btn"
-                        onClick={() => setDeleteTarget(activeGroup)}
+                        onClick={() => {
+                          const session = ++deleteSessionRef.current;
+                          setDeleteTarget({ group: activeGroup, session });
+                        }}
                       >
                         删除家庭组
                       </button>
@@ -1332,9 +1834,11 @@ export function GoogleFamilyPage() {
                               </td>
                               <td>
                                 {member.isManager ? (
-                                  <span className={isCreated ? 'plugin-field-badge tone-success' : 'status-badge'}>
-                                    {isCreated ? '已创建' : '未知'}
+                                  <span className={familyStatusBadgeClass(activeGroup.status)}>
+                                    {familyStatusLabel(activeGroup.status)}
                                   </span>
+                                ) : isMemberFailed(member, status) ? (
+                                  <span className="plugin-field-badge tone-danger">失败</span>
                                 ) : (
                                   <span className={status === 'joined' ? 'plugin-field-badge tone-success' : 'status-badge'}>
                                     {memberStatusLabel(status)}
@@ -1401,13 +1905,11 @@ export function GoogleFamilyPage() {
                                         <button
                                           type="button"
                                           className="text-btn"
-                                          onClick={() =>
-                                            setLogTarget({
-                                              taskId: activeGroup.lastTaskId!,
-                                              sessionId: activeGroup.lastSessionId,
-                                              title: `任务日志 · ${member.email}`,
-                                            })
-                                          }
+                                          onClick={() => {
+                                            if (activeGroup.lastTaskId) {
+                                              void openTaskLog(activeGroup.lastTaskId, 0);
+                                            }
+                                          }}
                                         >
                                           日志
                                         </button>
@@ -1417,7 +1919,10 @@ export function GoogleFamilyPage() {
                                           type="button"
                                           className="text-btn danger-text-btn"
                                           disabled={managerWaiting}
-                                          onClick={() => setDissolveTarget(activeGroup)}
+                                          onClick={() => {
+                                            const session = ++dissolveSessionRef.current;
+                                            setDissolveTarget({ group: activeGroup, session });
+                                          }}
                                         >
                                           {withWaitLabel('解散家庭组', managerWaiting)}
                                         </button>
@@ -1437,13 +1942,7 @@ export function GoogleFamilyPage() {
                                       <button
                                         type="button"
                                         className="text-btn"
-                                        onClick={() =>
-                                          setLogTarget({
-                                            taskId: runningTaskId,
-                                            sessionId: member.lastSessionId,
-                                            title: `成员日志 · ${displayAccount}`,
-                                          })
-                                        }
+                                        onClick={() => void openTaskLog(runningTaskId, 0)}
                                       >
                                         日志
                                       </button>
@@ -1499,6 +1998,7 @@ export function GoogleFamilyPage() {
                                             'full',
                                             [],
                                             activeGroup,
+                                            (raw) => parseFamilyGroupResponse(raw, 'family-groups/remove-member'),
                                           )
                                         }
                                       >
@@ -1550,13 +2050,11 @@ export function GoogleFamilyPage() {
                                         <button
                                           type="button"
                                           className="text-btn"
-                                          onClick={() =>
-                                            setLogTarget({
-                                              taskId: member.lastTaskId!,
-                                              sessionId: member.lastSessionId,
-                                              title: `成员日志 · ${displayAccount}`,
-                                            })
-                                          }
+                                          onClick={() => {
+                                            if (member.lastTaskId) {
+                                              void openTaskLog(member.lastTaskId, 0);
+                                            }
+                                          }}
                                         >
                                           日志
                                         </button>
@@ -1577,6 +2075,7 @@ export function GoogleFamilyPage() {
                                             'remove',
                                             [activeGroup.managerEmail],
                                             activeGroup,
+                                            (raw) => parseFamilyGroupResponse(raw, 'family-groups/protocol-remove'),
                                           )
                                         }
                                       >
@@ -1620,13 +2119,11 @@ export function GoogleFamilyPage() {
                                         <button
                                           type="button"
                                           className="text-btn"
-                                          onClick={() =>
-                                            setLogTarget({
-                                              taskId: member.lastTaskId!,
-                                              sessionId: member.lastSessionId,
-                                              title: `成员日志 · ${displayAccount}`,
-                                            })
-                                          }
+                                          onClick={() => {
+                                            if (member.lastTaskId) {
+                                              void openTaskLog(member.lastTaskId, 0);
+                                            }
+                                          }}
                                         >
                                           日志
                                         </button>
@@ -1647,6 +2144,7 @@ export function GoogleFamilyPage() {
                                             'remove',
                                             [activeGroup.managerEmail],
                                             activeGroup,
+                                            (raw) => parseFamilyGroupResponse(raw, 'family-groups/protocol-remove'),
                                           )
                                         }
                                       >
@@ -1683,8 +2181,8 @@ export function GoogleFamilyPage() {
                       <span>新成员账号（每行一个）</span>
                       <textarea
                         rows={3}
-                        value={inlineMembersText}
-                        onChange={(event) => setInlineMembersText(event.target.value)}
+                        value={activeInlineDraft.membersText}
+                        onChange={(event) => updateInlineDraft(activeGroup.id, { membersText: event.target.value })}
                         placeholder={'member1@gmail.com\nmember2@gmail.com----password----recovery@example.com----2FA'}
                         autoComplete="off"
                       />
@@ -1693,8 +2191,8 @@ export function GoogleFamilyPage() {
                       <span>子号代理（可选，留空继承家庭组代理）</span>
                       <textarea
                         rows={3}
-                        value={inlineMemberProxyText}
-                        onChange={(event) => setInlineMemberProxyText(event.target.value)}
+                        value={activeInlineDraft.memberProxyText}
+                        onChange={(event) => updateInlineDraft(activeGroup.id, { memberProxyText: event.target.value })}
                         placeholder="留空继承家庭组代理；填 1 条共用或与子号行数一致"
                         autoComplete="off"
                       />
@@ -1704,7 +2202,7 @@ export function GoogleFamilyPage() {
                     <button
                       type="button"
                       className="pill-btn ghost-pill-btn"
-                      disabled={stagingActive || !inlineMembersText.trim()}
+                      disabled={stagingActive || !activeInlineDraft.membersText.trim()}
                       onClick={() => void handleInlineStage(activeGroup)}
                     >
                       仅入组
@@ -1712,13 +2210,13 @@ export function GoogleFamilyPage() {
                     <button
                       type="button"
                       className="pill-btn brand-pill-btn"
-                      disabled={managerWaiting || (!inlineMembersText.trim() && stagedMemberCount === 0)}
+                      disabled={managerWaiting || (!activeInlineDraft.membersText.trim() && stagedMemberCount === 0)}
                       onClick={() =>
                         void handleProtocolInvite(
                           activeGroup,
                           {
-                            membersText: inlineMembersText,
-                            memberProxyText: inlineMemberProxyText,
+                            membersText: activeInlineDraft.membersText,
+                            memberProxyText: activeInlineDraft.memberProxyText,
                             includeStaged: true,
                           },
                           true,
@@ -1726,7 +2224,7 @@ export function GoogleFamilyPage() {
                       }
                     >
                       {withWaitLabel(
-                        stagedMemberCount > 0 && !inlineMembersText.trim()
+                        stagedMemberCount > 0 && !activeInlineDraft.membersText.trim()
                           ? `批量发送邀请（${stagedMemberCount}）`
                           : '批量发送邀请',
                         managerWaiting,
@@ -1752,6 +2250,7 @@ export function GoogleFamilyPage() {
                             'full',
                             [],
                             activeGroup,
+                            (raw) => parseFamilyGroupResponse(raw, 'family-groups/remove-history'),
                           )
                         }
                       >
@@ -1801,6 +2300,7 @@ export function GoogleFamilyPage() {
                                       'full',
                                       [],
                                       activeGroup,
+                                      (raw) => parseFamilyGroupResponse(raw, 'family-groups/remove-history'),
                                     )
                                   }
                                 >
@@ -1822,6 +2322,10 @@ export function GoogleFamilyPage() {
                   </div>
                 </div>
               </>
+            ) : selectedHiddenByFilter ? (
+              <div className="inbox-state">
+                <strong>当前选中项不在筛选结果中，请从左侧重新选择</strong>
+              </div>
             ) : (
               <div className="inbox-state">
                 <strong>选择或新建家庭组以管理成员</strong>
@@ -1832,7 +2336,16 @@ export function GoogleFamilyPage() {
       </section>
 
       {editor ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setEditor(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!editorSaving && !editorLoading) {
+              editorSessionRef.current += 1;
+              setEditor(null);
+            }
+          }}
+        >
           <form
             autoComplete="off"
             className="pool-modal task-create-modal"
@@ -1851,7 +2364,13 @@ export function GoogleFamilyPage() {
                       ? `补录凭据并确认邀请 · ${editor.email}`
                       : `编辑子成员 · ${editor.email || editor.memberId || ''}`
               }
-              onClose={() => setEditor(null)}
+              disabled={editorSaving || editorLoading}
+              onClose={() => {
+                if (!editorSaving && !editorLoading) {
+                  editorSessionRef.current += 1;
+                  setEditor(null);
+                }
+              }}
             />
             {editor.kind === 'confirm' ||
             ((editor.kind === 'manager' || editor.kind === 'member') && editor.reason) ? (
@@ -1984,10 +2503,19 @@ export function GoogleFamilyPage() {
               </>
             ) : null}
             <div className="modal-actions">
-              <button type="button" onClick={() => setEditor(null)}>
+              <button
+                type="button"
+                disabled={editorSaving || editorLoading}
+                onClick={() => {
+                  if (!editorSaving && !editorLoading) {
+                    editorSessionRef.current += 1;
+                    setEditor(null);
+                  }
+                }}
+              >
                 取消
               </button>
-              <button type="submit" className="modal-primary-btn" disabled={editorSaving}>
+              <button type="submit" className="modal-primary-btn" disabled={editorSaving || editorLoading}>
                 {editorSaving ? '处理中…' : editor.kind === 'confirm' ? '保存并确认邀请' : '保存'}
               </button>
             </div>
@@ -1996,12 +2524,36 @@ export function GoogleFamilyPage() {
       ) : null}
 
       {deleteTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setDeleteTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!deleteSaving) {
+              setDeleteTarget(null);
+            }
+          }}
+        >
           <div className="pool-modal pool-modal-compact" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
-            <ModalTitleBar title="删除家庭组" onClose={() => setDeleteTarget(null)} />
-            <p className="task-group-delete-text">确认删除家庭组「{deleteTarget.managerEmail}」？</p>
+            <ModalTitleBar
+              title="删除家庭组"
+              disabled={deleteSaving}
+              onClose={() => {
+                if (!deleteSaving) {
+                  setDeleteTarget(null);
+                }
+              }}
+            />
+            <p className="task-group-delete-text">确认删除家庭组「{deleteTarget.group.managerEmail}」？</p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={deleteSaving}>
+              <button
+                type="button"
+                disabled={deleteSaving}
+                onClick={() => {
+                  if (!deleteSaving) {
+                    setDeleteTarget(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button
@@ -2009,15 +2561,37 @@ export function GoogleFamilyPage() {
                 className="modal-danger-btn"
                 disabled={deleteSaving}
                 onClick={() => {
+                  if (deleteSaving) {
+                    return;
+                  }
+                  const target = deleteTarget;
                   setDeleteSaving(true);
-                  void runGroupAction('delete', { groupId: deleteTarget.id }, 'full', [], deleteTarget)
+                  void runGroupAction<{ deleted: boolean }>(
+                    'delete',
+                    { groupId: target.group.id },
+                    'full',
+                    [],
+                    target.group,
+                    parseDeleteBooleanResponse,
+                  )
                     .then((res) => {
-                      if (res) {
+                      if (!res) {
+                        return;
+                      }
+                      if (mountedRef.current && deleteSessionRef.current === target.session) {
                         setDeleteTarget(null);
+                      }
+                      if (res.deleted) {
                         notify.success('家庭组已删除');
+                      } else {
+                        notify.warning('目标记录未删除或已不存在，请刷新确认');
                       }
                     })
-                    .finally(() => setDeleteSaving(false));
+                    .finally(() => {
+                      if (mountedRef.current) {
+                        setDeleteSaving(false);
+                      }
+                    });
                 }}
               >
                 {deleteSaving ? '删除中…' : '确认删除'}
@@ -2028,25 +2602,49 @@ export function GoogleFamilyPage() {
       ) : null}
 
       {dissolveTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setDissolveTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!dissolveSaving) {
+              setDissolveTarget(null);
+            }
+          }}
+        >
           <div className="pool-modal pool-modal-compact" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
-            <ModalTitleBar title="解散家庭组" onClose={() => setDissolveTarget(null)} />
+            <ModalTitleBar
+              title="解散家庭组"
+              disabled={dissolveSaving}
+              onClose={() => {
+                if (!dissolveSaving) {
+                  setDissolveTarget(null);
+                }
+              }}
+            />
             <p className="task-group-delete-text">
-              确认解散「{dissolveTarget.managerEmail}」的 Google 家庭组？该操作需要 Google 二次验证，将通过「谷歌工作台」任务执行，解散后所有成员会被移出并同步重置账号池状态。
+              确认解散「{dissolveTarget.group.managerEmail}」的 Google 家庭组？该操作需要 Google 二次验证，将通过「谷歌工作台」任务执行，解散后所有成员会被移出并同步重置账号池状态。
             </p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setDissolveTarget(null)} disabled={dissolveSaving}>
+              <button
+                type="button"
+                disabled={dissolveSaving}
+                onClick={() => {
+                  if (!dissolveSaving) {
+                    setDissolveTarget(null);
+                  }
+                }}
+              >
                 取消
               </button>
               <button
                 type="button"
                 className="modal-danger-btn"
-                disabled={dissolveSaving || isAccountWaiting(dissolveTarget.managerEmail)}
+                disabled={dissolveSaving || isAccountWaiting(dissolveTarget.group.managerEmail)}
                 onClick={() => void handleDissolveFamily(dissolveTarget)}
               >
                 {dissolveSaving
                   ? '启动中…'
-                  : withWaitLabel('确认解散', isAccountWaiting(dissolveTarget.managerEmail))}
+                  : withWaitLabel('确认解散', isAccountWaiting(dissolveTarget.group.managerEmail))}
               </button>
             </div>
           </div>
@@ -2054,7 +2652,15 @@ export function GoogleFamilyPage() {
       ) : null}
 
       {autoProxyOpen ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setAutoProxyOpen(false)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!autoProxySaving) {
+              setAutoProxyOpen(false);
+            }
+          }}
+        >
           <form
             className="pool-modal pool-modal-compact"
             role="dialog"
@@ -2062,7 +2668,15 @@ export function GoogleFamilyPage() {
             onMouseDown={(event) => event.stopPropagation()}
             onSubmit={(event) => void handleSaveAutoMemberProxy(event)}
           >
-            <ModalTitleBar title="自动子号代理设置" onClose={() => setAutoProxyOpen(false)} />
+            <ModalTitleBar
+              title="自动子号代理设置"
+              disabled={autoProxySaving}
+              onClose={() => {
+                if (!autoProxySaving) {
+                  setAutoProxyOpen(false);
+                }
+              }}
+            />
             <label className="task-form-field">
               <span>代理来源（选择非关闭即开启）</span>
               <ThemedSelect
@@ -2119,7 +2733,16 @@ export function GoogleFamilyPage() {
       ) : null}
 
       {autoPayEditor ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setAutoPayEditor(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!autoPaySaving) {
+              autoPaySessionRef.current += 1;
+              setAutoPayEditor(null);
+            }
+          }}
+        >
           <form
             className="pool-modal pool-modal-compact"
             role="dialog"
@@ -2127,12 +2750,27 @@ export function GoogleFamilyPage() {
             onMouseDown={(event) => event.stopPropagation()}
             onSubmit={(event) => void saveAutoPay(event)}
           >
-            <ModalTitleBar title={`自动跑付 · ${autoPayEditor.email}`} onClose={() => setAutoPayEditor(null)} />
+            <ModalTitleBar
+              title={`自动跑付 · ${autoPayEditor.email}`}
+              disabled={autoPaySaving}
+              onClose={() => {
+                if (!autoPaySaving) {
+                  autoPaySessionRef.current += 1;
+                  setAutoPayEditor(null);
+                }
+              }}
+            />
             {autoPayError ? <div role="alert" className="google-family-banner tone-error">{autoPayError}</div> : null}
+            {!autoPayError && autoPayLoadError ? (
+              <div role="alert" className="google-family-banner tone-warning">
+                <span>上次刷新失败{autoPayHasLoaded ? '（已保留旧数据）' : ''}：{autoPayLoadError}</span>
+              </div>
+            ) : null}
             <label className="task-form-field">
               <span>上到哪个站点账号</span>
               <ThemedSelect
                 value={autoPaySiteId}
+                disabled={autoPayLoading || autoPaySaving}
                 options={[
                   { value: '', label: '请选择站点账号', disabled: true },
                   ...autoPaySites.map((site) => ({
@@ -2148,6 +2786,7 @@ export function GoogleFamilyPage() {
               <span>上号代理</span>
               <ThemedSelect
                 value={autoPayProxyId}
+                disabled={autoPayLoading || autoPaySaving}
                 options={[
                   { value: '', label: '不使用代理（站点随机分配）' },
                   ...autoPayProxies.map((proxy) => {
@@ -2177,13 +2816,18 @@ export function GoogleFamilyPage() {
                 onChange={setAutoPayProxyId}
               />
             </label>
-            {autoPaySites.length === 0 ? (
+            {!autoPayLoading && !autoPayError && !autoPayLoadError && autoPayHasLoaded && autoPaySites.length === 0 ? (
               <p role="alert" className="pool-muted" style={{ color: '#b42334' }}>
                 尚无站点账号，请先到左侧「上号管理」添加。
               </p>
             ) : null}
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <input type="checkbox" checked={autoPayEnabled} onChange={(event) => setAutoPayEnabled(event.target.checked)} />
+              <input
+                type="checkbox"
+                checked={autoPayEnabled}
+                disabled={autoPayLoading || autoPaySaving}
+                onChange={(event) => setAutoPayEnabled(event.target.checked)}
+              />
               <span>参与自动跑付</span>
             </label>
             {editingAutoPayAssignment && editingAutoPayAssignment.siteAccountId === autoPaySiteId ? (() => {
@@ -2202,7 +2846,7 @@ export function GoogleFamilyPage() {
                         <button
                           type="button"
                           className="text-btn"
-                          disabled={autoPaySaving}
+                          disabled={autoPayLoading || autoPaySaving}
                           onClick={() => void updateAutoPayPushStatus('pushed')}
                         >
                           标记已上号
@@ -2212,7 +2856,7 @@ export function GoogleFamilyPage() {
                         <button
                           type="button"
                           className="text-btn danger-text-btn"
-                          disabled={autoPaySaving}
+                          disabled={autoPayLoading || autoPaySaving}
                           onClick={() => void updateAutoPayPushStatus('')}
                         >
                           重置为待上号
@@ -2230,28 +2874,28 @@ export function GoogleFamilyPage() {
             })() : null}
             <div className="modal-actions">
               {autoPaySiteId ? (
-                <button type="button" className="text-btn danger-text-btn" disabled={autoPaySaving} onClick={() => void clearAutoPay()}>
+                <button type="button" className="text-btn danger-text-btn" disabled={autoPayLoading || autoPaySaving} onClick={() => void clearAutoPay()}>
                   清除
                 </button>
               ) : null}
-              <button type="button" onClick={() => setAutoPayEditor(null)} disabled={autoPaySaving}>
+              <button
+                type="button"
+                disabled={autoPaySaving}
+                onClick={() => {
+                  if (!autoPaySaving) {
+                    autoPaySessionRef.current += 1;
+                    setAutoPayEditor(null);
+                  }
+                }}
+              >
                 取消
               </button>
-              <button type="submit" className="modal-primary-btn" disabled={autoPaySaving || !autoPaySiteId}>
+              <button type="submit" className="modal-primary-btn" disabled={autoPayLoading || autoPaySaving || !autoPaySiteId}>
                 {autoPaySaving ? '保存中…' : '保存'}
               </button>
             </div>
           </form>
         </div>
-      ) : null}
-
-      {logTarget ? (
-        <TaskLogModal
-          taskId={logTarget.taskId}
-          initialSessionId={logTarget.sessionId}
-          title={logTarget.title}
-          onClose={() => setLogTarget(null)}
-        />
       ) : null}
     </div>
   );

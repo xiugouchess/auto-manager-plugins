@@ -1,74 +1,32 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { formatTime } from '../api';
 import { ModalTitleBar } from '../modalTitleBar';
 import { notify } from '../notifications';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction } from './api';
+import {
+  parseDeleteBooleanResponse,
+  parseIntakeProxiesListResponse,
+  parseIntakeProxyBatchSaveResponse,
+  parseIntakeProxySingleSaveResponse,
+  parseIntakeSiteCheckResponse,
+  parseIntakeSiteSaveResponse,
+  parseIntakeSitesListResponse,
+  parseIntakeStateResponse,
+  type IntakeProxy,
+  type IntakePushRecord,
+  type IntakeSiteAccount,
+  type IntakeState,
+} from './viewData';
 
-export type IntakePushRecord = {
-  email: string;
-  status?: string;
-  requestId?: string;
-  jobId?: string;
-  pushId?: string;
-  proxyId?: string;
-  lastError?: string;
-  updatedAt?: number;
-  assigned?: boolean;
-};
+export type { IntakeProxy, IntakePushRecord, IntakeSiteAccount, IntakeState };
 
-export type IntakeSiteAccount = {
-  id: string;
-  name: string;
-  username: string;
-  enabled: boolean;
-  hasSession?: boolean;
-  status?: string;
-  lastError?: string;
-  lastCheckAt?: number;
-  lastGap?: number;
-  lastInflightUsed?: number;
-  lastInflightLimit?: number;
-  lastSummary?: string;
-  boundTotal?: number;
-  pushedTotal?: number;
-  unpushedTotal?: number;
-  pushCounts?: Partial<Record<'pending' | 'queued' | 'pushed' | 'failed', number>>;
-  pendingPushes?: Array<{ email: string; requestId?: string; jobId?: string; lastError?: string; updatedAt?: number }>;
-  pushes?: IntakePushRecord[];
-};
-
-export type IntakeProxy = {
-  id: string;
-  name?: string;
-  protocol: 'socks5' | 'http';
-  host: string;
-  port: number;
-  endpoint: string;
-  username?: string;
-  hasPassword?: boolean;
-  enabled: boolean;
-  status?: 'available' | 'occupied';
-  statusReason?: string;
-  boundEmails?: string[];
-  createdAt?: number;
-  updatedAt?: number;
-};
-
-export type IntakeState = {
-  running?: boolean;
-  autoPollEnabled?: boolean;
-  lastRunAt?: number;
-  lastTickAt?: number;
-  lastSummary?: string;
-  lastError?: string;
-};
-
-type IntakeEditor = { kind: 'create' } | { kind: 'edit'; site: IntakeSiteAccount };
+type IntakeEditor = { kind: 'create'; session: number } | { kind: 'edit'; site: IntakeSiteAccount; session: number };
 type ProxyEditor =
-  | { kind: 'create' }
-  | { kind: 'edit'; proxy: IntakeProxy }
-  | { kind: 'batch' };
+  | { kind: 'create'; session: number }
+  | { kind: 'edit'; proxy: IntakeProxy; session: number }
+  | { kind: 'batch'; session: number };
+type DeleteTarget<T> = { item: T; session: number };
 
 const PROXY_PROTOCOL_OPTIONS = [
   { value: 'socks5', label: 'SOCKS5' },
@@ -146,13 +104,14 @@ export function GoogleAccountIntakePage() {
   const [proxies, setProxies] = useState<IntakeProxy[]>([]);
   const [state, setState] = useState<IntakeState>({});
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [busyId, setBusyId] = useState('');
   const [runBusy, setRunBusy] = useState(false);
   const [autoPollSaving, setAutoPollSaving] = useState(false);
 
   const [editor, setEditor] = useState<IntakeEditor | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<IntakeSiteAccount | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget<IntakeSiteAccount> | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState('');
@@ -162,7 +121,7 @@ export function GoogleAccountIntakePage() {
   const [editorError, setEditorError] = useState('');
 
   const [proxyEditor, setProxyEditor] = useState<ProxyEditor | null>(null);
-  const [proxyDeleteTarget, setProxyDeleteTarget] = useState<IntakeProxy | null>(null);
+  const [proxyDeleteTarget, setProxyDeleteTarget] = useState<DeleteTarget<IntakeProxy> | null>(null);
   const [proxySaving, setProxySaving] = useState(false);
   const [proxyDeleting, setProxyDeleting] = useState(false);
   const [proxyName, setProxyName] = useState('');
@@ -178,48 +137,100 @@ export function GoogleAccountIntakePage() {
   const [proxyStatusBusyId, setProxyStatusBusyId] = useState('');
   const [proxyError, setProxyError] = useState('');
 
-  const refresh = useCallback(async () => {
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const editorSessionRef = useRef(0);
+  const proxyEditorSessionRef = useRef(0);
+  const deleteSessionRef = useRef(0);
+  const proxyDeleteSessionRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refresh = useCallback(async (): Promise<boolean> => {
+    const seq = ++refreshSeqRef.current;
     try {
-      const [sitePayload, proxyPayload] = await Promise.all([
-        googleAction<{ items?: IntakeSiteAccount[]; state?: IntakeState }>('account-intake/sites/list', {}),
-        googleAction<{ items?: IntakeProxy[] }>('account-intake/proxies/list', {}),
+      const [siteRaw, proxyRaw] = await Promise.all([
+        googleAction<unknown>('account-intake/sites/list', {}),
+        googleAction<unknown>('account-intake/proxies/list', {}),
       ]);
-      setItems(sitePayload.items || []);
-      setState(sitePayload.state || {});
-      setProxies(proxyPayload.items || []);
+      const sitePayload = parseIntakeSitesListResponse(siteRaw);
+      const proxyPayload = parseIntakeProxiesListResponse(proxyRaw);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return true;
+      }
+      setItems(sitePayload.items);
+      setState(sitePayload.state);
+      setProxies(proxyPayload.items);
       setLoadError('');
+      setHasLoaded(true);
+      return true;
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) {
+        return false;
+      }
       setLoadError((err as Error).message || '加载上号管理数据失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
+  const refreshAfterWrite = useCallback(
+    async (actionLabel: string) => {
+      const ok = await refresh();
+      if (!mountedRef.current) { return; }
+      if (!ok) {
+        notify.warning(`${actionLabel}，但刷新列表失败，请稍后重试`);
+      }
+    },
+    [refresh],
+  );
+
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    return () => window.clearInterval(timer);
+    let disposed = false;
+    let timer = 0;
+    const poll = async () => {
+      await refresh();
+      if (!disposed && mountedRef.current) {
+        timer = window.setTimeout(() => void poll(), 5000);
+      }
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
   }, [refresh]);
 
   const openCreate = () => {
+    const session = ++editorSessionRef.current;
     setName('');
     setUsername('');
     setPassword('');
     setEnabled(true);
     setEditorError('');
-    setEditor({ kind: 'create' });
+    setEditor({ kind: 'create', session });
   };
 
   const openEdit = (site: IntakeSiteAccount) => {
+    const session = ++editorSessionRef.current;
     setName(site.name || '');
     setUsername(site.username || '');
     setPassword('');
     setEnabled(Boolean(site.enabled));
     setEditorError('');
-    setEditor({ kind: 'edit', site });
+    setEditor({ kind: 'edit', site, session });
   };
 
   const openProxyCreate = () => {
+    const session = ++proxyEditorSessionRef.current;
     setProxyName('');
     setProxyProtocol('socks5');
     setProxyHost('');
@@ -230,10 +241,11 @@ export function GoogleAccountIntakePage() {
     setProxyEnabled(true);
     setProxyStatus('available');
     setProxyError('');
-    setProxyEditor({ kind: 'create' });
+    setProxyEditor({ kind: 'create', session });
   };
 
   const openProxyEdit = (proxy: IntakeProxy) => {
+    const session = ++proxyEditorSessionRef.current;
     setProxyName(proxy.name || '');
     setProxyProtocol(proxy.protocol === 'http' ? 'http' : 'socks5');
     setProxyHost(proxy.host || '');
@@ -244,35 +256,48 @@ export function GoogleAccountIntakePage() {
     setProxyEnabled(Boolean(proxy.enabled));
     setProxyStatus(proxy.status === 'occupied' ? 'occupied' : 'available');
     setProxyError('');
-    setProxyEditor({ kind: 'edit', proxy });
+    setProxyEditor({ kind: 'edit', proxy, session });
   };
 
   const openProxyBatch = () => {
+    const session = ++proxyEditorSessionRef.current;
     setProxyProtocol('socks5');
     setProxyLines('');
     setProxyEnabled(true);
     setProxyError('');
-    setProxyEditor({ kind: 'batch' });
+    setProxyEditor({ kind: 'batch', session });
+  };
+
+  const openDeleteSite = (site: IntakeSiteAccount) => {
+    const session = ++deleteSessionRef.current;
+    setDeleteTarget({ item: site, session });
+  };
+
+  const openDeleteProxy = (proxy: IntakeProxy) => {
+    const session = ++proxyDeleteSessionRef.current;
+    setProxyDeleteTarget({ item: proxy, session });
   };
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
-    if (!editor) {
+    if (!editor || saving) {
       return;
     }
+    const activeEditor = editor;
     if (!username.trim()) {
       setEditorError('请输入站点用户名');
       return;
     }
-    if (editor.kind === 'create' && !password) {
+    if (activeEditor.kind === 'create' && !password) {
       setEditorError('请输入站点口令');
       return;
     }
     setSaving(true);
     setEditorError('');
+    let result: { item: IntakeSiteAccount; loginError?: string };
     try {
       const payload: Record<string, unknown> = {
-        id: editor.kind === 'edit' ? editor.site.id : '',
+        id: activeEditor.kind === 'edit' ? activeEditor.site.id : '',
         name: name.trim(),
         username: username.trim(),
         enabled,
@@ -280,110 +305,184 @@ export function GoogleAccountIntakePage() {
       if (password) {
         payload.password = password;
       }
-      const result = await googleAction<{ item: IntakeSiteAccount; loginError?: string }>('account-intake/sites/save', payload);
+      const raw = await googleAction<unknown>('account-intake/sites/save', payload);
+      result = parseIntakeSiteSaveResponse(raw);
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (editorSessionRef.current === activeEditor.session) {
+        setEditorError((err as Error).message || '保存站点账号失败');
+      }
+      setSaving(false);
+      return;
+    }
+
+    if (!mountedRef.current) {
+      return;
+    }
+    if (editorSessionRef.current === activeEditor.session) {
       setEditor(null);
       setPassword('');
-      if (result.loginError) {
-        notify.error(`站点账号已保存，但登录未完成：${result.loginError}`);
-      } else {
-        notify.success(editor.kind === 'create' ? '站点账号已添加并登录' : '站点账号已保存并登录');
-      }
-      await refresh();
-    } catch (err) {
-      setEditorError((err as Error).message || '保存站点账号失败');
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
+    if (result.loginError) {
+      notify.error(`站点账号已保存，但登录未完成：${result.loginError}`);
+    } else {
+      notify.success(activeEditor.kind === 'create' ? '站点账号已添加并登录' : '站点账号已保存并登录');
+    }
+    await refreshAfterWrite('站点账号已保存');
   };
 
   const handleProxySave = async (event: FormEvent) => {
     event.preventDefault();
-    if (!proxyEditor) {
+    if (!proxyEditor || proxySaving) {
       return;
     }
+    const activeEditor = proxyEditor;
     setProxySaving(true);
     setProxyError('');
-    try {
-      if (proxyEditor.kind === 'batch') {
-        if (!proxyLines.trim()) {
-          setProxyError('请输入至少一条代理');
-          setProxySaving(false);
-          return;
-        }
-        const res = await googleAction<{ created?: number; updated?: number }>('account-intake/proxies/save', {
+    if (activeEditor.kind === 'batch') {
+      if (!proxyLines.trim()) {
+        setProxyError('请输入至少一条代理');
+        setProxySaving(false);
+        return;
+      }
+      let res: { created: number; updated: number };
+      try {
+        const raw = await googleAction<unknown>('account-intake/proxies/save', {
           protocol: proxyProtocol,
           lines: proxyLines,
           enabled: proxyEnabled,
         });
-        notify.success(`代理导入完成：新增 ${res.created || 0}，更新 ${res.updated || 0}`);
-        setProxyEditor(null);
-        await refresh();
-        return;
-      }
-
-      const payload: Record<string, unknown> = {
-        id: proxyEditor.kind === 'edit' ? proxyEditor.proxy.id : '',
-        name: proxyName.trim(),
-        protocol: proxyProtocol,
-        enabled: proxyEnabled,
-        status: proxyStatus,
-      };
-      if (proxyLine.trim()) {
-        payload.line = proxyLine.trim();
-      } else {
-        const portNum = Number(proxyPort.trim());
-        if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
-          setProxyError('请填写有效的主机和端口，或直接粘贴代理行');
-          setProxySaving(false);
+        res = parseIntakeProxyBatchSaveResponse(raw);
+      } catch (err) {
+        if (!mountedRef.current) {
           return;
         }
-        payload.host = proxyHost.trim();
-        payload.port = portNum;
-        payload.username = proxyUsername.trim();
-        if (proxyPassword) {
-          payload.password = proxyPassword;
+        if (proxyEditorSessionRef.current === activeEditor.session) {
+          setProxyError((err as Error).message || '保存代理失败');
         }
+        setProxySaving(false);
+        return;
       }
-      await googleAction('account-intake/proxies/save', payload);
-      notify.success(proxyEditor.kind === 'create' ? '代理已添加' : '代理已更新');
-      setProxyEditor(null);
-      await refresh();
-    } catch (err) {
-      setProxyError((err as Error).message || '保存代理失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (proxyEditorSessionRef.current === activeEditor.session) {
+        setProxyEditor(null);
+        setProxyLines('');
+      }
       setProxySaving(false);
+      notify.success(`代理导入完成：新增 ${res.created}，更新 ${res.updated}`);
+      await refreshAfterWrite('代理导入完成');
+      return;
     }
+
+    const payload: Record<string, unknown> = {
+      id: activeEditor.kind === 'edit' ? activeEditor.proxy.id : '',
+      name: proxyName.trim(),
+      protocol: proxyProtocol,
+      enabled: proxyEnabled,
+      status: proxyStatus,
+    };
+    if (proxyLine.trim()) {
+      payload.line = proxyLine.trim();
+    } else {
+      const portNum = Number(proxyPort.trim());
+      if (!proxyHost.trim() || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+        setProxyError('请填写有效的主机和端口，或直接粘贴代理行');
+        setProxySaving(false);
+        return;
+      }
+      payload.host = proxyHost.trim();
+      payload.port = portNum;
+      payload.username = proxyUsername.trim();
+      if (proxyPassword) {
+        payload.password = proxyPassword;
+      }
+    }
+    try {
+      const raw = await googleAction<unknown>('account-intake/proxies/save', payload);
+      parseIntakeProxySingleSaveResponse(raw);
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (proxyEditorSessionRef.current === activeEditor.session) {
+        setProxyError((err as Error).message || '保存代理失败');
+      }
+      setProxySaving(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (proxyEditorSessionRef.current === activeEditor.session) {
+      setProxyEditor(null);
+      setProxyPassword('');
+    }
+    setProxySaving(false);
+    notify.success(activeEditor.kind === 'create' ? '代理已添加' : '代理已更新');
+    await refreshAfterWrite('代理已保存');
   };
 
   const handleProxyDelete = async () => {
-    if (!proxyDeleteTarget) {
+    if (!proxyDeleteTarget || proxyDeleting) {
       return;
     }
+    const target = proxyDeleteTarget;
     setProxyDeleting(true);
+    let deleted = false;
     try {
-      await googleAction('account-intake/proxies/delete', { id: proxyDeleteTarget.id });
-      notify.success('代理已删除');
-      setProxyDeleteTarget(null);
-      await refresh();
+      const raw = await googleAction<unknown>('account-intake/proxies/delete', { id: target.item.id });
+      deleted = parseDeleteBooleanResponse(raw).deleted;
     } catch (err) {
-      notify.error((err as Error).message || '删除代理失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
       setProxyDeleting(false);
+      notify.error((err as Error).message || '删除代理失败');
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (proxyDeleteSessionRef.current === target.session) {
+      setProxyDeleteTarget(null);
+    }
+    setProxyDeleting(false);
+    if (deleted) {
+      notify.success('代理已删除');
+    } else {
+      notify.warning('目标记录未删除或已不存在，请刷新确认');
+    }
+    await refreshAfterWrite(deleted ? '代理已删除' : '删除状态已确认');
   };
 
   const handleProxyStatusToggle = async (proxy: IntakeProxy) => {
+    if (proxyStatusBusyId) {
+      return;
+    }
     const nextStatus = proxy.status === 'occupied' ? 'available' : 'occupied';
     setProxyStatusBusyId(proxy.id);
     try {
-      await googleAction('account-intake/proxies/status', { id: proxy.id, status: nextStatus });
-      notify.success(nextStatus === 'occupied' ? '代理已标记为已占用' : '代理已设为可用');
-      await refresh();
+      const raw = await googleAction<unknown>('account-intake/proxies/status', { id: proxy.id, status: nextStatus });
+      parseIntakeProxySingleSaveResponse(raw);
     } catch (err) {
-      notify.error((err as Error).message || '更新代理状态失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
       setProxyStatusBusyId('');
+      notify.error((err as Error).message || '更新代理状态失败');
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    setProxyStatusBusyId('');
+    notify.success(nextStatus === 'occupied' ? '代理已标记为已占用' : '代理已设为可用');
+    await refreshAfterWrite('代理状态已更新');
   };
 
   const proxyCounts = useMemo(() => {
@@ -403,61 +502,114 @@ export function GoogleAccountIntakePage() {
   }, [proxies]);
 
   const handleCheck = async (site: IntakeSiteAccount) => {
+    if (busyId) {
+      return;
+    }
     setBusyId(site.id);
+    let result: { item?: IntakeSiteAccount; message?: string };
     try {
-      const result = await googleAction<{ item?: IntakeSiteAccount; message?: string }>('account-intake/sites/check', { id: site.id });
-      notify.success(result.message || `已检查 ${site.name || site.username}`);
-      await refresh();
+      const raw = await googleAction<unknown>('account-intake/sites/check', { id: site.id });
+      result = parseIntakeSiteCheckResponse(raw);
     } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setBusyId('');
       notify.error((err as Error).message || '检查站点账号失败');
       await refresh();
-    } finally {
-      setBusyId('');
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    setBusyId('');
+    notify.success(result.message || `已检查 ${site.name || site.username}`);
+    await refreshAfterWrite('检查已完成');
   };
 
   const handleRun = async () => {
-    setRunBusy(true);
-    try {
-      await googleAction('account-intake/run', {});
-      notify.success('已执行一次上号巡检');
-      await refresh();
-    } catch (err) {
-      notify.error((err as Error).message || '执行上号巡检失败');
-    } finally {
-      setRunBusy(false);
+    if (runBusy) {
+      return;
     }
+    setRunBusy(true);
+    let res: { state: IntakeState };
+    try {
+      const raw = await googleAction<unknown>('account-intake/run', {});
+      res = parseIntakeStateResponse(raw, 'account-intake/run');
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setRunBusy(false);
+      notify.error((err as Error).message || '执行上号巡检失败');
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    setState(res.state);
+    setRunBusy(false);
+    notify.success('已执行一次上号巡检');
+    await refreshAfterWrite('巡检已完成');
   };
 
   const handleAutoPollChange = async (autoPollEnabled: boolean) => {
-    setAutoPollSaving(true);
-    try {
-      const result = await googleAction<{ state: IntakeState }>('account-intake/auto-poll/save', { enabled: autoPollEnabled });
-      setState(result.state);
-      notify.success(autoPollEnabled ? '已开启 5 秒自动轮询' : '已关闭自动轮询');
-      await refresh();
-    } catch (err) {
-      notify.error((err as Error).message || '保存自动轮询设置失败');
-    } finally {
-      setAutoPollSaving(false);
+    if (autoPollSaving) {
+      return;
     }
+    setAutoPollSaving(true);
+    let result: { state: IntakeState };
+    try {
+      const raw = await googleAction<unknown>('account-intake/auto-poll/save', { enabled: autoPollEnabled });
+      result = parseIntakeStateResponse(raw, 'account-intake/auto-poll/save');
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setAutoPollSaving(false);
+      notify.error((err as Error).message || '保存自动轮询设置失败');
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    setState(result.state);
+    setAutoPollSaving(false);
+    notify.success(autoPollEnabled ? '已开启 5 秒自动轮询' : '已关闭自动轮询');
+    await refreshAfterWrite('自动轮询设置已保存');
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) {
+    if (!deleteTarget || deleting) {
       return;
     }
+    const target = deleteTarget;
     setDeleting(true);
+    let deleted = false;
     try {
-      await googleAction('account-intake/sites/delete', { id: deleteTarget.id });
-      notify.success('站点账号已删除');
-      setDeleteTarget(null);
-      await refresh();
+      const raw = await googleAction<unknown>('account-intake/sites/delete', { id: target.item.id });
+      deleted = parseDeleteBooleanResponse(raw).deleted;
     } catch (err) {
-      notify.error((err as Error).message || '删除站点账号失败');
-    } finally {
+      if (!mountedRef.current) {
+        return;
+      }
       setDeleting(false);
+      notify.error((err as Error).message || '删除站点账号失败');
+      return;
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (deleteSessionRef.current === target.session) {
+      setDeleteTarget(null);
+    }
+    setDeleting(false);
+    if (deleted) {
+      notify.success('站点账号已删除');
+    } else {
+      notify.warning('目标记录未删除或已不存在，请刷新确认');
+    }
+    await refreshAfterWrite(deleted ? '站点账号已删除' : '删除状态已确认');
   };
 
   return (
@@ -492,7 +644,14 @@ export function GoogleAccountIntakePage() {
           </p>
         </div>
 
-        {loadError ? <p role="alert" className="pool-muted">{loadError}</p> : null}
+        {loadError ? (
+          <div role="alert" className="google-family-banner tone-error">
+            <span>{loadError}</span>
+            <button type="button" className="text-btn" onClick={() => void refresh()}>
+              重试
+            </button>
+          </div>
+        ) : null}
 
         <div className="pool-table-shell">
           <table className="pool-table">
@@ -569,12 +728,12 @@ export function GoogleAccountIntakePage() {
                         {busyId === site.id ? '检查中…' : '登录检查'}
                       </button>
                       <button type="button" className="text-btn" onClick={() => openEdit(site)}>编辑</button>
-                      <button type="button" className="text-btn danger-text-btn" onClick={() => setDeleteTarget(site)}>删除</button>
+                      <button type="button" className="text-btn danger-text-btn" onClick={() => openDeleteSite(site)}>删除</button>
                     </div>
                   </td>
                 </tr>
               ))}
-              {!loading && items.length === 0 ? (
+              {!loading && !loadError && hasLoaded && items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="pool-muted">暂无站点账号</td>
                 </tr>
@@ -653,13 +812,13 @@ export function GoogleAccountIntakePage() {
                           {isOccupied ? '设为可用' : '标已占用'}
                         </button>
                         <button type="button" className="text-btn" onClick={() => openProxyEdit(proxy)}>编辑</button>
-                        <button type="button" className="text-btn danger-text-btn" onClick={() => setProxyDeleteTarget(proxy)}>删除</button>
+                        <button type="button" className="text-btn danger-text-btn" onClick={() => openDeleteProxy(proxy)}>删除</button>
                       </div>
                     </td>
                   </tr>
                 );
               })}
-              {!loading && proxies.length === 0 ? (
+              {!loading && !loadError && hasLoaded && proxies.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="pool-muted">暂无上号代理</td>
                 </tr>
@@ -670,7 +829,15 @@ export function GoogleAccountIntakePage() {
       </section>
 
       {editor ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setEditor(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!saving) {
+              setEditor(null);
+            }
+          }}
+        >
           <form
             className="pool-modal pool-modal-compact"
             role="dialog"
@@ -679,7 +846,15 @@ export function GoogleAccountIntakePage() {
             onMouseDown={(event) => event.stopPropagation()}
             onSubmit={(event) => void handleSave(event)}
           >
-            <ModalTitleBar title={editor.kind === 'create' ? '添加站点账号' : '编辑站点账号'} onClose={() => setEditor(null)} />
+            <ModalTitleBar
+              title={editor.kind === 'create' ? '添加站点账号' : '编辑站点账号'}
+              disabled={saving}
+              onClose={() => {
+                if (!saving) {
+                  setEditor(null);
+                }
+              }}
+            />
             {editorError ? <div role="alert" className="google-family-banner tone-error">{editorError}</div> : null}
             <label className="task-form-field">
               <span>名称</span>
@@ -709,7 +884,17 @@ export function GoogleAccountIntakePage() {
               <span>启用此站点账号</span>
             </label>
             <div className="modal-actions">
-              <button type="button" onClick={() => setEditor(null)} disabled={saving}>取消</button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  if (!saving) {
+                    setEditor(null);
+                  }
+                }}
+              >
+                取消
+              </button>
               <button type="submit" className="modal-primary-btn" disabled={saving}>{saving ? '检查登录中…' : '保存并检查登录'}</button>
             </div>
           </form>
@@ -717,7 +902,15 @@ export function GoogleAccountIntakePage() {
       ) : null}
 
       {proxyEditor ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setProxyEditor(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!proxySaving) {
+              setProxyEditor(null);
+            }
+          }}
+        >
           <form
             className="pool-modal pool-modal-compact"
             role="dialog"
@@ -734,7 +927,12 @@ export function GoogleAccountIntakePage() {
                     ? '添加上号代理'
                     : '编辑上号代理'
               }
-              onClose={() => setProxyEditor(null)}
+              disabled={proxySaving}
+              onClose={() => {
+                if (!proxySaving) {
+                  setProxyEditor(null);
+                }
+              }}
             />
             {proxyError ? <div role="alert" className="google-family-banner tone-error">{proxyError}</div> : null}
 
@@ -817,7 +1015,17 @@ export function GoogleAccountIntakePage() {
               <span>启用</span>
             </label>
             <div className="modal-actions">
-              <button type="button" onClick={() => setProxyEditor(null)} disabled={proxySaving}>取消</button>
+              <button
+                type="button"
+                disabled={proxySaving}
+                onClick={() => {
+                  if (!proxySaving) {
+                    setProxyEditor(null);
+                  }
+                }}
+              >
+                取消
+              </button>
               <button type="submit" className="modal-primary-btn" disabled={proxySaving}>{proxySaving ? '保存中…' : '保存'}</button>
             </div>
           </form>
@@ -825,12 +1033,38 @@ export function GoogleAccountIntakePage() {
       ) : null}
 
       {deleteTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setDeleteTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!deleting) {
+              setDeleteTarget(null);
+            }
+          }}
+        >
           <div className="pool-modal pool-modal-compact" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
-            <ModalTitleBar title="删除站点账号" onClose={() => setDeleteTarget(null)} />
-            <p className="task-group-delete-text">确认删除站点账号「{deleteTarget.name || deleteTarget.username}」？</p>
+            <ModalTitleBar
+              title="删除站点账号"
+              disabled={deleting}
+              onClose={() => {
+                if (!deleting) {
+                  setDeleteTarget(null);
+                }
+              }}
+            />
+            <p className="task-group-delete-text">确认删除站点账号「{deleteTarget.item.name || deleteTarget.item.username}」？</p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={deleting}>取消</button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  if (!deleting) {
+                    setDeleteTarget(null);
+                  }
+                }}
+              >
+                取消
+              </button>
               <button type="button" className="modal-danger-btn" disabled={deleting} onClick={() => void handleDelete()}>
                 {deleting ? '删除中…' : '确认删除'}
               </button>
@@ -840,12 +1074,38 @@ export function GoogleAccountIntakePage() {
       ) : null}
 
       {proxyDeleteTarget ? (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setProxyDeleteTarget(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!proxyDeleting) {
+              setProxyDeleteTarget(null);
+            }
+          }}
+        >
           <div className="pool-modal pool-modal-compact" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
-            <ModalTitleBar title="删除上号代理" onClose={() => setProxyDeleteTarget(null)} />
-            <p className="task-group-delete-text">确认删除代理「{proxyDeleteTarget.name || proxyDeleteTarget.endpoint}」？</p>
+            <ModalTitleBar
+              title="删除上号代理"
+              disabled={proxyDeleting}
+              onClose={() => {
+                if (!proxyDeleting) {
+                  setProxyDeleteTarget(null);
+                }
+              }}
+            />
+            <p className="task-group-delete-text">确认删除代理「{proxyDeleteTarget.item.name || proxyDeleteTarget.item.endpoint}」？</p>
             <div className="modal-actions">
-              <button type="button" onClick={() => setProxyDeleteTarget(null)} disabled={proxyDeleting}>取消</button>
+              <button
+                type="button"
+                disabled={proxyDeleting}
+                onClick={() => {
+                  if (!proxyDeleting) {
+                    setProxyDeleteTarget(null);
+                  }
+                }}
+              >
+                取消
+              </button>
               <button type="button" className="modal-danger-btn" disabled={proxyDeleting} onClick={() => void handleProxyDelete()}>
                 {proxyDeleting ? '删除中…' : '确认删除'}
               </button>

@@ -72,6 +72,15 @@ export interface StoredTaskRecord {
   runAccountEmail?: string;
   config: Record<string, unknown>;
   persistentData?: Record<string, unknown>;
+  nodes?: Array<{
+    id?: string;
+    name?: string;
+    status?: string;
+    resultCode?: string;
+    resultMessage?: string;
+  }>;
+  runStats?: Record<string, number>;
+  runSummaryCounters?: Record<string, number>;
 }
 
 export interface WorkbenchProxyConfig {
@@ -93,8 +102,16 @@ export interface WorkbenchProtocolProxySpec {
   resinResidentialOnly?: boolean;
 }
 
-export function workbenchActionError(code: string, message: string): AmError {
-  return new AmError(code, message);
+export function workbenchActionError(
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): AmError {
+  const err = new AmError(code, message);
+  if (details !== undefined) {
+    (err as AmError & { details?: Record<string, unknown> }).details = details;
+  }
+  return err;
 }
 
 export function nowUnixMs(): number {
@@ -265,6 +282,59 @@ export function parseOrResolveAccountLine(
   throw new Error(`账号 ${email} 不在账号池中，请按 邮箱----密码 格式提供完整凭据`);
 }
 
+export function redactProxyLineForError(raw: string): string {
+  const line = String(raw ?? '').trim();
+  if (!line) return '';
+  if (line.includes('://')) {
+    try {
+      const parsed = new URL(line);
+      const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+      const host = parsed.hostname || '<host>';
+      const port = parsed.port ? `:${parsed.port}` : '';
+      const hasAuth = Boolean(parsed.username || parsed.password);
+      return hasAuth ? `${scheme}://***@${host}${port}` : `${scheme}://${host}${port}`;
+    } catch {
+      const schemeEnd = line.indexOf('://');
+      const scheme = line.slice(0, schemeEnd).toLowerCase();
+      const rest = line.slice(schemeEnd + 3).split(/[?#]/, 1)[0];
+      const atIdx = rest.lastIndexOf('@');
+      if (atIdx >= 0) {
+        return `${scheme}://***@${rest.slice(atIdx + 1)}`;
+      }
+      return `${scheme}://${rest}`;
+    }
+  }
+  if (line.startsWith('[')) {
+    const bracketColonIdx = line.indexOf(']:');
+    if (bracketColonIdx < 0) return '<redacted>';
+    const host = line.slice(0, bracketColonIdx + 1);
+    const rest = line.slice(bracketColonIdx + 2).split(/[?#]/, 1)[0];
+    const restParts = rest.split(':');
+    const port = restParts[0].trim();
+    return restParts.length > 1 ? `${host}:${port}:***` : `${host}:${port}`;
+  }
+  const colonParts = line.split(':');
+  if (colonParts.length >= 3 && !colonParts[0].includes('@') && !colonParts[1].includes('@')) {
+    return `${colonParts[0].trim()}:${colonParts[1].trim()}:***`;
+  }
+  const slashParts = line.split('/');
+  if (slashParts.length >= 3 && !slashParts[0].includes('@') && !slashParts[1].includes('@')) {
+    return `${slashParts[0].trim()}/${slashParts[1].trim()}/***`;
+  }
+  if (line.includes('@')) {
+    const clean = line.split(/[?#]/, 1)[0];
+    const atIdx = clean.lastIndexOf('@');
+    return `***@${clean.slice(atIdx + 1)}`;
+  }
+  if (colonParts.length === 2) {
+    return `${colonParts[0].trim()}:${colonParts[1].split(/[?#]/, 1)[0].trim()}`;
+  }
+  if (slashParts.length === 2) {
+    return `${slashParts[0].trim()}/${slashParts[1].split(/[?#]/, 1)[0].trim()}`;
+  }
+  return '<redacted>';
+}
+
 export function validateProxyAddress(raw: string): void {
   const line = String(raw ?? '').trim();
   if (!line) return;
@@ -278,7 +348,7 @@ export function validateProxyAddress(raw: string): void {
         const host = colonParts[0].trim();
         const port = Number(colonParts[1].trim());
         if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-          throw new Error(`代理地址无效: ${line}`);
+          throw new Error(`代理地址无效: ${redactProxyLineForError(line)}`);
         }
         return;
       }
@@ -287,18 +357,18 @@ export function validateProxyAddress(raw: string): void {
         const host = slashParts[0].trim();
         const port = Number(slashParts[1].trim());
         if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-          throw new Error(`代理地址无效: ${line}`);
+          throw new Error(`代理地址无效: ${redactProxyLineForError(line)}`);
         }
         return;
       }
-      throw new Error(`代理地址格式无效: ${line}`);
+      throw new Error(`代理地址格式无效: ${redactProxyLineForError(line)}`);
     }
   }
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error(`解析代理地址失败: ${line}`);
+    throw new Error(`解析代理地址失败: ${redactProxyLineForError(line)}`);
   }
   const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
   if (scheme !== 'http' && scheme !== 'https' && scheme !== 'socks5' && scheme !== 'socks5h') {
@@ -306,7 +376,7 @@ export function validateProxyAddress(raw: string): void {
   }
   const port = Number(parsed.port || '0');
   if (!parsed.hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`代理地址缺少有效主机或端口: ${line}`);
+    throw new Error(`代理地址缺少有效主机或端口: ${redactProxyLineForError(line)}`);
   }
 }
 
@@ -458,16 +528,24 @@ export function recordOperationLog(
 
 export function handleOperationLogsList(payload: unknown): OperationLogListResponse {
   const req = parsePayload<OperationLogListRequest>(payload);
-  const page = req.page && req.page > 0 ? req.page : 1;
-  const pageSize = req.pageSize && req.pageSize > 0 ? req.pageSize : 20;
+  const rawPageSize = Number(req.pageSize);
+  const pageSize =
+    Number.isFinite(rawPageSize) && rawPageSize > 0
+      ? Math.min(200, Math.max(1, Math.floor(rawPageSize)))
+      : 20;
+  const rawPage = Number(req.page);
+  const requestedPage = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
   const search = String(req.search ?? '').trim().toLowerCase();
   const actionFilter = String(req.action ?? '').trim().toLowerCase();
 
   const docs = docList<OperationLogDoc>(COLLECTION_OPERATION_LOGS);
+  const actionSet = new Set<string>();
   const filtered: OperationLogDoc[] = [];
   for (const item of docs) {
     if (!item || typeof item !== 'object') continue;
-    if (actionFilter && String(item.action ?? '').toLowerCase() !== actionFilter) {
+    const actionName = String(item.action ?? '').trim();
+    if (actionName) actionSet.add(actionName);
+    if (actionFilter && actionName.toLowerCase() !== actionFilter) {
       continue;
     }
     if (search) {
@@ -483,8 +561,10 @@ export function handleOperationLogsList(payload: unknown): OperationLogListRespo
     return b.createdAt - a.createdAt;
   });
 
+  const actions = Array.from(actionSet).sort((a, b) => a.localeCompare(b));
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
   const start = Math.min((page - 1) * pageSize, total);
   const end = Math.min(start + pageSize, total);
   return {
@@ -493,7 +573,20 @@ export function handleOperationLogsList(payload: unknown): OperationLogListRespo
     page,
     pageSize,
     totalPages,
+    actions,
   };
+}
+
+export interface RenewableStateLockHandle {
+  acquired: boolean;
+  renew: (nextTtlMs?: number) => void;
+  assertHeld: () => void;
+  release: () => void;
+}
+
+interface RenewableStateLockRecord {
+  token: string;
+  expiresAt: number;
 }
 
 export function acquireStateLock(key: string, ttlMs: number): { release: () => void; acquired: boolean } {
@@ -516,33 +609,148 @@ export function acquireStateLock(key: string, ttlMs: number): { release: () => v
   };
 }
 
-export function waitStateLock(key: string, ttlMs: number): () => void {
-  const deadline = nowUnixMs() + ttlMs;
+export function waitStateLock(key: string, lockTtlMs: number, waitTimeoutMs = 5_000): () => void {
+  const deadline = nowUnixMs() + Math.max(0, waitTimeoutMs);
   for (;;) {
-    try {
-      const attempt = acquireStateLock(key, ttlMs);
-      if (attempt.acquired) {
-        return attempt.release;
-      }
-    } catch {
-      return () => {};
+    const attempt = acquireStateLock(key, lockTtlMs);
+    if (attempt.acquired) {
+      return attempt.release;
     }
     if (nowUnixMs() >= deadline) {
-      return () => {};
+      throw workbenchActionError('CONFLICT', `等待锁超时（${key}），请稍后重试`);
     }
     runtimeSleep(10);
   }
 }
 
+export function acquireRenewableStateLock(
+  key: string,
+  ttlMs: number,
+  waitTimeoutMs = 0,
+): RenewableStateLockHandle {
+  const effTtlMs = Math.max(1_000, ttlMs);
+  const deadline = nowUnixMs() + Math.max(0, waitTimeoutMs);
+  const token = am.crypto.randomBytes({ size: 16, encoding: 'hex' }).data;
+  const noopHandle: RenewableStateLockHandle = {
+    acquired: false,
+    renew: () => {},
+    assertHeld: () => {},
+    release: () => {},
+  };
+
+  let currentExpiresAt = 0;
+  for (;;) {
+    const nowMs = nowUnixMs();
+    const cur = stateGet<RenewableStateLockRecord>(key);
+    const heldByOther =
+      cur.exists &&
+      cur.value !== null &&
+      typeof cur.value === 'object' &&
+      typeof cur.value.expiresAt === 'number' &&
+      cur.value.expiresAt > nowMs;
+    if (heldByOther) {
+      if (waitTimeoutMs <= 0 || nowMs >= deadline) {
+        return noopHandle;
+      }
+      runtimeSleep(10);
+      continue;
+    }
+    const nextExpiresAt = nowMs + effTtlMs;
+    const next: RenewableStateLockRecord = { token, expiresAt: nextExpiresAt };
+    const expected = cur.exists ? cur.value : undefined;
+    if (stateCas(key, expected, next, effTtlMs)) {
+      currentExpiresAt = nextExpiresAt;
+      break;
+    }
+    if (waitTimeoutMs > 0 && nowUnixMs() >= deadline) {
+      return noopHandle;
+    }
+    runtimeSleep(10);
+  }
+
+  let held = true;
+  let released = false;
+  return {
+    acquired: true,
+    renew: (nextTtlMs?: number) => {
+      if (released || !held) {
+        throw workbenchActionError('CONFLICT', `锁已释放或丢失（${key}）`);
+      }
+      const nextDur = Math.max(1_000, nextTtlMs ?? effTtlMs);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const cur = stateGet<RenewableStateLockRecord>(key);
+        if (!cur.exists || !cur.value || cur.value.token !== token) {
+          held = false;
+          throw workbenchActionError('CONFLICT', `锁已失效或被其他操作占用（${key}）`);
+        }
+        const nextExpiresAt = nowUnixMs() + nextDur;
+        const next: RenewableStateLockRecord = { token, expiresAt: nextExpiresAt };
+        if (stateCas(key, cur.value, next, nextDur)) {
+          currentExpiresAt = nextExpiresAt;
+          return;
+        }
+      }
+      held = false;
+      throw workbenchActionError('CONFLICT', `锁续租并发冲突（${key}）`);
+    },
+    assertHeld: () => {
+      if (released || !held) {
+        throw workbenchActionError('CONFLICT', `锁已释放或丢失（${key}）`);
+      }
+      const cur = stateGet<RenewableStateLockRecord>(key);
+      if (
+        !cur.exists ||
+        !cur.value ||
+        cur.value.token !== token ||
+        typeof cur.value.expiresAt !== 'number' ||
+        cur.value.expiresAt <= nowUnixMs()
+      ) {
+        held = false;
+        throw workbenchActionError('CONFLICT', `锁已过期或被其他操作抢占（${key}），当前租约到期时间 ${currentExpiresAt}`);
+      }
+    },
+    release: () => {
+      if (released) return;
+      released = true;
+      held = false;
+      try {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const cur = stateGet<RenewableStateLockRecord>(key);
+          if (!cur.exists || !cur.value || cur.value.token !== token) {
+            return;
+          }
+          if (stateCas(key, cur.value, { token: '', expiresAt: 0 }, 1)) {
+            return;
+          }
+        }
+      } catch {
+        // ignore unlock failure so primary error is preserved
+      }
+    },
+  };
+}
+
+interface BusyAccountEntry {
+  expiresAt: number;
+  token: string;
+}
+
 function pruneExpiredBusyAccounts(
-  map: Record<string, number> | null | undefined,
+  map: Record<string, BusyAccountEntry> | null | undefined,
   nowMs: number,
-): Record<string, number> {
-  const out: Record<string, number> = {};
+): Record<string, BusyAccountEntry> {
+  const out: Record<string, BusyAccountEntry> = {};
   if (!map || typeof map !== 'object') return out;
-  for (const [k, exp] of Object.entries(map)) {
-    if (typeof exp === 'number' && exp > nowMs) {
-      out[k] = exp;
+  for (const [k, entry] of Object.entries(map)) {
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      typeof entry.expiresAt === 'number' &&
+      entry.expiresAt > nowMs &&
+      typeof entry.token === 'string' &&
+      entry.token.length > 0
+    ) {
+      out[k] = entry;
     }
   }
   return out;
@@ -559,9 +767,10 @@ export function acquireAccounts(...emails: string[]): () => void {
   }
   if (keys.length === 0) return () => {};
 
+  const token = am.crypto.randomBytes({ size: 12, encoding: 'hex' }).data;
   for (let attempt = 0; attempt < 16; attempt++) {
     const nowMs = nowUnixMs();
-    const cur = stateGet<Record<string, number>>(STATE_KEY_BUSY_ACCOUNTS);
+    const cur = stateGet<Record<string, BusyAccountEntry>>(STATE_KEY_BUSY_ACCOUNTS);
     const active = pruneExpiredBusyAccounts(cur.value, nowMs);
     for (const k of keys) {
       if (active[k] !== undefined) {
@@ -569,11 +778,11 @@ export function acquireAccounts(...emails: string[]): () => void {
       }
     }
     const expiry = nowMs + BUSY_ACCOUNT_LOCK_TTL_MS;
-    const next = { ...active };
+    const next: Record<string, BusyAccountEntry> = { ...active };
     for (const k of keys) {
-      next[k] = expiry;
+      next[k] = { expiresAt: expiry, token };
     }
-    const expected = cur.exists ? cur.value : null;
+    const expected = cur.exists ? cur.value : undefined;
     if (!stateCas(STATE_KEY_BUSY_ACCOUNTS, expected, next, BUSY_ACCOUNT_LOCK_TTL_MS)) {
       continue;
     }
@@ -582,12 +791,17 @@ export function acquireAccounts(...emails: string[]): () => void {
       if (released) return;
       released = true;
       for (let relAttempt = 0; relAttempt < 16; relAttempt++) {
-        const latest = stateGet<Record<string, number>>(STATE_KEY_BUSY_ACCOUNTS);
+        const latest = stateGet<Record<string, BusyAccountEntry>>(STATE_KEY_BUSY_ACCOUNTS);
         if (!latest.exists || !latest.value) return;
         const nextMap = pruneExpiredBusyAccounts(latest.value, nowUnixMs());
+        let changed = false;
         for (const k of keys) {
-          delete nextMap[k];
+          if (nextMap[k]?.token === token) {
+            delete nextMap[k];
+            changed = true;
+          }
         }
+        if (!changed) return;
         if (stateCas(STATE_KEY_BUSY_ACCOUNTS, latest.value, nextMap, BUSY_ACCOUNT_LOCK_TTL_MS)) {
           return;
         }
@@ -599,7 +813,7 @@ export function acquireAccounts(...emails: string[]): () => void {
 
 export function listBusyAccountsFromState(): string[] {
   try {
-    const cur = stateGet<Record<string, number>>(STATE_KEY_BUSY_ACCOUNTS);
+    const cur = stateGet<Record<string, BusyAccountEntry>>(STATE_KEY_BUSY_ACCOUNTS);
     if (!cur.exists || !cur.value) return [];
     const active = pruneExpiredBusyAccounts(cur.value, nowUnixMs());
     return Object.keys(active).sort();
@@ -929,7 +1143,7 @@ export function acquireProtocolClientWithProxy(
 ): { client: ProtocolClientHandle; cleanup: (opErr?: unknown) => void } {
   const acct = lookupGoogleAccount(email);
   if (!acct || !acct.id) {
-    throw workbenchActionError('CONFLICT', `账号池中未找到 ${email} 的凭据，请先补录`);
+    throw workbenchActionError('CREDENTIALS_REQUIRED', `账号池中未找到 ${email} 的凭据，请先补录`, { email });
   }
   const sessionKey = accountWebSessionKey(POOL.GOOGLE, acct.id);
   const lease = webSessionTryAcquire(sessionKey);
@@ -956,7 +1170,7 @@ export function acquireProtocolClientWithProxy(
   const snap = (loaded.snapshot ?? {}) as SnapshotShape;
   if (!loaded.found || !snap.cookies || Object.keys(snap.cookies).length === 0) {
     releaseSession();
-    throw workbenchActionError('CONFLICT', `账号 ${email} Cookie 已失效，是否使用任务运行`);
+    throw workbenchActionError('AUTH_REQUIRED', `账号 ${email} Cookie 已失效，是否使用任务运行`, { email });
   }
 
   let proxyBinding: Record<string, unknown> | null = null;

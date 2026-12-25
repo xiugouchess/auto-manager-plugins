@@ -126,10 +126,27 @@ function isAuthErrorLike(err: unknown): boolean {
   if (!err) return false;
   if (isGoogleProtocolAuthRequiredError(err)) return true;
   if (err instanceof Error && 'code' in err) {
-    const code = String((err as { code?: unknown }).code ?? '');
-    if (code === 'CONFLICT' && err.message.includes('Cookie 已失效')) return true;
+    return String((err as { code?: unknown }).code ?? '') === 'AUTH_REQUIRED';
   }
   return false;
+}
+
+function isCredentialsRequiredErrorLike(err: unknown): boolean {
+  if (!err || !(err instanceof Error) || !('code' in err)) return false;
+  return String((err as { code?: unknown }).code ?? '') === 'CREDENTIALS_REQUIRED';
+}
+
+function cloneFamilyGroupForView(doc: FamilyGroupDoc): FamilyGroupDoc {
+  return {
+    ...doc,
+    members: (doc.members ?? []).map((m) => ({
+      ...m,
+      displayStatus: undefined,
+      activeTaskId: undefined,
+      activeTaskStatus: undefined,
+    })),
+    ...(doc.removedMembers ? { removedMembers: doc.removedMembers.map((r) => ({ ...r })) } : {}),
+  };
 }
 
 function formatYYYYMMDDHHMM(ms: number): string {
@@ -173,6 +190,7 @@ export function saveFamilyGroupDoc(doc: FamilyGroupDoc): FamilyGroupDoc {
     createdAt: doc.createdAt || now,
     members: (doc.members ?? []).map((m) => ({
       ...m,
+      displayStatus: undefined,
       activeTaskId: undefined,
       activeTaskStatus: undefined,
     })),
@@ -329,10 +347,7 @@ export function normalizeFamilyGroupForView(
   docInput: FamilyGroupDoc,
   runningByEmail: Record<string, StoredTaskRecord>,
 ): FamilyGroupDoc {
-  const doc: FamilyGroupDoc = {
-    ...docInput,
-    members: [...(docInput.members ?? [])],
-  };
+  const doc: FamilyGroupDoc = cloneFamilyGroupForView(docInput);
   const status = String(doc.status ?? '').trim().toLowerCase();
   if (status === 'manager' || status === 'created') doc.status = 'created';
   else if (status === 'member') doc.status = 'member';
@@ -378,6 +393,7 @@ export function normalizeFamilyGroupForView(
       if (seen.has(email)) continue;
       seen.add(email);
     }
+    const rawStatus = String(m.status ?? '').trim().toLowerCase();
     const norm = normalizeMemberStatusAndKind(m.status, m.kind);
     const active = email ? runningByEmail[email] : undefined;
     nonManagers.push({
@@ -386,6 +402,7 @@ export function normalizeFamilyGroupForView(
       isManager: false,
       status: norm.status,
       kind: norm.kind,
+      ...(rawStatus === 'failed' && norm.status !== 'joined' ? { displayStatus: 'failed' as const } : {}),
       antigravityStatus: String(m.antigravityStatus ?? '').trim() || ACCOUNT_ANTIGRAVITY_STATUS_UNKNOWN,
       ...(active ? { activeTaskId: active.id, activeTaskStatus: active.status } : {}),
     });
@@ -629,7 +646,7 @@ function enrichFamilyGroupFromAccountPool(
 }
 
 export function presentFamilyGroup(doc: FamilyGroupDoc): FamilyGroupDoc {
-  const copy = { ...doc, members: [...(doc.members ?? [])] };
+  const copy = cloneFamilyGroupForView(doc);
   enrichFamilyGroupFromAccountPool(copy);
   return sanitizeFamilyGroupForList(normalizeFamilyGroupForView(copy, runningTasksByEmail()));
 }
@@ -922,7 +939,9 @@ function refreshFamilyGroupDocLocked(
     opErr = err;
     if (isGoogleProtocolAuthRequiredError(err)) {
       if (markAuthExpired) setManagerCookieExpired(initial.id, true);
-      throw workbenchActionError('CONFLICT', 'Google Cookie 已失效，是否使用任务运行');
+      throw workbenchActionError('AUTH_REQUIRED', 'Google Cookie 已失效，是否使用任务运行', {
+        email: initial.managerEmail,
+      });
     }
     throw err;
   } finally {
@@ -959,7 +978,7 @@ export function handleFamilyGroupsList(): Record<string, unknown> {
   const runningByEmail = runningTasksByEmail();
   const cache = new Map<string, GoogleAccountRecord | null>();
   const items = groups.map((g) => {
-    const copy = { ...g, members: [...(g.members ?? [])] };
+    const copy = cloneFamilyGroupForView(g);
     enrichFamilyGroupFromAccountPool(copy, cache);
     return sanitizeFamilyGroupForList(normalizeFamilyGroupForView(copy, runningByEmail));
   });
@@ -990,7 +1009,7 @@ export function handleFamilyAutoMemberProxySave(payload: unknown): Record<string
 
 export function handleFamilyGroupDetail(payload: unknown): Record<string, unknown> {
   const req = parsePayload<FamilyActionRequest>(payload);
-  let doc = loadFamilyGroupDoc(req.groupId ?? '');
+  let doc = cloneFamilyGroupForView(loadFamilyGroupDoc(req.groupId ?? ''));
   enrichFamilyGroupFromAccountPool(doc);
   doc = normalizeFamilyGroupForView(doc, runningTasksByEmail());
   try {
@@ -1091,10 +1110,22 @@ export function handleFamilyGroupUpdate(payload: unknown): Record<string, unknow
 
 export function handleFamilyGroupDelete(payload: unknown): Record<string, unknown> {
   const req = parsePayload<FamilyActionRequest>(payload);
-  const doc = loadFamilyGroupDoc(req.groupId ?? '');
-  const deleted = docDelete(doc.id, COLLECTION_FAMILY_GROUPS);
-  recordOperationLog('family-groups/delete', doc.managerEmail, '删除家庭组', 'ok', '', '');
-  return { deleted };
+  const id = String(req.groupId ?? '').trim();
+  if (!id) {
+    throw new Error('family group id is required');
+  }
+  const existing = docGet<FamilyGroupDoc>(id, COLLECTION_FAMILY_GROUPS);
+  const target = existing.exists && existing.value?.managerEmail ? existing.value.managerEmail : id;
+  const deleted = docDelete(id, COLLECTION_FAMILY_GROUPS);
+  recordOperationLog(
+    'family-groups/delete',
+    target,
+    deleted ? '删除家庭组' : '删除家庭组（目标已不存在）',
+    deleted ? 'ok' : 'warn',
+    '',
+    '',
+  );
+  return { ok: true, deleted };
 }
 
 export function handleFamilyGroupUpdateState(payload: unknown): Record<string, unknown> {
@@ -1311,7 +1342,9 @@ export function handleFamilyGroupProtocolCreate(payload: unknown): Record<string
       opErr = err;
       if (isGoogleProtocolAuthRequiredError(err)) {
         setManagerCookieExpired(doc.id, true);
-        throw workbenchActionError('CONFLICT', 'Google Cookie 已失效，是否使用任务运行');
+        throw workbenchActionError('AUTH_REQUIRED', 'Google Cookie 已失效，是否使用任务运行', {
+          email: doc.managerEmail,
+        });
       }
       throw err;
     } finally {
@@ -1447,10 +1480,17 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
     }
 
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
+    const inviteAuthDetails = { email: doc.managerEmail, memberEmails: allowedEmails };
     try {
       acquired = acquireProtocolClientForEmail(doc.managerEmail, proxyMode, proxyLine);
     } catch (err) {
-      if (isAuthErrorLike(err)) setManagerCookieExpired(doc.id, true);
+      if (isAuthErrorLike(err)) {
+        setManagerCookieExpired(doc.id, true);
+        throw workbenchActionError('AUTH_REQUIRED', errorMessage(err), inviteAuthDetails);
+      }
+      if (isCredentialsRequiredErrorLike(err)) {
+        throw workbenchActionError('CREDENTIALS_REQUIRED', errorMessage(err), inviteAuthDetails);
+      }
       throw err;
     }
 
@@ -1493,6 +1533,32 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
         if (!limitErr) cur.managerCookieExpired = false;
       });
 
+      if (sent.length > 0 && !limitErr) {
+        try {
+          const refreshed = inspectFamilyOverview(acquired.client, doc.managerEmail, false);
+          if (refreshed.members.length > 0) {
+            const remoteByEmail = new Map<string, { id: string; kind: string; isManager: boolean }>();
+            for (const rm of refreshed.members) {
+              const key = String(rm.email ?? '').trim().toLowerCase();
+              if (key && rm.id.trim()) {
+                remoteByEmail.set(key, { id: rm.id.trim(), kind: rm.kind, isManager: Boolean(rm.isManager) });
+              }
+            }
+            doc = mutateFamilyGroupDoc(doc.id, (cur) => {
+              for (const m of cur.members) {
+                const remote = remoteByEmail.get(String(m.email ?? '').trim().toLowerCase());
+                if (!remote || remote.isManager) continue;
+                m.id = remote.id;
+                m.kind = remote.kind;
+                m.status = remote.kind === 'invitation' ? 'invited' : 'joined';
+              }
+            });
+          }
+        } catch {
+          // best-effort refresh to replace synthetic fm_* ids
+        }
+      }
+
       if (limitErr && isFamilyInviteLimitError(limitErr)) {
         opErr = limitErr;
         recordOperationLog('family-groups/protocol-invite', doc.managerEmail, limitErr.message, 'error', '', '');
@@ -1505,7 +1571,7 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
       opErr = err;
       if (isGoogleProtocolAuthRequiredError(err)) {
         setManagerCookieExpired(doc.id, true);
-        throw workbenchActionError('CONFLICT', 'Google Cookie 已失效，是否使用任务运行');
+        throw workbenchActionError('AUTH_REQUIRED', 'Google Cookie 已失效，是否使用任务运行', inviteAuthDetails);
       }
       throw err;
     } finally {
@@ -1526,13 +1592,23 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
     let targetId = String(req.memberId ?? '').trim();
     let targetKind = String(req.memberKind ?? '').trim();
 
+    let targetMember: FamilyMemberDoc | undefined;
     for (const m of doc.members) {
       if ((targetId && m.id === targetId) || (targetEmail && m.email.toLowerCase() === targetEmail)) {
+        targetMember = m;
         if (!targetEmail) targetEmail = m.email.trim().toLowerCase();
         if (!targetId) targetId = m.id.trim();
         if (!targetKind) targetKind = m.kind;
         break;
       }
+    }
+
+    const mgrEmailLower = String(doc.managerEmail ?? '').trim().toLowerCase();
+    if (targetMember?.isManager || (targetEmail && targetEmail === mgrEmailLower)) {
+      throw workbenchActionError('INVALID_ARGUMENT', '不能移除家庭组管理员自身');
+    }
+    if (!targetEmail && !targetId) {
+      throw workbenchActionError('INVALID_ARGUMENT', '缺少待移除的成员标识');
     }
 
     let proxyMode = req.proxyMode ?? '';
@@ -1557,12 +1633,34 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
       return { group: presentFamilyGroup(updated), removedLocally: true };
     };
 
+    const targetNormStatus = targetMember
+      ? normalizeMemberStatusAndKind(targetMember.status, targetMember.kind).status
+      : '';
+    const isPureLocalStaged = Boolean(
+      targetMember &&
+        targetNormStatus === 'staged' &&
+        !String(targetMember.inviteLink ?? '').trim() &&
+        !isRealGoogleMemberID(targetId),
+    );
+    if (isPureLocalStaged) {
+      return removeLocal();
+    }
+
+    const removeAuthDetails = {
+      email: doc.managerEmail,
+      ...(targetEmail ? { memberEmails: [targetEmail] } : {}),
+    };
     let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
     try {
       acquired = acquireProtocolClientForEmail(doc.managerEmail, proxyMode, proxyLine);
     } catch (err) {
-      if (!isRealGoogleMemberID(targetId)) return removeLocal();
-      if (isAuthErrorLike(err)) setManagerCookieExpired(doc.id, true);
+      if (isAuthErrorLike(err)) {
+        setManagerCookieExpired(doc.id, true);
+        throw workbenchActionError('AUTH_REQUIRED', errorMessage(err), removeAuthDetails);
+      }
+      if (isCredentialsRequiredErrorLike(err)) {
+        throw workbenchActionError('CREDENTIALS_REQUIRED', errorMessage(err), removeAuthDetails);
+      }
       throw err;
     }
 
@@ -1570,23 +1668,18 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
     let returnedLocally: Record<string, unknown> | null = null;
     try {
       if (!isRealGoogleMemberID(targetId)) {
-        try {
-          const snap = inspectFamilyOverview(acquired.client, doc.managerEmail, false);
-          let foundRemote = false;
-          for (const m of snap.members) {
-            if (targetEmail && m.email.toLowerCase() === targetEmail && m.id.trim()) {
-              targetId = m.id.trim();
-              targetKind = m.kind;
-              removeReason = targetKind.trim().toLowerCase() === 'invitation' ? '撤回邀请' : '踢出';
-              foundRemote = true;
-              break;
-            }
+        const snap = inspectFamilyOverview(acquired.client, doc.managerEmail, false);
+        let foundRemote = false;
+        for (const m of snap.members) {
+          if (targetEmail && m.email.toLowerCase() === targetEmail && m.id.trim()) {
+            targetId = m.id.trim();
+            targetKind = m.kind;
+            removeReason = targetKind.trim().toLowerCase() === 'invitation' ? '撤回邀请' : '踢出';
+            foundRemote = true;
+            break;
           }
-          if (!foundRemote) {
-            returnedLocally = removeLocal();
-          }
-        } catch (snapErr) {
-          opErr = snapErr;
+        }
+        if (!foundRemote) {
           returnedLocally = removeLocal();
         }
       }
@@ -1597,7 +1690,7 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
       opErr = err;
       if (isGoogleProtocolAuthRequiredError(err)) {
         setManagerCookieExpired(doc.id, true);
-        throw workbenchActionError('CONFLICT', 'Google Cookie 已失效，是否使用任务运行');
+        throw workbenchActionError('AUTH_REQUIRED', 'Google Cookie 已失效，是否使用任务运行', removeAuthDetails);
       }
       throw err;
     } finally {
@@ -1701,7 +1794,7 @@ export function handleFamilyGroupConfirmInvite(payload: unknown): Record<string,
         if (err instanceof Error && err.message.includes('正在被其他任务使用')) {
           throw err;
         }
-        if (isAuthErrorLike(err) || (err instanceof Error && err.message.includes('未找到'))) {
+        if (isAuthErrorLike(err) || isCredentialsRequiredErrorLike(err)) {
           break;
         }
         if (hasNext) continue;
@@ -1786,8 +1879,9 @@ export function handleFamilyGroupConfirmInvite(payload: unknown): Record<string,
     const subAcct = lookupGoogleAccount(email);
     if (!subAcct || !String(subAcct.password ?? '').trim()) {
       throw workbenchActionError(
-        'CONFLICT',
+        'CREDENTIALS_REQUIRED',
         `子号 ${email} 尚未保存密码信息，请补充完整账号信息（邮箱----密码----2FA）`,
+        { email },
       );
     }
 
@@ -1879,7 +1973,7 @@ export function handleFamilyGroupCheckAntigravity(payload: unknown): Record<stri
       opErr = err;
       if (isGoogleProtocolAuthRequiredError(err)) {
         if (isManager) setManagerCookieExpired(doc.id, true);
-        throw workbenchActionError('CONFLICT', `账号 ${email} Cookie 已失效，是否使用任务运行`);
+        throw workbenchActionError('AUTH_REQUIRED', `账号 ${email} Cookie 已失效，是否使用任务运行`, { email });
       }
       throw err;
     } finally {
@@ -1977,8 +2071,9 @@ export function handleFamilyGroupDissolve(payload: unknown): Record<string, unkn
     const acct = lookupGoogleAccount(mgrEmail);
     if (!acct || !String(acct.password ?? '').trim()) {
       throw workbenchActionError(
-        'CONFLICT',
+        'CREDENTIALS_REQUIRED',
         `母号 ${mgrEmail} 尚未保存密码，解散家庭组需要 Google 二次验证，请先补录密码与 2FA`,
+        { email: mgrEmail },
       );
     }
     const groupId = ensureWorkbenchGroup();

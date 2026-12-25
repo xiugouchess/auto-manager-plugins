@@ -1,25 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatTime } from '../api';
 import { ListPagination } from '../listPagination';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction } from './api';
-import { TaskLogModal } from './taskLogModal';
-import type { OperationLogDoc, OperationLogListResponse } from './types';
+import { useOpenTaskLog } from './taskLogModal';
+import type { OperationLogDoc } from './types';
+import { parseOperationLogsListResponse } from './viewData';
 
-const ACTION_FILTER_OPTIONS = [
-  { value: '', label: '全部动作' },
-  { value: 'jobs/submit', label: 'jobs/submit' },
-  { value: 'jobs/stop', label: 'jobs/stop' },
-  { value: 'family-groups/create', label: 'family-groups/create' },
-  { value: 'family-groups/refresh', label: 'family-groups/refresh' },
-  { value: 'family-groups/protocol-create', label: 'family-groups/protocol-create' },
-  { value: 'family-groups/protocol-invite', label: 'family-groups/protocol-invite' },
-  { value: 'family-groups/confirm-invite', label: 'family-groups/confirm-invite' },
-  { value: 'family-groups/queue-task', label: 'family-groups/queue-task' },
+const CANONICAL_ACTIONS = [
+  'jobs/submit',
+  'jobs/stop',
+  'family-groups/create',
+  'family-groups/refresh',
+  'family-groups/protocol-create',
+  'family-groups/protocol-invite',
+  'family-groups/confirm-invite',
+  'family-groups/queue-task',
 ];
+
+function logStatusBadgeClass(status?: string): string {
+  switch ((status || '').trim().toLowerCase()) {
+    case 'ok':
+      return 'plugin-field-badge tone-success';
+    case 'warn':
+    case 'warning':
+      return 'plugin-field-badge tone-warning';
+    case 'error':
+    case 'failed':
+      return 'plugin-field-badge tone-danger';
+    default:
+      return 'status-badge';
+  }
+}
 
 export function GoogleOperationLogsPage() {
   const [items, setItems] = useState<OperationLogDoc[]>([]);
+  const [serverActions, setServerActions] = useState<string[]>([]);
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [actionFilter, setActionFilter] = useState('');
@@ -28,30 +44,83 @@ export function GoogleOperationLogsPage() {
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState('');
-  const [logTarget, setLogTarget] = useState<OperationLogDoc | null>(null);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const skipFetchRef = useRef(false);
+
+  const { openTaskLog, openingTaskId, logOpenError, clearLogOpenError, retryOpenTaskLog } = useOpenTaskLog();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const actionOptions = useMemo(() => {
+    const set = new Set<string>(CANONICAL_ACTIONS);
+    for (const action of serverActions) {
+      const trimmed = action.trim();
+      if (trimmed) {
+        set.add(trimmed);
+      }
+    }
+    if (actionFilter.trim()) {
+      set.add(actionFilter.trim());
+    }
+    return [
+      { value: '', label: '全部动作' },
+      ...Array.from(set)
+        .sort((a, b) => a.localeCompare(b))
+        .map((action) => ({ value: action, label: action })),
+    ];
+  }, [actionFilter, serverActions]);
 
   const loadLogs = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
-      const payload = await googleAction<OperationLogListResponse>('operation-logs/list', {
+      const raw = await googleAction<unknown>('operation-logs/list', {
         search: appliedSearch,
         action: actionFilter,
         page,
         pageSize,
       });
-      setItems(payload.items || []);
-      setTotal(payload.total || 0);
-      setTotalPages(payload.totalPages || 1);
+      const payload = parseOperationLogsListResponse(raw);
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
+      setItems(payload.items);
+      setTotal(payload.total);
+      setTotalPages(Math.max(1, payload.totalPages));
+      if (payload.actions) {
+        setServerActions(payload.actions);
+      }
+      if (payload.page >= 1 && payload.page !== page) {
+        skipFetchRef.current = true;
+        setPage(payload.page);
+      }
       setError('');
+      setHasLoaded(true);
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       setError((err as Error).message || '加载操作日志失败');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [appliedSearch, actionFilter, page, pageSize]);
 
   useEffect(() => {
+    if (skipFetchRef.current) {
+      skipFetchRef.current = false;
+      return;
+    }
     void loadLogs();
   }, [loadLogs]);
 
@@ -64,6 +133,7 @@ export function GoogleOperationLogsPage() {
             className="pool-tab-row"
             onSubmit={(event) => {
               event.preventDefault();
+              clearLogOpenError();
               setPage(1);
               setAppliedSearch(searchInput);
             }}
@@ -81,19 +151,57 @@ export function GoogleOperationLogsPage() {
               <ThemedSelect
                 value={actionFilter}
                 ariaLabel="动作筛选"
-                options={ACTION_FILTER_OPTIONS}
+                options={actionOptions}
                 onChange={(value) => {
+                  clearLogOpenError();
                   setPage(1);
                   setActionFilter(value);
                 }}
               />
             </div>
             <button type="submit" className="text-btn">搜索</button>
-            <button type="button" className="text-btn" onClick={() => void loadLogs()}>刷新</button>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => {
+                clearLogOpenError();
+                void loadLogs();
+              }}
+            >
+              刷新
+            </button>
           </form>
         </div>
 
-        {error ? <p role="alert" className="pool-muted">{error}</p> : null}
+        {error ? (
+          <div role="alert" className="google-family-banner tone-error">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => {
+                clearLogOpenError();
+                void loadLogs();
+              }}
+            >
+              重试
+            </button>
+          </div>
+        ) : null}
+
+        {logOpenError ? (
+          <div role="alert" className="google-family-banner tone-error">
+            <span>打开任务日志失败（{logOpenError.taskId}）：{logOpenError.message}</span>
+            <div style={{ display: 'inline-flex', gap: 8 }}>
+              <button type="button" className="text-btn" onClick={retryOpenTaskLog}>
+                重试
+              </button>
+              <button type="button" className="text-btn danger-text-btn" onClick={clearLogOpenError}>
+                关闭
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div className="pool-table-shell">
           <table className="pool-table">
@@ -115,14 +223,19 @@ export function GoogleOperationLogsPage() {
                   <td title={item.target}>{item.target || '—'}</td>
                   <td title={item.summary}>{item.summary || '—'}</td>
                   <td>
-                    <span className={`status-badge ${item.status === 'ok' ? 'approved' : 'error'}`}>
-                      {item.status}
+                    <span className={logStatusBadgeClass(item.status)}>
+                      {item.status || '—'}
                     </span>
                   </td>
                   <td>
                     {item.taskId ? (
-                      <button type="button" className="text-btn" onClick={() => setLogTarget(item)}>
-                        查看运行日志
+                      <button
+                        type="button"
+                        className="text-btn"
+                        disabled={openingTaskId === item.taskId}
+                        onClick={() => void openTaskLog(item.taskId!, 0)}
+                      >
+                        {openingTaskId === item.taskId ? '打开中…' : '查看运行日志'}
                       </button>
                     ) : (
                       '—'
@@ -130,7 +243,7 @@ export function GoogleOperationLogsPage() {
                   </td>
                 </tr>
               ))}
-              {!loading && items.length === 0 ? (
+              {!loading && !error && hasLoaded && items.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="pool-muted">暂无操作日志</td>
                 </tr>
@@ -146,22 +259,17 @@ export function GoogleOperationLogsPage() {
           pageSize={pageSize}
           totalPages={totalPages}
           loading={loading}
-          onPageChange={setPage}
+          onPageChange={(nextPage) => {
+            clearLogOpenError();
+            setPage(nextPage);
+          }}
           onPageSizeChange={(value) => {
+            clearLogOpenError();
             setPage(1);
             setPageSize(value);
           }}
         />
       </section>
-
-      {logTarget?.taskId ? (
-        <TaskLogModal
-          taskId={logTarget.taskId}
-          initialSessionId={logTarget.sessionId}
-          title={`关联任务日志 · ${logTarget.target || logTarget.taskId}`}
-          onClose={() => setLogTarget(null)}
-        />
-      ) : null}
     </div>
   );
 }

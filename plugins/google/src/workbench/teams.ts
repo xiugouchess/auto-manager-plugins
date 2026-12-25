@@ -61,9 +61,17 @@ function isAuthErrorLike(err: unknown): boolean {
   if (isGoogleProtocolAuthRequiredError(err)) return true;
   if (err instanceof Error && 'code' in err) {
     const code = String((err as { code?: unknown }).code ?? '');
-    if (code === 'CONFLICT' && err.message.includes('Cookie 已失效')) return true;
+    return code === 'AUTH_REQUIRED' || code === 'ADMIN_AUTH_REQUIRED';
   }
   return false;
+}
+
+function adminAuthRequiredError(email: string): Error {
+  return workbenchActionError(
+    'ADMIN_AUTH_REQUIRED',
+    '管理员 Cookie 已失效，请先重新登录管理员账号',
+    { email },
+  );
 }
 
 function listWorkspaceTeamDocs(): WorkspaceTeamDoc[] {
@@ -191,6 +199,7 @@ function resolveTeamCreateUsersPlan(
   domainRaw: string,
   existingEmails: Set<string>,
   req: WorkspaceTeamCreateUsersRequest,
+  syncToPool: boolean,
 ): WorkspaceCreateUserInput[] {
   const domain = domainRaw.trim().toLowerCase();
   if (!domain) throw new Error('未获取到 Workspace 主域名，请先刷新团队信息');
@@ -213,10 +222,16 @@ function resolveTeamCreateUsersPlan(
       const last =
         String(item.lastName ?? '').trim() ||
         localPart.slice(0, 1).toUpperCase() + localPart.slice(1);
-      const pw =
+      const explicitPw =
         String(item.password ?? '').trim() ||
-        String(req.password ?? '').trim() ||
-        generateWorkspaceTeamPassword();
+        String(req.password ?? '').trim();
+      if (!syncToPool && !explicitPw) {
+        throw workbenchActionError(
+          'INVALID_ARGUMENT',
+          `未启用自动入池时必须为子号 ${rawEmail} 指定明确密码（或填写统一密码）`,
+        );
+      }
+      const pw = explicitPw || generateWorkspaceTeamPassword();
       plan.push({
         email: rawEmail,
         firstName: first,
@@ -230,6 +245,13 @@ function resolveTeamCreateUsersPlan(
 
   const count = Number(req.count ?? 0);
   if (count <= 0) throw new Error('请填写待创建子号列表或指定创建数量（>= 1）');
+  const sharedPw = String(req.password ?? '').trim();
+  if (!syncToPool && !sharedPw) {
+    throw workbenchActionError(
+      'INVALID_ARGUMENT',
+      '未启用自动入池时必须填写明确密码，避免随机密码丢失',
+    );
+  }
   let prefix = String(req.prefix ?? '').trim().toLowerCase() || 'team';
   prefix = prefix.replace(/[^a-z0-9._-]/g, '').replace(/^[._-]+|[._-]+$/g, '');
   if (!prefix) throw new Error(`子号前缀 ${JSON.stringify(req.prefix ?? '')} 无效，请使用字母或数字`);
@@ -239,7 +261,7 @@ function resolveTeamCreateUsersPlan(
     const email = `${prefix}${num}@${domain}`;
     if (seen.has(email)) continue;
     seen.add(email);
-    const pw = String(req.password ?? '').trim() || generateWorkspaceTeamPassword();
+    const pw = sharedPw || generateWorkspaceTeamPassword();
     plan.push({
       email,
       firstName: titlePrefix,
@@ -339,10 +361,21 @@ export function handleTeamUpdate(payload: unknown): Record<string, unknown> {
 
 export function handleTeamDelete(payload: unknown): Record<string, unknown> {
   const req = parsePayload<WorkspaceTeamActionRequest>(payload);
-  const doc = loadWorkspaceTeamDoc(req.teamId ?? '');
-  const deleted = docDelete(doc.id, COLLECTION_WORKSPACE_TEAMS);
-  recordOperationLog('teams.delete', doc.adminEmail, `从工作台移除 Teams 记录 ${doc.name}`, 'ok', '', '');
-  return { deleted };
+  const id = String(req.teamId ?? '').trim();
+  if (!id) throw new Error('team id is required');
+  const existing = docGet<WorkspaceTeamDoc>(id, COLLECTION_WORKSPACE_TEAMS);
+  const target = existing.exists && existing.value?.adminEmail ? existing.value.adminEmail : id;
+  const name = existing.exists && existing.value?.name ? existing.value.name : id;
+  const deleted = docDelete(id, COLLECTION_WORKSPACE_TEAMS);
+  recordOperationLog(
+    'teams.delete',
+    target,
+    deleted ? `从工作台移除 Teams 记录 ${name}` : `从工作台移除 Teams 记录 ${name}（目标已不存在）`,
+    deleted ? 'ok' : 'warn',
+    '',
+    '',
+  );
+  return { ok: true, deleted };
 }
 
 export function handleTeamRefresh(payload: unknown): Record<string, unknown> {
@@ -364,6 +397,7 @@ export function handleTeamRefresh(payload: unknown): Record<string, unknown> {
       if (isAuthErrorLike(err)) {
         doc.adminCookieExpired = true;
         saveWorkspaceTeamDoc(doc);
+        throw adminAuthRequiredError(doc.adminEmail);
       }
       throw err;
     }
@@ -373,10 +407,10 @@ export function handleTeamRefresh(payload: unknown): Record<string, unknown> {
       applyWorkspaceSnapshotToTeamDoc(doc, snap);
     } catch (err) {
       opErr = err;
-      if (isGoogleProtocolAuthRequiredError(err)) {
+      if (isAuthErrorLike(err)) {
         doc.adminCookieExpired = true;
         saveWorkspaceTeamDoc(doc);
-        throw workbenchActionError('UNAUTHORIZED', '管理员 Cookie 已失效，请先重新登录管理员账号');
+        throw adminAuthRequiredError(doc.adminEmail);
       }
       throw err;
     } finally {
@@ -417,6 +451,7 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
       if (isAuthErrorLike(err)) {
         doc.adminCookieExpired = true;
         saveWorkspaceTeamDoc(doc);
+        throw adminAuthRequiredError(doc.adminEmail);
       }
       throw err;
     }
@@ -427,18 +462,19 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
       try {
         snap = inspectWorkspaceTeam(acquired.client, doc.adminEmail);
       } catch (err) {
-        if (isGoogleProtocolAuthRequiredError(err)) {
+        if (isAuthErrorLike(err)) {
           doc.adminCookieExpired = true;
           saveWorkspaceTeamDoc(doc);
-          throw workbenchActionError('UNAUTHORIZED', '管理员 Cookie 已失效，请先重新登录管理员账号');
+          throw adminAuthRequiredError(doc.adminEmail);
         }
         throw err;
       }
 
+      const syncToPool = req.syncToPool !== undefined && req.syncToPool !== null ? req.syncToPool : true;
       const existingEmails = new Set<string>();
       for (const u of snap.users) existingEmails.add(u.email.trim().toLowerCase());
       for (const m of doc.members) existingEmails.add(m.email.trim().toLowerCase());
-      const plan = resolveTeamCreateUsersPlan(snap.domain, existingEmails, req);
+      const plan = resolveTeamCreateUsersPlan(snap.domain, existingEmails, req, syncToPool);
 
       let effectiveUsed = snap.usedSeats;
       if (snap.users.length > effectiveUsed) effectiveUsed = snap.users.length;
@@ -450,7 +486,6 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
         );
       }
 
-      const syncToPool = req.syncToPool !== undefined && req.syncToPool !== null ? req.syncToPool : true;
       const created: Array<Record<string, unknown>> = [];
       const createdUsers: WorkspaceTeamUser[] = [];
       const errs: string[] = [];
@@ -460,6 +495,7 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
           const user = createWorkspaceTeamUser(acquired.client, snap, item);
           createdUsers.push(user);
           let poolSynced = false;
+          let poolSyncError = '';
           if (syncToPool) {
             try {
               upsertGoogleAccount({
@@ -468,8 +504,10 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
                 status: 'normal',
               });
               poolSynced = true;
-            } catch {
+            } catch (syncErr) {
               poolSynced = false;
+              poolSyncError = errorMessage(syncErr);
+              errs.push(`${item.email} 入池失败: ${poolSyncError}`);
             }
           }
           created.push({
@@ -478,6 +516,7 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
             firstName: user.firstName,
             lastName: user.lastName,
             poolSynced,
+            ...(poolSyncError ? { poolSyncError } : {}),
           });
         } catch (err) {
           errs.push(`${item.email}: ${errorMessage(err)}`);
@@ -521,7 +560,7 @@ export function handleTeamCreateUsers(payload: unknown): Record<string, unknown>
         'teams.create-users',
         doc.adminEmail,
         `创建子号：成功 ${created.length} 个，失败 ${errs.length} 个（当前席位 ${doc.usedSeats}/${doc.maxSeats}）`,
-        'ok',
+        errs.length > 0 ? 'warn' : 'ok',
         '',
         '',
       );
@@ -556,6 +595,7 @@ export function handleTeamDeleteUsers(payload: unknown): Record<string, unknown>
       if (isAuthErrorLike(err)) {
         doc.adminCookieExpired = true;
         saveWorkspaceTeamDoc(doc);
+        throw adminAuthRequiredError(doc.adminEmail);
       }
       throw err;
     }
@@ -566,10 +606,10 @@ export function handleTeamDeleteUsers(payload: unknown): Record<string, unknown>
       try {
         snap = inspectWorkspaceTeam(acquired.client, doc.adminEmail);
       } catch (err) {
-        if (isGoogleProtocolAuthRequiredError(err)) {
+        if (isAuthErrorLike(err)) {
           doc.adminCookieExpired = true;
           saveWorkspaceTeamDoc(doc);
-          throw workbenchActionError('UNAUTHORIZED', '管理员 Cookie 已失效，请先重新登录管理员账号');
+          throw adminAuthRequiredError(doc.adminEmail);
         }
         throw err;
       }
