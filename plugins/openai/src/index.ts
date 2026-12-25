@@ -36,7 +36,7 @@ const openaiPlugin: PluginDefinition = {
       metadata: {
         id: "openai",
         name: "OpenAI",
-        version: "1.0.1",
+        version: "1.0.2",
       },
     };
   },

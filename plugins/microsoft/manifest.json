@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "microsoft",
   "name": "Microsoft",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Microsoft / Outlook 令牌自动刷新、建立别名、重新授权与令牌有效性检测工作流插件。",
   "runtime": "js",
   "entry": "plugin.js",

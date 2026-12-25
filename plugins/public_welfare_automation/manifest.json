@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "public_welfare_automation",
   "name": "Public Welfare Automation",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "公益站点自动签到、接口保活、Keyruo 账号注册与无聊云节点检测任务。",
   "runtime": "js",
   "entry": "plugin.js",

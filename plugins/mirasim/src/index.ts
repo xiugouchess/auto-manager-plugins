@@ -26,7 +26,7 @@ const mirasimPlugin: PluginDefinition = {
       workflows: workflows(),
       nodes: nodeDefinitions(),
       accountFields: accountPluginFieldDefinitions(),
-      metadata: { id: 'mirasim', name: 'Mirasim', version: '1.0.1' },
+      metadata: { id: 'mirasim', name: 'Mirasim', version: '1.0.2' },
     };
   },
 

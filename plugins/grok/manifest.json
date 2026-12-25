@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "grok",
   "name": "Grok / xAI",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "runtime": "js",
   "entry": "plugin.js",
   "audience": "all",

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "whatsapp",
   "name": "WhatsApp",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "WhatsApp 自动化注册工作流插件：对接 wa-app 服务完成代理检测、短信接码、验证码提交与登录态验证。",
   "runtime": "js",
   "entry": "plugin.js",
