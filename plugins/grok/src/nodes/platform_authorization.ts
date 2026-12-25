@@ -1,21 +1,25 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
 import { authorizeGrokSSO as authorizeGrokSSOWithPlatform } from '../platform_client.ts';
-import { ACCOUNT_REGISTRATION_REGISTERED } from '../contract.ts';
+import {
+  ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+  ACCOUNT_REGISTRATION_REGISTERED,
+} from '../contract.ts';
 import {
   appendLog,
   grokPlatformAPIConfig,
   loadGrokRegistrationRuntimeState,
   numField,
+  saveGrokRegistrationRuntimeState,
   successOutcome,
   taskOf,
 } from '../runtime.ts';
 
 export function authorizeGrokSSO(req: NodeRequest): NodeOutcome {
   const runState = loadGrokRegistrationRuntimeState();
-  if (
-    runState.registrationStatus !== ACCOUNT_REGISTRATION_REGISTERED ||
-    !String(runState.sso ?? '').trim()
-  ) {
+  const statusOk =
+    runState.registrationStatus === ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION ||
+    runState.registrationStatus === ACCOUNT_REGISTRATION_REGISTERED;
+  if (!statusOk || !String(runState.sso ?? '').trim()) {
     throw new Error('Grok 注册会话尚未完成，不能提交授权平台');
   }
   const config = grokPlatformAPIConfig(taskOf(req));
@@ -32,6 +36,8 @@ export function authorizeGrokSSO(req: NodeRequest): NodeOutcome {
   if (accountId <= 0) {
     throw new Error('授权平台 Grok SSO 响应缺少账号ID');
   }
+  runState.platformAccountId = accountId;
+  saveGrokRegistrationRuntimeState(runState);
   appendLog('info', `OAuth账号已创建:${accountId}。`);
   return successOutcome();
 }

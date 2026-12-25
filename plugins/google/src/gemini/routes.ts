@@ -369,6 +369,7 @@ export interface RouteParams {
   trialSKU?: string;
   expectAmount?: number;
   password?: string;
+  accountEmail?: string;
   card?: GeminiCard | null;
   log?: LogFunc;
 }
@@ -381,6 +382,7 @@ interface NormalizedRouteParams {
   trialSKU: string;
   expectAmount: number;
   password: string;
+  accountEmail: string;
   card?: GeminiCard | null;
   log?: LogFunc;
 }
@@ -394,9 +396,26 @@ function normalizeRouteParams(p: RouteParams): NormalizedRouteParams {
     trialSKU: p.trialSKU || DEFAULT_GEMINI_TRIAL_SKU,
     expectAmount: p.expectAmount && p.expectAmount > 0 ? p.expectAmount : 2.89,
     password: p.password ?? '',
+    accountEmail: String(p.accountEmail ?? '').trim(),
     card: p.card,
     log: p.log,
   };
+}
+
+export function assertCleanGeminiLibraryAccount(
+  node: EmulatorNode,
+  routeLabel: string,
+  accountEmail?: string,
+  log?: LogFunc,
+  reader: (n: EmulatorNode, email?: string) => LibrarySubRow[] = readLibraryDB,
+): void {
+  const rows = reader(node, accountEmail);
+  if (rows.length > 0) {
+    for (const r of rows) {
+      emitLog(log, 'warn', `已有订阅：${r.product} 到期 ${formatMillis(r.untilMillis)}`);
+    }
+    throw new Error(`该账号已有订阅，${routeLabel}要求干净账号`);
+  }
 }
 
 export function runRoute(node: EmulatorNode, params: RouteParams): string {
@@ -451,12 +470,7 @@ function runPlanA(node: EmulatorNode, p: NormalizedRouteParams): string {
     `开始执行 US$${p.expectAmount.toFixed(2)} 三步方案（base=${p.baseSKU}, addon=${p.addonSKU}, ultra=${p.ultraSKU}）。`,
   );
 
-  let rows: LibrarySubRow[] = [];
-  try {
-    rows = readLibraryDB(node);
-  } catch (err) {
-    emitLog(log, 'warn', `读取 library.db 失败（按空订阅处理）：${String(err)}`);
-  }
+  const rows = readLibraryDB(node, p.accountEmail);
   const cur = libraryRowsByProduct(rows);
   for (const r of rows) {
     emitLog(log, 'info', `已有订阅：${r.product} 到期 ${formatMillis(r.untilMillis)} 续订 ${r.autoRenew ? '开' : '关'}`);
@@ -484,7 +498,7 @@ function runPlanA(node: EmulatorNode, p: NormalizedRouteParams): string {
 
   const readProducts = (): Record<string, LibrarySubRow> => {
     try {
-      return libraryRowsByProduct(readLibraryDB(node));
+      return libraryRowsByProduct(readLibraryDB(node, p.accountEmail));
     } catch {
       return {};
     }
@@ -611,7 +625,7 @@ function runPlanA(node: EmulatorNode, p: NormalizedRouteParams): string {
 
   if (startStep <= 2) {
     emitLog(log, 'info', `--- Step 2：保留 ${p.baseSKU}，${p.addonSKU} -> ${p.ultraSKU} ---`);
-    const rows2 = readLibraryDB(node);
+    const rows2 = readLibraryDB(node, p.accountEmail);
     if (rows2.length === 0) throw new Error('Step 2 库里没有 subs: 订阅记录（Step 1 未同步）');
     const token = bestToken(rows2, p.baseSKU, runtimeNow().unixMs);
     if (!token) throw new Error('Step 2 未读到有效 purchaseToken');
@@ -679,7 +693,7 @@ function runPlanA(node: EmulatorNode, p: NormalizedRouteParams): string {
   }
 
   emitLog(log, 'info', `--- Step 3：移除 ${p.baseSKU}，仅保留 ${p.ultraSKU} ---`);
-  const rows3 = readLibraryDB(node);
+  const rows3 = readLibraryDB(node, p.accountEmail);
   const newest = newestToken(rows3);
   if (!newest.found || !newest.token) {
     throw new Error('Step 3 未拿到最新 purchaseToken');
@@ -770,17 +784,7 @@ function runDirect18(node: EmulatorNode, p: NormalizedRouteParams, requireFree: 
   const modeLabel = requireFree ? '直切①（0 元试用）' : '直切③（允许付费）';
   emitLog(log, 'info', `开始执行 ${modeLabel}：首单 ${p.trialSKU} -> 顶替 ${p.ultraSKU}。`);
 
-  try {
-    const rows = readLibraryDB(node);
-    if (rows.length > 0) {
-      for (const r of rows) {
-        emitLog(log, 'warn', `已有订阅：${r.product} 到期 ${formatMillis(r.untilMillis)}`);
-      }
-      throw new Error('该账号已有订阅，直切要求干净账号');
-    }
-  } catch (err) {
-    if (String(err).includes('直切要求干净账号')) throw err;
-  }
+  assertCleanGeminiLibraryAccount(node, '直切', p.accountEmail, log);
 
   const pid = bootAppsForBilling(node, false, log);
   const cfg: BillingCFG = {
@@ -806,15 +810,7 @@ function runDirect18(node: EmulatorNode, p: NormalizedRouteParams, requireFree: 
 function runDirect18B(node: EmulatorNode, p: NormalizedRouteParams): string {
   const log = p.log;
   emitLog(log, 'info', `开始执行直切②：扫描 ${CANDIDATE_SKUS.length} 个候选 SKU 并打包 0 元试用 -> 顶替 ${p.ultraSKU}。`);
-  try {
-    const rows = readLibraryDB(node);
-    if (rows.length > 0) {
-      for (const r of rows) emitLog(log, 'warn', `已有订阅：${r.product} 到期 ${formatMillis(r.untilMillis)}`);
-      throw new Error('该账号已有订阅，直切②要求干净账号');
-    }
-  } catch (err) {
-    if (String(err).includes('直切②要求干净账号')) throw err;
-  }
+  assertCleanGeminiLibraryAccount(node, '直切②', p.accountEmail, log);
 
   let pid = bootAppsForBilling(node, false, log);
   const probe: BillingCFG = {
@@ -868,15 +864,7 @@ function runDirect18B(node: EmulatorNode, p: NormalizedRouteParams): string {
 function runStack(node: EmulatorNode, p: NormalizedRouteParams): string {
   const log = p.log;
   emitLog(log, 'info', `开始执行叠加①：扫描 ${CANDIDATE_SKUS.length} 个候选 SKU 并打包 0 元试用（不做 Ultra 替换）。`);
-  try {
-    const rows = readLibraryDB(node);
-    if (rows.length > 0) {
-      for (const r of rows) emitLog(log, 'warn', `已有订阅：${r.product} 到期 ${formatMillis(r.untilMillis)}`);
-      throw new Error('该账号已有订阅，叠加线路要求干净账号');
-    }
-  } catch (err) {
-    if (String(err).includes('叠加线路要求干净账号')) throw err;
-  }
+  assertCleanGeminiLibraryAccount(node, '叠加线路', p.accountEmail, log);
 
   let pid = bootAppsForBilling(node, false, log);
   const probe: BillingCFG = {

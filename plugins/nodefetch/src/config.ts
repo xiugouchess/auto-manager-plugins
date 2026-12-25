@@ -72,6 +72,7 @@ import {
   PROXYSCRAPE_NODE_FETCH_FETCHED,
   PROXYSCRAPE_NODE_FETCH_PENDING,
   PROXYSCRAPE_REGISTRATION_PENDING,
+  PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION,
   PROXYSCRAPE_REGISTRATION_REGISTERED,
   TASK_TYPE_NODE_FETCH,
   WORKFLOW_PROXYSCRAPE_REGISTRATION,
@@ -359,13 +360,19 @@ export function nodeFetchAccountFields(): AccountFieldDefinition[] {
       defaultVisible: true,
       valueLabels: {
         [PROXYSCRAPE_REGISTRATION_PENDING]: '未注册',
+        [PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION]: '待邮箱验证',
         [PROXYSCRAPE_REGISTRATION_REGISTERED]: '已注册',
       },
-      valueOrder: [PROXYSCRAPE_REGISTRATION_PENDING, PROXYSCRAPE_REGISTRATION_REGISTERED],
+      valueOrder: [
+        PROXYSCRAPE_REGISTRATION_PENDING,
+        PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION,
+        PROXYSCRAPE_REGISTRATION_REGISTERED,
+      ],
       display: {
         type: 'badge',
         valueTones: {
           [PROXYSCRAPE_REGISTRATION_PENDING]: 'muted',
+          [PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION]: 'warning',
           [PROXYSCRAPE_REGISTRATION_REGISTERED]: 'success',
         },
       },
@@ -801,7 +808,11 @@ export function nodeFetchValidateConfig(config: TaskConfig): void {
       throw new Error('ProxyScrape registration status filters must be a string list');
     }
     for (const v of raw) {
-      if (v !== PROXYSCRAPE_REGISTRATION_PENDING && v !== PROXYSCRAPE_REGISTRATION_REGISTERED) {
+      if (
+        v !== PROXYSCRAPE_REGISTRATION_PENDING &&
+        v !== PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION &&
+        v !== PROXYSCRAPE_REGISTRATION_REGISTERED
+      ) {
         throw new Error(`unsupported ProxyScrape registration status filter: ${v}`);
       }
     }

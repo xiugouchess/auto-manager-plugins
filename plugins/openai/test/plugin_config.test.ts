@@ -20,8 +20,6 @@ import {
   OPENAI_AT_LINK_PROXY_SCOPE,
   OPENAI_AT_LINK_SETTING_ATTEMPTS,
   OPENAI_AT_LINK_SETTING_PROXY_MODE,
-  OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE,
-  OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED,
   OPENAI_EXECUTION_RANGE_AUTHORIZATION_ONLY,
   OPENAI_EXECUTION_RANGE_FULL,
   OPENAI_EXECUTION_RANGE_PAYPAL_FULL,
@@ -100,7 +98,7 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
     OPENAI_EXECUTION_RANGE_FULL,
   );
 
-  // PayPal / link operations config normalization preserves linkAttemptCount validation semantics
+  // PayPal / link operations config normalization preserves attempts validation semantics
   const normalizedPayPal = openaiPlugin.normalizeConfig!({
     config: {
       runtime: {
@@ -234,8 +232,8 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
         workflow: WORKFLOW_OPENAI_AT_OPERATIONS,
         executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK,
       },
-      module: { [OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED]: true },
-      [OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE]: {
+      module: {},
+      [OPENAI_AT_LINK_PROXY_SCOPE]: {
         source: 'resin',
         enabled: true,
       },
@@ -245,6 +243,28 @@ test('openai defaultConfig, normalizeConfig, validateConfig, settingConfigValues
   assert.equal(reqShortLink.requirements.sms, false);
   assert.equal(reqShortLink.requirements.proxy, true);
   assert.equal(reqShortLink.requirements.protocol, true);
+
+  // Dead short-link payment settings must not exist in describe, defaultConfig, or normalizeConfig
+  const deadEnabledKey = ['shortLink', 'PaymentEnabled'].join('');
+  const deadProxyKey = ['shortLink', 'PaymentProxy'].join('');
+  const descJson = JSON.stringify(openaiPlugin.describe());
+  assert.equal(descJson.includes(deadEnabledKey), false);
+  assert.equal(descJson.includes(deadProxyKey), false);
+  const defJson = JSON.stringify(def);
+  assert.equal(defJson.includes(deadEnabledKey), false);
+  assert.equal(defJson.includes(deadProxyKey), false);
+  const normShortLink = openaiPlugin.normalizeConfig!({
+    config: {
+      runtime: {
+        workflow: WORKFLOW_OPENAI_AT_OPERATIONS,
+        executionRange: OPENAI_EXECUTION_RANGE_SHORT_LINK,
+      },
+      module: {},
+    },
+  });
+  const normShortLinkJson = JSON.stringify(normShortLink);
+  assert.equal(normShortLinkJson.includes(deadEnabledKey), false);
+  assert.equal(normShortLinkJson.includes(deadProxyKey), false);
 
   const reqTeam = openaiPlugin.runtimeRequirements!({
     config: {

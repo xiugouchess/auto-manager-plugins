@@ -72,6 +72,7 @@ import {
   OPENAI_AT_LINK_PROXY_MODE_FIXED,
   OPENAI_AT_LINK_PROXY_MODE_ROTATE,
   OPENAI_AT_LINK_SETTING_ATTEMPTS,
+  OPENAI_AT_LINK_SETTING_COUNTRY,
   OPENAI_AT_LINK_SETTING_PROXY_MODE,
   OPENAI_AT_LINK_STATE_ACTIVE_PROXY,
   OPENAI_EXECUTION_RANGE_IDENTITY_AUTHORIZATION,
@@ -122,6 +123,7 @@ import {
   registrationStatusLabel,
 } from './errors.ts';
 import { base64UrlDecode, bytesToUtf8 } from '@am/compat';
+import { lookupCheckoutRegion } from './checkout.ts';
 import type { LinkProxyStateAccessor } from './linkproxy.ts';
 import { OpenAIProtocolClient, protocolOrigin } from './protocol_client.ts';
 import type { ClientInfo } from './sentinel.ts';
@@ -1204,8 +1206,35 @@ export function filterModeForValue(val: unknown): string {
     : OPENAI_FILTER_MODE_INCLUDE;
 }
 
+export function maskVerificationCode(code: string): string {
+  const trimmed = String(code ?? '').trim();
+  if (!trimmed) return '-';
+  return trimmed.length > 2 ? `***${trimmed.slice(-2)}` : '***';
+}
+
+export function redactPaymentLogUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return '[redacted-url]';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.search = '';
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname
+      .split('/')
+      .map((seg) => (/^(?:cs|oaics)_/i.test(seg) ? '[redacted]' : seg))
+      .join('/');
+    return parsed.toString();
+  } catch {
+    return '[redacted-url]';
+  }
+}
+
 export function validateLinkModuleConfig(values: Record<string, unknown> | undefined): void {
   const mod = values ?? {};
+  const country = String(mod[OPENAI_AT_LINK_SETTING_COUNTRY] ?? '').trim().toUpperCase();
+  if (country) {
+    lookupCheckoutRegion(country);
+  }
   const rawAttempts = mod[OPENAI_AT_LINK_SETTING_ATTEMPTS];
   if (rawAttempts === undefined || rawAttempts === null || rawAttempts === '') {
     throw new Error('提链重试次数必填');
@@ -1364,7 +1393,56 @@ export function outcomeFromRegistrationLoginAction(rt: OpenAIRuntimeSession, res
 }
 
 export function registrationFailureOutcome(rt: OpenAIRuntimeSession, err: unknown): NodeOutcome {
-  return outcomeFromRegistrationAction(rt, actionError(err));
+  const res = actionError(err);
+  applyActionProxySignals(rt, res);
+  const msg = String(res.message ?? '');
+  const status = openAIRegistrationStatusFromError(res.err);
+  if (status) {
+    return applyRegistrationStatusOutcome(rt, status, msg);
+  }
+  return outcomeFailed(msg);
+}
+
+export function completeRegistrationSuccessOutcome(
+  rt: OpenAIRuntimeSession,
+  opts: {
+    statusOutcome?: (rt: OpenAIRuntimeSession, status: string, reason: string) => NodeOutcome;
+    runLanding: (rt: OpenAIRuntimeSession) => string;
+    ensureSession: (rt: OpenAIRuntimeSession) => void;
+    persistRefreshDays?: (rt: OpenAIRuntimeSession) => void;
+  },
+): NodeOutcome {
+  const statusOutcomeFn = opts.statusOutcome ?? applyRegistrationStatusOutcome;
+  const finalStatus = getFinalRegistrationStatus(rt);
+  if (finalStatus.status && finalStatus.status !== ACCOUNT_REGISTRATION_REGISTERED) {
+    const out = statusOutcomeFn(rt, finalStatus.status, finalStatus.reason);
+    if (finalStatus.status === ACCOUNT_REGISTRATION_BANNED) {
+      out.signal = OPENAI_SIGNAL_PLATFORM_ACCOUNT_STATE_READY;
+    }
+    return out;
+  }
+
+  let signal = '';
+  try {
+    signal = opts.runLanding(rt);
+  } catch (err) {
+    return registrationFailureOutcome(rt, err);
+  }
+
+  if (signal === OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED) {
+    return { status: 'complete', signal };
+  }
+
+  try {
+    opts.ensureSession(rt);
+    persistChatGPTSessionAccountData(rt);
+    opts.persistRefreshDays?.(rt);
+    const updated = markRegistrationRegistered(rt);
+    if (updated) rt.appendLog('info', '账号状态已更新为已注册。');
+  } catch (err) {
+    return outcomeFailed(err instanceof Error ? err.message : String(err));
+  }
+  return { status: 'complete', ...(signal ? { signal } : {}) };
 }
 
 export function outcomeFromAccountStatusAction(rt: OpenAIRuntimeSession, res: ActionResult): NodeOutcome {
@@ -1954,31 +2032,56 @@ export function executeComplete(rt: OpenAIRuntimeSession): NodeOutcome {
   if (proxyBinding?.enabled) {
     try {
       runtimeSetLastProxy(proxyBinding);
-      if (binding && proxyBinding.source && proxyBinding.identity) {
+    } catch (err) {
+      cleanupErrs.push(err instanceof Error ? err.message : String(err));
+    }
+    if (binding && proxyBinding.source && proxyBinding.identity) {
+      try {
         setAccountPluginData(rt, {
           proxySource: String(proxyBinding.source).trim(),
           proxyIdentity: String(proxyBinding.identity).trim(),
         });
+      } catch (err) {
+        cleanupErrs.push(err instanceof Error ? err.message : String(err));
       }
+    }
+    let proxyReleased = true;
+    try {
       am.proxy.releaseLease({ taskId: rt.taskWorkerId() });
-      if (rt.task.executionId === rt.parentTaskId()) {
-        am.proxy.releaseTask({ taskId: rt.taskWorkerId() });
-      }
-      rt.clearProxy();
-      rt.appendLog('info', '代理已释放。');
     } catch (err) {
+      proxyReleased = false;
       cleanupErrs.push(err instanceof Error ? err.message : String(err));
+    }
+    if (rt.task.executionId === rt.parentTaskId()) {
+      try {
+        am.proxy.releaseTask({ taskId: rt.taskWorkerId() });
+      } catch (err) {
+        proxyReleased = false;
+        cleanupErrs.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    rt.clearProxy();
+    if (proxyReleased) {
+      rt.appendLog('info', '代理已释放。');
     }
   }
 
   if (binding) {
     try {
       persistChatGPTSessionAccountData(rt);
-      am.accountPool.releaseTaskAccounts({ taskId: rt.taskLeaseId() });
-      rt.setAccountBinding(undefined);
-      rt.appendLog('info', '账号已释放。');
     } catch (err) {
       cleanupErrs.push(err instanceof Error ? err.message : String(err));
+    }
+    let accountReleased = true;
+    try {
+      am.accountPool.releaseTaskAccounts({ taskId: rt.taskLeaseId() });
+    } catch (err) {
+      accountReleased = false;
+      cleanupErrs.push(err instanceof Error ? err.message : String(err));
+    }
+    rt.setAccountBinding(undefined);
+    if (accountReleased) {
+      rt.appendLog('info', '账号已释放。');
     }
   }
 
@@ -1998,11 +2101,15 @@ export function executeComplete(rt: OpenAIRuntimeSession): NodeOutcome {
     if (activeLinkProxy) {
       try {
         am.proxy.releaseLease({ taskId: rt.taskWorkerId() });
-        if (rt.task.executionId === rt.parentTaskId()) {
-          am.proxy.releaseTask({ taskId: rt.taskWorkerId() });
-        }
       } catch (err) {
         cleanupErrs.push(err instanceof Error ? err.message : String(err));
+      }
+      if (rt.task.executionId === rt.parentTaskId()) {
+        try {
+          am.proxy.releaseTask({ taskId: rt.taskWorkerId() });
+        } catch (err) {
+          cleanupErrs.push(err instanceof Error ? err.message : String(err));
+        }
       }
     }
   }

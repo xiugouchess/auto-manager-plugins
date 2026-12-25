@@ -99,16 +99,37 @@ function waitGoogleConnectionsAntigravityPresence(node: ControlNode): boolean {
 
 const BROWSITION_PENDING = BROWSER_TRANSITION_PENDING;
 
+export interface AntigravityDeleteButtonObservation {
+  ready: boolean;
+  challenge: boolean;
+  probe?: GoogleLoginPageProbe;
+  page?: string;
+}
+
+export type AntigravityDeleteButtonDecision =
+  | { action: 'ready' }
+  | { action: 'challenge'; probe: GoogleLoginPageProbe; page: string };
+
+export function classifyAntigravityDeleteButtonTransition(transition: {
+  matched: boolean;
+  observation: AntigravityDeleteButtonObservation;
+}): AntigravityDeleteButtonDecision {
+  const obs = transition.observation;
+  if (transition.matched && obs.ready) {
+    return { action: 'ready' };
+  }
+  if (!transition.matched || !obs.challenge || !obs.probe || !obs.page) {
+    const url = obs.probe?.url?.trim() || 'unknown';
+    throw new Error(`等待 Google Antigravity 删除关联按钮超时或页面未就绪（url=${url}）`);
+  }
+  return { action: 'challenge', probe: obs.probe, page: obs.page };
+}
+
 function waitGoogleAntigravityDeleteButton(node: ControlNode): boolean {
   for (let attempts = 0; attempts < 3; attempts++) {
     let transition;
     try {
-      transition = runBrowserTransition<{
-        ready: boolean;
-        challenge: boolean;
-        probe?: GoogleLoginPageProbe;
-        page?: string;
-      }>(
+      transition = runBrowserTransition<AntigravityDeleteButtonObservation>(
         { timeoutMs: 15_000, pollIntervalMs: 500 },
         null,
         () => {
@@ -118,11 +139,11 @@ function waitGoogleAntigravityDeleteButton(node: ControlNode): boolean {
             return { ready: false, challenge: true, probe, page };
           }
           if (!isGoogleLinkedAppOverviewURL(probe.url)) {
-            return { ready: false, challenge: false };
+            return { ready: false, challenge: false, probe, page };
           }
           const ready = probe.readyState.trim();
           if (ready && ready.toLowerCase() !== 'complete') {
-            return { ready: false, challenge: false };
+            return { ready: false, challenge: false, probe, page };
           }
           const elements = browserQueryElements(
             {
@@ -134,22 +155,23 @@ function waitGoogleAntigravityDeleteButton(node: ControlNode): boolean {
             node,
           );
           if (elements.length > 0) {
-            return { ready: true, challenge: false };
+            return { ready: true, challenge: false, probe, page };
           }
-          return { ready: false, challenge: false };
+          return { ready: false, challenge: false, probe, page };
         },
         (obs) => (obs.ready || obs.challenge ? BROWSER_TRANSITION_REACHED : BROWSER_TRANSITION_PENDING),
       );
     } catch (err) {
       throw new Error(`等待 Google Antigravity 删除关联按钮失败: ${errorMessage(err)}`);
     }
-    if (transition.observation.ready) {
+    const decision = classifyAntigravityDeleteButtonTransition(transition);
+    if (decision.action === 'ready') {
       return false;
     }
     const resolved = resolveGoogleMaintenanceIdentityChallenge(
       node,
-      transition.observation.probe!,
-      transition.observation.page!,
+      decision.probe,
+      decision.page,
     );
     if (resolved.identityException) {
       return true;

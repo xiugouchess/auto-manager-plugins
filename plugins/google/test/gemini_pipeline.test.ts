@@ -13,8 +13,14 @@ import {
   readBillingModuleAPKBase64,
   readGoogleInstallerAPKBase64,
 } from '../src/gemini/assets.ts';
-import { ensureDeviceFridaInject, FRIDA_PUSH_CHUNK_BYTES, verifyELFBytes } from '../src/gemini/frida.ts';
+import {
+  ensureDeviceFridaInject,
+  FRIDA_PUSH_CHUNK_BYTES,
+  renderBillingJSSource,
+  verifyELFBytes,
+} from '../src/gemini/frida.ts';
 import { bestToken, parseLibraryDBBytes } from '../src/gemini/db.ts';
+import { assertCleanGeminiLibraryAccount } from '../src/gemini/routes.ts';
 
 function encodeVarint(n: number): number[] {
   const bytes: number[] = [];
@@ -363,5 +369,52 @@ describe('gemini binary pipeline, assets & SQLite B-tree parser', () => {
     assert.equal(rows[1].token, 'tok-pro');
     assert.equal(rows[1].autoRenew, true);
     assert.equal(bestToken(rows, 'pro', 1701000000000), 'tok-pro');
+
+    assert.equal(parseLibraryDBBytes(rawDB, 'USER@gmail.com').length, 2);
+    assert.equal(parseLibraryDBBytes(rawDB, 'other@gmail.com').length, 0);
+  });
+
+  it('replaces billing.js CFG declaration cleanly without double-adding semicolon offset', () => {
+    const src = '/* header */\nvar CFG = { old: true };\nfunction run() { return 1; }\n';
+    const rendered = renderBillingJSSource(src, {
+      products: ['g1.pro.2tb'],
+      flow: [],
+      globalUpdateMode: -1,
+      module: '/data/local/tmp/mod.apk',
+      queryOnly: true,
+    });
+    assert.ok(rendered.includes('/* header */'));
+    assert.ok(rendered.includes('"g1.pro.2tb"'));
+    assert.ok(rendered.includes('function run() { return 1; }'));
+    assert.ok(!rendered.includes('old: true'));
+  });
+
+  it('assertCleanGeminiLibraryAccount propagates reader errors and rejects existing rows', () => {
+    assert.throws(
+      () =>
+        assertCleanGeminiLibraryAccount({ id: 'emu-1' }, '直切', 'a@gmail.com', undefined, () => {
+          throw new Error('adb pull failed');
+        }),
+      /adb pull failed/,
+    );
+    assert.throws(
+      () =>
+        assertCleanGeminiLibraryAccount({ id: 'emu-1' }, '直切', 'a@gmail.com', undefined, () => [
+          {
+            account: 'a@gmail.com',
+            docId: 'subs:pkg:p1',
+            product: 'p1',
+            initMillis: 0,
+            untilMillis: 0,
+            autoRenew: true,
+            token: 't',
+            purchaseTime: 0,
+            productIds: [],
+            orderId: '',
+            state: 0,
+          },
+        ]),
+      /已有订阅，直切要求干净账号/,
+    );
   });
 });

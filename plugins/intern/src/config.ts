@@ -22,13 +22,16 @@ import {
   ACCOUNT_FIELD_API_KEY,
   ACCOUNT_FIELD_JWT,
   ACCOUNT_FIELD_KEY_ID,
+  ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
   ACCOUNT_FIELD_PASSWORD,
   ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI,
+  ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI,
   ACCOUNT_FIELD_REGISTRATION_STATUS,
   ACCOUNT_FIELD_SSO_UID,
   ACCOUNT_FIELD_USERNAME,
   INTERN_REGISTRATION_FAILED,
   INTERN_REGISTRATION_PENDING,
+  INTERN_REGISTRATION_PENDING_ACTIVATION,
   INTERN_REGISTRATION_PENDING_LOGIN,
   INTERN_REGISTRATION_REGISTERED,
   MODULE_INTERN,
@@ -68,12 +71,14 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: true,
       valueLabels: {
         [INTERN_REGISTRATION_PENDING]: '未注册',
+        [INTERN_REGISTRATION_PENDING_ACTIVATION]: '待激活',
         [INTERN_REGISTRATION_PENDING_LOGIN]: '待登录',
         [INTERN_REGISTRATION_REGISTERED]: '已注册',
         [INTERN_REGISTRATION_FAILED]: '注册失败',
       },
       valueOrder: [
         INTERN_REGISTRATION_PENDING,
+        INTERN_REGISTRATION_PENDING_ACTIVATION,
         INTERN_REGISTRATION_PENDING_LOGIN,
         INTERN_REGISTRATION_REGISTERED,
         INTERN_REGISTRATION_FAILED,
@@ -82,6 +87,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
         type: 'badge',
         valueTones: {
           [INTERN_REGISTRATION_PENDING]: 'muted',
+          [INTERN_REGISTRATION_PENDING_ACTIVATION]: 'info',
           [INTERN_REGISTRATION_PENDING_LOGIN]: 'warning',
           [INTERN_REGISTRATION_REGISTERED]: 'success',
           [INTERN_REGISTRATION_FAILED]: 'danger',
@@ -136,6 +142,22 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       key: ACCOUNT_FIELD_KEY_ID,
       label: 'Key ID',
       qualifiedLabel: 'Intern Key ID',
+      pools,
+      defaultVisible: false,
+    }),
+    accountField({
+      pluginId: TASK_TYPE_INTERN,
+      key: ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
+      label: 'Key 幂等键',
+      qualifiedLabel: 'Intern Key 幂等键',
+      pools,
+      defaultVisible: false,
+    }),
+    accountField({
+      pluginId: TASK_TYPE_INTERN,
+      key: ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI,
+      label: '注册提交时间',
+      qualifiedLabel: 'Intern注册提交时间',
       pools,
       defaultVisible: false,
     }),
@@ -280,7 +302,11 @@ function registrationSettingsSchema() {
 }
 
 export function defaultRegistrationStatusFilters(): string[] {
-  return [INTERN_REGISTRATION_PENDING, INTERN_REGISTRATION_PENDING_LOGIN];
+  return [
+    INTERN_REGISTRATION_PENDING,
+    INTERN_REGISTRATION_PENDING_ACTIVATION,
+    INTERN_REGISTRATION_PENDING_LOGIN,
+  ];
 }
 
 export function defaultModule(): Record<string, unknown> {
@@ -395,6 +421,7 @@ export function validateStatusFilterConfig(values: Record<string, unknown>): voi
     for (const value of filterValue as string[]) {
       if (
         value !== INTERN_REGISTRATION_PENDING &&
+        value !== INTERN_REGISTRATION_PENDING_ACTIVATION &&
         value !== INTERN_REGISTRATION_PENDING_LOGIN &&
         value !== INTERN_REGISTRATION_REGISTERED &&
         value !== INTERN_REGISTRATION_FAILED

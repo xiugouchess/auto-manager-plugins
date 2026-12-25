@@ -126,6 +126,7 @@ export function saveRegistrationRuntime(data: RegistrationRuntimeContext): void 
 
 export function clearRegistrationRuntime(): void {
   runtimeStateSet(RUNTIME_STATE_REGISTRATION, '');
+  runtimeStateSet(RUNTIME_STATE_PROXY, '');
 }
 
 export function loadRuntimeProxy(): ProxyBinding | undefined {

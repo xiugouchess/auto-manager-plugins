@@ -643,4 +643,52 @@ describe('recaptcha_queue via controlNodes.recognizeRecaptchaGridBatch & diagnos
       }
     });
   });
+
+  it('fails recaptcha token mode when solver completes without a token', async () => {
+    const { executeRecaptchaSolve } = await import('../src/recaptcha.ts');
+    await withMockAm(
+      {
+        'runtime.stateGet': (params) =>
+          (params as { key?: string }).key === 'general_automation.runtime.browser_node'
+            ? { value: JSON.stringify({ id: 'bn-1' }), exists: true }
+            : { value: '', exists: false },
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'http.request': () => ({
+          status: 200,
+          headers: {},
+          bodyBase64: encodeUTF8Base64(JSON.stringify({ siteKey: 'site-key-diag' })),
+        }),
+        'browser.solveRecaptchaV2': () => ({
+          type: 'recaptcha_v2',
+          phase: 'round_limit',
+          completionReason: 'round_limit',
+          token: '',
+          rounds: 2,
+        }),
+      },
+      () => {
+        const outcome = executeRecaptchaSolve({
+          task: {
+            id: 't-cap-token',
+            moduleId: MODULE_BROWSER_PROBE,
+            config: {
+              runtime: { workflow: WORKFLOW_CAPTCHA_DIAGNOSTIC, executionRange: 'full' },
+              module: {
+                recaptchaSolveCompletionMode: 'token',
+              },
+            },
+          },
+          nodeId: 'solve-recaptcha',
+          handler: 'general_automation.browser_probe.solve_recaptcha',
+          workerId: 'w-cap-token',
+          executionId: 'e-cap-token',
+          parentTaskId: 't-cap-token',
+          input: {},
+          stepOutputs: {},
+        });
+        assert.equal(outcome.status, 'failed');
+        assert.match(outcome.resultMessage ?? '', /未获得 token/);
+      },
+    );
+  });
 });

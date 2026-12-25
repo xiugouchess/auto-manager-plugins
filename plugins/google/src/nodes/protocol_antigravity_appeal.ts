@@ -237,6 +237,31 @@ export function parseGoogleFormSubmissionEntries(body: string): GoogleFormSubmis
   return entries;
 }
 
+export function parseAntigravityAppealSubmitOutcome(submitRaw: string): number {
+  const raw = String(submitRaw ?? '').trim();
+  if (!raw) {
+    throw new Error('解析反重力页面申诉提交响应失败: 响应为空');
+  }
+  let submitArr: unknown;
+  try {
+    submitArr = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`解析反重力页面申诉提交响应失败: ${errorMessage(err)}`);
+  }
+  if (!Array.isArray(submitArr) || submitArr.length < 1 || submitArr[0] === null) {
+    throw new Error(`解析反重力页面申诉提交响应失败: 非法响应结构 (${raw.slice(0, 120)})`);
+  }
+  const outcome = googleDeviceJSONInt(submitArr[0]);
+  if (
+    outcome !== GOOGLE_ANTIGRAVITY_OUTCOME_SUBMITTED &&
+    outcome !== GOOGLE_ANTIGRAVITY_OUTCOME_NOT_BANNED &&
+    outcome !== GOOGLE_ANTIGRAVITY_OUTCOME_APPROVED
+  ) {
+    throw new Error(`反重力页面申诉提交返回未知或异常 outcome=${outcome}`);
+  }
+  return outcome;
+}
+
 function protocolSubmitAntigravityAppealPage(
   client: ProtocolClientHandle,
   prefetchedElig?: ProtocolAntigravityAppealCheckResult,
@@ -266,7 +291,7 @@ function protocolSubmitAntigravityAppealPage(
         // ignore
       }
     }
-    return { summary: '申诉页：账号未被封禁', submitted: false, skipForm: false };
+    return { summary: '申诉页：账号未被封禁', submitted: false, skipForm: true };
   }
 
   if (elig.state === GOOGLE_ANTIGRAVITY_ELIGIBILITY_FAMILY_MANAGER_RESTRICTED) {
@@ -303,14 +328,7 @@ function protocolSubmitAntigravityAppealPage(
     throw new Error(`提交反重力页面申诉失败: ${errorMessage(err)}`);
   }
 
-  let submitArr: unknown;
-  try {
-    submitArr = JSON.parse(submitRaw);
-  } catch (err) {
-    throw new Error(`解析反重力页面申诉提交响应失败: ${errorMessage(err)}`);
-  }
-  const outcome =
-    Array.isArray(submitArr) && submitArr.length >= 1 ? googleDeviceJSONInt(submitArr[0]) : 0;
+  const outcome = parseAntigravityAppealSubmitOutcome(submitRaw);
 
   switch (outcome) {
     case GOOGLE_ANTIGRAVITY_OUTCOME_APPROVED:
@@ -323,13 +341,12 @@ function protocolSubmitAntigravityAppealPage(
       return { summary: '申诉页：已当场通过解封', submitted: true, skipForm: false };
     case GOOGLE_ANTIGRAVITY_OUTCOME_NOT_BANNED:
       appendLog('info', '反重力页面申诉返回：账号未被封禁。');
-      return { summary: '申诉页：账号未被封禁', submitted: false, skipForm: false };
+      return { summary: '申诉页：账号未被封禁', submitted: false, skipForm: true };
     case GOOGLE_ANTIGRAVITY_OUTCOME_SUBMITTED:
       appendLog('info', '反重力页面申诉已提交成功（等待审核）。');
       return { summary: '申诉页：已提交申诉', submitted: true, skipForm: false };
     default:
-      appendLog('info', `反重力页面申诉已提交（outcome=${outcome}）。`);
-      return { summary: `申诉页：已提交(outcome=${outcome})`, submitted: true, skipForm: false };
+      throw new Error(`反重力页面申诉提交返回未知或异常 outcome=${outcome}`);
   }
 }
 

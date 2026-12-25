@@ -10,7 +10,9 @@ import {
   ACCOUNT_FIELD_API_KEY,
   ACCOUNT_FIELD_JWT,
   ACCOUNT_FIELD_KEY_ID,
+  ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
   ACCOUNT_FIELD_PASSWORD,
+  ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI,
   ACCOUNT_FIELD_REGISTRATION_STATUS,
   ACCOUNT_FIELD_SSO_UID,
   ACCOUNT_FIELD_USERNAME,
@@ -24,12 +26,14 @@ import {
   HANDLER_REGISTER,
   INTERN_REGISTRATION_FAILED,
   INTERN_REGISTRATION_PENDING,
+  INTERN_REGISTRATION_PENDING_ACTIVATION,
   INTERN_REGISTRATION_PENDING_LOGIN,
   INTERN_REGISTRATION_REGISTERED,
   NODE_COMPLETE,
   NODE_INITIALIZE,
   NODE_RESULT_QUOTA_BLOCKED,
   SIGNAL_ALREADY_REGISTERED,
+  SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
 } from '../src/contract.ts';
 import * as openxlab from '../src/openxlab.ts';
@@ -81,7 +85,7 @@ test('intern describe exposes contract, accountFields, and workflow transitions'
   assert.equal(desc.modules?.length, 1);
   assert.equal(desc.workflows?.length, 1);
   assert.equal(desc.nodes?.length, 13);
-  assert.equal(desc.accountFields?.length, 8);
+  assert.equal(desc.accountFields?.length, 10);
 
   const wf = desc.workflows![0];
   assert.equal(wf.executionKind, 'browser');
@@ -98,6 +102,12 @@ test('intern describe exposes contract, accountFields, and workflow transitions'
   assert.equal(rr.webSession, undefined);
 
   const transitions = wf.transitions as Array<{ from: string; signal?: string; to?: string; skipNodeIds?: string[] }>;
+  const pendingActJump = transitions.find(
+    (t) => t.from === NODE_INITIALIZE && t.signal === SIGNAL_PENDING_ACTIVATION,
+  );
+  assert.equal(pendingActJump?.to, 'read-activation');
+  assert.deepEqual(pendingActJump?.skipNodeIds, ['open-register', 'register']);
+
   const jumpEdge = transitions.find(
     (t) => t.from === NODE_INITIALIZE && t.signal === SIGNAL_ALREADY_REGISTERED,
   );
@@ -116,7 +126,11 @@ test('intern config defaults, normalize, validate, and settingConfigValues', () 
   assert.equal((def.account as Record<string, unknown>).emailCodeTimeoutSeconds, 90);
   assert.deepEqual(
     (def.module as Record<string, unknown>).internRegistrationStatusFilters,
-    [INTERN_REGISTRATION_PENDING, INTERN_REGISTRATION_PENDING_LOGIN],
+    [
+      INTERN_REGISTRATION_PENDING,
+      INTERN_REGISTRATION_PENDING_ACTIVATION,
+      INTERN_REGISTRATION_PENDING_LOGIN,
+    ],
   );
 
   const norm = internPlugin.normalizeConfig!({
@@ -589,14 +603,16 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
 
     internPlugin.executeNode!({ task, nodeId: 'claim-grant', handler: HANDLER_CLAIM_GRANT });
     internPlugin.executeNode!({ task, nodeId: 'create-key', handler: HANDLER_CREATE_KEY });
+    assert.ok(pluginWrites[1][ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY]);
     internPlugin.executeNode!({ task, nodeId: 'persist-account', handler: HANDLER_PERSIST_ACCOUNT });
 
-    assert.equal(pluginWrites[1][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED);
-    assert.equal(pluginWrites[1][ACCOUNT_FIELD_API_KEY], 'sk-real-key');
-    assert.equal(pluginWrites[1][ACCOUNT_FIELD_KEY_ID], 'key_9');
-    assert.equal(pluginWrites[1][ACCOUNT_FIELD_JWT], 'jwt_token_value');
-    assert.equal(pluginWrites[1].proxySource, 'resin');
-    assert.equal(pluginWrites[1].proxyIdentity, 'res-jp-1');
+    assert.equal(pluginWrites[2][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED);
+    assert.equal(pluginWrites[2][ACCOUNT_FIELD_API_KEY], 'sk-real-key');
+    assert.equal(pluginWrites[2][ACCOUNT_FIELD_KEY_ID], 'key_9');
+    assert.equal(pluginWrites[2][ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY], '');
+    assert.equal(pluginWrites[2][ACCOUNT_FIELD_JWT], 'jwt_token_value');
+    assert.equal(pluginWrites[2].proxySource, 'resin');
+    assert.equal(pluginWrites[2].proxyIdentity, 'res-jp-1');
   });
 
   assert.equal(INTERN_REGISTRATION_FAILED, 'failed');
@@ -608,4 +624,258 @@ test('task identity helpers require execution, worker, and parent identities', a
   assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
   assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
   assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
+});
+
+test('register persists pending_activation and initialize resumes at read-activation', async () => {
+  const savedWrites: Array<Record<string, string>> = [];
+  let openedRegister = false;
+  const handlers = baseRuntimeHandlers({
+    'accountPool.resolvePool': () => ({
+      pool: 'outlook',
+      account: {
+        id: 'acc_pa',
+        pool: 'outlook',
+        email: 'pa@outlook.com',
+        status: 'normal',
+        pluginData: {},
+      },
+    }),
+    'controlNodes.initBrowser': () => ({
+      node: { id: 'node_pa' },
+      session: { id: 'sess_pa' },
+      persistenceMode: 'account',
+    }),
+    'browser.getState': () => ({
+      url: 'https://sso.openxlab.org.cn/register',
+      readyState: 'complete',
+    }),
+    'browser.pageFetch': (params) => {
+      const req = (params as { request: { url: string } }).request;
+      if (req.url === openxlab.PATH_CHECK_USERNAME) {
+        return { status: 200, headers: {}, text: JSON.stringify({ success: true, data: true }) };
+      }
+      if (req.url === openxlab.PATH_REGISTER) {
+        return { status: 200, headers: {}, text: JSON.stringify({ success: true, data: { ssoUid: 'sso_999' } }) };
+      }
+      throw new Error(`unexpected URL: ${req.url}`);
+    },
+    'accountPool.setPluginData': (params) => {
+      savedWrites.push((params as { values: Record<string, string> }).values);
+      return {};
+    },
+  });
+
+  const task = {
+    id: 'task_pa',
+    moduleId: 'intern',
+    executionId: 'task_pa',
+    workerId: 'task_pa',
+    parentTaskId: 'task_pa',
+    config: {
+      module: {
+        statusFilterMode: 'include',
+        internRegistrationStatusFilters: [
+          INTERN_REGISTRATION_PENDING,
+          INTERN_REGISTRATION_PENDING_ACTIVATION,
+        ],
+      },
+      account: { source: 'outlook' },
+      proxy: { source: 'none' },
+    },
+  };
+
+  await withMockAm(handlers, () => {
+    internPlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
+    internPlugin.executeNode!({ task, nodeId: 'register', handler: HANDLER_REGISTER });
+    assert.equal(savedWrites.length, 1);
+    assert.equal(savedWrites[0][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_PENDING_ACTIVATION);
+    assert.equal(savedWrites[0][ACCOUNT_FIELD_SSO_UID], 'sso_999');
+    assert.ok(Number(savedWrites[0][ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI]) > 0);
+  });
+
+  await withMockAm(
+    baseRuntimeHandlers({
+      'accountPool.resolvePool': () => ({
+        pool: 'outlook',
+        account: {
+          id: 'acc_pa',
+          pool: 'outlook',
+          email: 'pa@outlook.com',
+          status: 'normal',
+          pluginData: { intern: savedWrites[0] },
+        },
+      }),
+      'controlNodes.initBrowser': () => ({
+        node: { id: 'node_pa_2' },
+        session: { id: 'sess_pa_2' },
+        persistenceMode: 'account',
+      }),
+      'browser.getState': () => ({
+        url: openedRegister ? 'https://sso.openxlab.org.cn/register' : 'about:blank',
+        readyState: 'complete',
+      }),
+      'browser.openURLNoWait': () => {
+        openedRegister = true;
+        return {};
+      },
+      'browser.pageFetch': () => ({ status: 200, headers: {}, text: JSON.stringify({ success: true, data: {} }) }),
+      'accountPool.setPluginData': () => ({}),
+    }),
+    () => {
+      const initOut = internPlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
+      assert.equal(initOut.signal, SIGNAL_PENDING_ACTIVATION);
+      am.runtime.stateSet({
+        key: 'intern.registration.runtime',
+        value: JSON.stringify({
+          accountEmail: 'pa@outlook.com',
+          username: 'pa',
+          password: 'Pw#123456789',
+          ssoUid: 'sso_999',
+          activationUrl: 'https://sso.openxlab.org.cn/active?token=t1&sign=s1',
+        }),
+      });
+      internPlugin.executeNode!({ task, nodeId: 'activate', handler: HANDLER_ACTIVATE });
+      assert.equal(openedRegister, true);
+    },
+  );
+});
+
+test('readActivation retries transient mail errors and fails fast on permanent errors', async () => {
+  let listCalls = 0;
+  let nowMs = 1_700_000_000_000;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'runtime.now': () => ({ unixMs: nowMs, offsetMinutes: 480 }),
+      'runtime.sleep': () => {
+        nowMs += 500;
+        return { sleptMs: 500 };
+      },
+      'mail.listMessages': () => {
+        listCalls++;
+        if (listCalls === 1) {
+          throw new Error('temporary network timeout');
+        }
+        return [
+          {
+            id: 'm_ok',
+            accountId: 'acc_m',
+            mailbox: 'INBOX',
+            from: 'noreply@openxlab.org.cn',
+            to: 'm@outlook.com',
+            timestamp: 1_700_000_001_000,
+          },
+        ];
+      },
+      'mail.getMessage': () => ({
+        found: true,
+        message: {
+          id: 'm_ok',
+          accountId: 'acc_m',
+          mailbox: 'INBOX',
+          from: 'noreply@openxlab.org.cn',
+          to: 'm@outlook.com',
+          timestamp: 1_700_000_001_000,
+          body: 'https://sso.openxlab.org.cn/active?token=tok1&sign=sig1',
+        },
+      }),
+    }),
+    () => {
+      am.runtime.stateSet({
+        key: 'intern.runtime.account',
+        value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_m', pool: 'outlook', email: 'm@outlook.com' } }),
+      });
+      am.runtime.stateSet({
+        key: 'intern.registration.runtime',
+        value: JSON.stringify({
+          accountEmail: 'm@outlook.com',
+          registrationRequestedAtUnixMilli: 1_700_000_000_000,
+        }),
+      });
+      const out = internPlugin.executeNode!({
+        task: { id: 't_m', moduleId: 'intern', config: { account: { emailCodeTimeoutSeconds: 10 } } },
+        nodeId: 'read-activation',
+        handler: HANDLER_READ_ACTIVATION,
+      });
+      assert.equal(out.status, 'complete');
+      assert.equal(listCalls, 2);
+    },
+  );
+
+  let permCalls = 0;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'mail.listMessages': () => {
+        permCalls++;
+        throw new Error('ACCOUNT_MAIL_UNAVAILABLE: mailbox disabled');
+      },
+    }),
+    () => {
+      am.runtime.stateSet({
+        key: 'intern.runtime.account',
+        value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_m', pool: 'outlook', email: 'm@outlook.com' } }),
+      });
+      am.runtime.stateSet({
+        key: 'intern.registration.runtime',
+        value: JSON.stringify({
+          accountEmail: 'm@outlook.com',
+          registrationRequestedAtUnixMilli: 1_700_000_000_000,
+        }),
+      });
+      const out = internPlugin.executeNode!({
+        task: { id: 't_m2', moduleId: 'intern', config: { account: { emailCodeTimeoutSeconds: 10 } } },
+        nodeId: 'read-activation',
+        handler: HANDLER_READ_ACTIVATION,
+      });
+      assert.equal(out.status, 'failed');
+      assert.match(String(out.resultMessage ?? ''), /ACCOUNT_MAIL_UNAVAILABLE/);
+      assert.equal(permCalls, 1);
+    },
+  );
+});
+
+test('createKey reuses persisted idempotency key from pluginData', async () => {
+  const seenKeys: string[] = [];
+  await withMockAm(
+    baseRuntimeHandlers({
+      'browser.getState': () => ({
+        url: 'https://discovery.intern-ai.org.cn/token-plan/home',
+        readyState: 'complete',
+      }),
+      'browser.pageFetch': (params) => {
+        const req = (params as { request: { headers?: Record<string, string> } }).request;
+        seenKeys.push(req.headers?.['Idempotency-Key'] ?? '');
+        return {
+          status: 200,
+          headers: {},
+          text: JSON.stringify({ code: 0, data: { id: 'key_r', key: 'sk-reused', masked_key: 'sk-***' } }),
+        };
+      },
+      'accountPool.setPluginData': () => ({}),
+    }),
+    () => {
+      am.runtime.stateSet({
+        key: 'intern.runtime.account',
+        value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_k', pool: 'outlook', email: 'k@outlook.com' } }),
+      });
+      am.runtime.stateSet({
+        key: 'intern.runtime.browserNode',
+        value: JSON.stringify({ id: 'node_k' }),
+      });
+      am.runtime.stateSet({
+        key: 'intern.registration.runtime',
+        value: JSON.stringify({
+          accountEmail: 'k@outlook.com',
+          jwt: 'jwt_k',
+          createKeyIdempotencyKey: 'fixed-idem-key-123',
+        }),
+      });
+      const out = internPlugin.executeNode!({
+        task: { id: 't_k', moduleId: 'intern' },
+        nodeId: 'create-key',
+        handler: HANDLER_CREATE_KEY,
+      });
+      assert.equal(out.status, 'complete');
+      assert.deepEqual(seenKeys, ['fixed-idem-key-123']);
+    },
+  );
 });

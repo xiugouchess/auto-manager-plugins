@@ -67,12 +67,14 @@ export interface RegistrationState {
   username?: string;
   password?: string;
   ssoUid?: string;
+  pendingActivation?: boolean;
   alreadyRegistered?: boolean;
   registrationRequestedAtUnixMilli?: number;
   activationUrl?: string;
   jwt?: string;
   apiKey?: string;
   keyId?: string;
+  createKeyIdempotencyKey?: string;
   registeredAtUnixMilli?: number;
   quotaBlocked?: boolean;
   failure?: string;

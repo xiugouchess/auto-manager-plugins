@@ -21,7 +21,9 @@ import {
   ACCOUNT_FIELD_SSO,
   ACCOUNT_REGISTRATION_FAILED,
   ACCOUNT_REGISTRATION_PENDING,
+  ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
   ACCOUNT_REGISTRATION_REGISTERED,
+  SIGNAL_PENDING_AUTHORIZATION,
   TASK_TYPE_GROK,
 } from '../contract.ts';
 import {
@@ -31,6 +33,7 @@ import {
   clearRuntimeExceptBrowser,
   clearRuntimeState,
   failedOutcome,
+  getGrokNow,
   getStoredAccount,
   getStoredBrowserSession,
   getStoredHasProtocol,
@@ -40,6 +43,7 @@ import {
   grokRegistrationProxyAddress,
   grokRegistrationProxyCountry,
   grokRegistrationProxySource,
+  grokRegistrationTime,
   loadGrokRegistrationRuntimeState,
   parentTaskId,
   randomPassword,
@@ -157,6 +161,24 @@ export function protocolInitialize(req: NodeRequest): NodeOutcome {
     }
   }
 
+  const pluginData = (binding.account.pluginData?.[TASK_TYPE_GROK] ?? {}) as Record<string, string>;
+  const existingStatus = String(pluginData[ACCOUNT_FIELD_REGISTRATION_STATUS] ?? '').trim();
+  const existingSso = String(pluginData[ACCOUNT_FIELD_SSO] ?? '').trim();
+  if (existingStatus === ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION && existingSso) {
+    const existingPassword = String(pluginData[ACCOUNT_FIELD_PASSWORD] ?? '').trim();
+    const existingRegTime =
+      String(pluginData[ACCOUNT_FIELD_REGISTRATION_TIME] ?? '').trim() ||
+      grokRegistrationTime(getGrokNow());
+    saveGrokRegistrationRuntimeState({
+      sso: existingSso,
+      password: existingPassword,
+      registrationTime: existingRegTime,
+      registrationStatus: ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+    });
+    appendLog('info', '账号处于待授权状态且已有 SSO，跳过注册直接进入平台授权。');
+    return { status: 'complete', signal: SIGNAL_PENDING_AUTHORIZATION };
+  }
+
   const { givenName, familyName } = randomProfile();
   const password = randomPassword();
   saveGrokRegistrationRuntimeState({
@@ -204,9 +226,12 @@ export function browserCompleteRegistration(req: NodeRequest): NodeOutcome {
   return successOutcome();
 }
 
-export function grokRegistrationPluginData(runState: GrokRegistrationRuntimeState): Record<string, string> {
+export function grokRegistrationPluginDataWithStatus(
+  runState: GrokRegistrationRuntimeState,
+  status: string,
+): Record<string, string> {
   const values: Record<string, string> = {
-    [ACCOUNT_FIELD_REGISTRATION_STATUS]: ACCOUNT_REGISTRATION_REGISTERED,
+    [ACCOUNT_FIELD_REGISTRATION_STATUS]: status,
     [ACCOUNT_FIELD_REGISTRATION_IP]: grokRegistrationProxyAddress(),
     [ACCOUNT_FIELD_REGISTRATION_COUNTRY]: grokRegistrationProxyCountry(),
     [ACCOUNT_FIELD_REGISTRATION_IP_SOURCE]: grokRegistrationProxySource(),
@@ -219,6 +244,10 @@ export function grokRegistrationPluginData(runState: GrokRegistrationRuntimeStat
     Object.assign(values, accountPluginProxyValues(proxyBinding));
   }
   return values;
+}
+
+export function grokRegistrationPluginData(runState: GrokRegistrationRuntimeState): Record<string, string> {
+  return grokRegistrationPluginDataWithStatus(runState, ACCOUNT_REGISTRATION_REGISTERED);
 }
 
 function resolveSnapshotForSave(): Record<string, unknown> | null {
@@ -252,8 +281,12 @@ export function protocolPersistRegistration(_req: NodeRequest): NodeOutcome {
   if (!String(runState.registrationTime ?? '').trim()) {
     throw new Error('Grok 注册时间为空');
   }
+  if (!runState.platformAccountId || runState.platformAccountId <= 0) {
+    throw new Error('Grok 账号尚未完成平台授权，不能标记为已注册');
+  }
   const ref = { pool: String(binding.account.pool ?? '').trim(), id: String(binding.account.id ?? '').trim() };
   setAccountPluginData(ref, TASK_TYPE_GROK, grokRegistrationPluginData(runState));
+  runState.registrationStatus = ACCOUNT_REGISTRATION_REGISTERED;
 
   const { key, mode } = getStoredWebSession();
   if (key && mode !== 'temporary') {
@@ -283,9 +316,12 @@ export function protocolComplete(req: NodeRequest): NodeOutcome {
       if (!status || status === ACCOUNT_REGISTRATION_PENDING) {
         status = ACCOUNT_REGISTRATION_FAILED;
       }
+      const hasSso = String(runState?.sso ?? '').trim() !== '';
       const values =
-        status === ACCOUNT_REGISTRATION_REGISTERED && String(runState?.sso ?? '').trim()
-          ? grokRegistrationPluginData(runState!)
+        (status === ACCOUNT_REGISTRATION_REGISTERED ||
+          status === ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION) &&
+        hasSso
+          ? grokRegistrationPluginDataWithStatus(runState!, status)
           : { [ACCOUNT_FIELD_REGISTRATION_STATUS]: status };
       try {
         setAccountPluginData(

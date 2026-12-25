@@ -268,8 +268,9 @@ export function pollAuthOnce(cfg: GatewayConfig, state: string): AuthPollResult 
     );
   }
   if (resp.status < 200 || resp.status >= 300) {
+    const retryable = resp.status === 408 || resp.status === 429 || resp.status >= 500;
     throw new AmError(
-      'GATEWAY_HTTP_ERROR',
+      retryable ? 'GATEWAY_HTTP_RETRYABLE' : 'GATEWAY_HTTP_ERROR',
       `WorkBuddy 网关轮询授权失败（HTTP ${resp.status}）: ${extractGatewayDetail(bodyText)}`,
     );
   }
@@ -300,6 +301,13 @@ export function pollAuthOnce(cfg: GatewayConfig, state: string): AuthPollResult 
   };
 }
 
+export function isRetryablePollError(err: unknown): boolean {
+  if (!(err instanceof AmError)) {
+    return false;
+  }
+  return err.code === 'GATEWAY_POLL_FAILED' || err.code === 'GATEWAY_HTTP_RETRYABLE';
+}
+
 export function waitForAuthCompletion(
   cfg: GatewayConfig,
   state: string,
@@ -309,36 +317,50 @@ export function waitForAuthCompletion(
   const interval = pollIntervalMs > 0 ? pollIntervalMs : DEFAULT_POLL_INTERVAL_MS;
   const timeout = timeoutMs > 0 ? timeoutMs : DEFAULT_POLL_TIMEOUT_MS;
   const deadline = am.runtime.now().unixMs + timeout;
+  let lastErr: Error | undefined;
 
   while (true) {
-    const result = pollAuthOnce(cfg, state);
-    switch (result.status) {
-      case 'success':
-        return result;
-      case 'waiting':
-      case '':
-        break;
-      case 'expired':
-        throw new AmError('AUTH_EXPIRED', `WorkBuddy 授权会话已过期（state=${state}）`);
-      case 'invalid':
-        throw new AmError('AUTH_INVALID', `WorkBuddy 授权会话无效（state=${state}）`);
-      case 'realm_mismatch':
-        throw new AmError(
-          'REALM_MISMATCH',
-          `WorkBuddy 授权版本不匹配（期望 ${result.expected ?? ''}，实际 ${result.got ?? ''}）`,
-        );
-      default: {
-        const detail = String(result.detail ?? '').trim();
-        if (detail) {
-          throw new AmError('AUTH_POLL_ERROR', `WorkBuddy 授权轮询返回异常状态 ${result.status}: ${detail}`);
+    let result: AuthPollResult | undefined;
+    try {
+      result = pollAuthOnce(cfg, state);
+      lastErr = undefined;
+    } catch (err) {
+      if (!isRetryablePollError(err)) {
+        throw err;
+      }
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
+
+    if (result) {
+      switch (result.status) {
+        case 'success':
+          return result;
+        case 'waiting':
+        case '':
+          break;
+        case 'expired':
+          throw new AmError('AUTH_EXPIRED', `WorkBuddy 授权会话已过期（state=${state}）`);
+        case 'invalid':
+          throw new AmError('AUTH_INVALID', `WorkBuddy 授权会话无效（state=${state}）`);
+        case 'realm_mismatch':
+          throw new AmError(
+            'REALM_MISMATCH',
+            `WorkBuddy 授权版本不匹配（期望 ${result.expected ?? ''}，实际 ${result.got ?? ''}）`,
+          );
+        default: {
+          const detail = String(result.detail ?? '').trim();
+          if (detail) {
+            throw new AmError('AUTH_POLL_ERROR', `WorkBuddy 授权轮询返回异常状态 ${result.status}: ${detail}`);
+          }
+          throw new AmError('AUTH_POLL_ERROR', `WorkBuddy 授权轮询返回异常状态: ${result.status}`);
         }
-        throw new AmError('AUTH_POLL_ERROR', `WorkBuddy 授权轮询返回异常状态: ${result.status}`);
       }
     }
 
     const remaining = deadline - am.runtime.now().unixMs;
     if (remaining <= 0) {
-      throw new AmError('AUTH_TIMEOUT', `等待 WorkBuddy 网关确认授权完成超时（state=${state}）`);
+      const detail = lastErr ? `，最后错误: ${lastErr.message}` : '';
+      throw new AmError('AUTH_TIMEOUT', `等待 WorkBuddy 网关确认授权完成超时（state=${state}）${detail}`);
     }
     am.runtime.sleep({ ms: Math.min(interval, remaining) });
   }

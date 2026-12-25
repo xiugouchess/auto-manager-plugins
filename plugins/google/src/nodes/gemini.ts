@@ -521,7 +521,8 @@ export function executeGeminiActivate(req: NodeRequest): NodeOutcome {
   } catch (err) {
     return failedOutcome(err);
   }
-  const binding = getStateJSON<{ account?: { password?: string } }>('google.runtime.account_binding');
+  const binding = getStateJSON<{ account?: { email?: string; password?: string } }>('google.runtime.account_binding');
+  const accountEmail = String(binding?.account?.email ?? '').trim();
   const password = String(binding?.account?.password ?? '');
   const execRange = geminiExecutionRange(task.config?.runtime as Record<string, unknown> | undefined);
 
@@ -561,6 +562,7 @@ export function executeGeminiActivate(req: NodeRequest): NodeOutcome {
       trialSKU: gemCfg.trialSku,
       expectAmount: gemCfg.expectAmount,
       password,
+      accountEmail,
       card: cardPtr,
       log: appendLog,
     });

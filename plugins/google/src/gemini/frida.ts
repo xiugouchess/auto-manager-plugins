@@ -571,11 +571,11 @@ export function renderBillingJSSource(src: string, cfg: BillingCFG): string {
   if (!foundBrace) {
     throw new Error('billing.js CFG 括号不匹配');
   }
-  const semiRel = src.indexOf(';', j);
-  if (semiRel < 0) {
+  const semiIdx = src.indexOf(';', j);
+  if (semiIdx < 0) {
     throw new Error('billing.js CFG 缺少分号结尾');
   }
-  const end = j + semiRel + 1;
+  const end = semiIdx + 1;
   return `${src.slice(0, start)}var CFG = ${payload};${src.slice(end)}`;
 }
 

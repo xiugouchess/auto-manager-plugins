@@ -19,7 +19,7 @@ export interface LibrarySubRow {
   state: number;
 }
 
-export function readLibraryDB(node: EmulatorNode): LibrarySubRow[] {
+export function readLibraryDB(node: EmulatorNode, accountEmail?: string): LibrarySubRow[] {
   const tmpRemote = `/data/local/tmp/g1_lib_${shortRandHex(4)}.db`;
   try {
     const cpCmd =
@@ -35,7 +35,7 @@ export function readLibraryDB(node: EmulatorNode): LibrarySubRow[] {
     if (!raw || raw.length === 0) {
       return [];
     }
-    return parseLibraryDBBytes(raw);
+    return parseLibraryDBBytes(raw, accountEmail);
   } finally {
     try {
       shellRoot(node, `rm -f ${tmpRemote}`);
@@ -45,7 +45,8 @@ export function readLibraryDB(node: EmulatorNode): LibrarySubRow[] {
   }
 }
 
-export function parseLibraryDBBytes(raw: Uint8Array): LibrarySubRow[] {
+export function parseLibraryDBBytes(raw: Uint8Array, accountEmail?: string): LibrarySubRow[] {
+  const targetAccount = String(accountEmail ?? '').trim().toLowerCase();
   let table;
   try {
     table = parseTable(raw, 'ownership');
@@ -83,8 +84,10 @@ export function parseLibraryDBBytes(raw: Uint8Array): LibrarySubRow[] {
     if (!doc.startsWith('subs:')) continue;
     const parts = doc.split(':');
     const product = parts[parts.length - 1] ?? '';
+    const rowAccount = getString(r, 'account').trim();
+    if (targetAccount && rowAccount.toLowerCase() !== targetAccount) continue;
     const row: LibrarySubRow = {
-      account: getString(r, 'account').trim(),
+      account: rowAccount,
       docId: doc,
       product,
       initMillis: getInt64(r, 'subs_initiation_time'),

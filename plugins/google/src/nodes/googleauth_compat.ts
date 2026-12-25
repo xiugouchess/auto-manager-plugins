@@ -25,6 +25,12 @@ import {
   SIGNAL_TWO_FACTOR_REQUIRED,
 } from '../contract.ts';
 import { acquireLocalTwoFACode, errorMessage } from '../runtime.ts';
+import { extractGoogleEmails } from './login_page_probe.ts';
+import {
+  BROWSER_TRANSITION_PENDING,
+  BROWSER_TRANSITION_REACHED,
+  runBrowserTransition,
+} from './transition.ts';
 
 const GOOGLE_LOGIN_URL = 'https://accounts.google.com/';
 const GOOGLE_IDENTIFIER_SELECTOR = 'input[type=email]';
@@ -50,28 +56,57 @@ function externalFailedOutcome(err: unknown): NodeOutcome {
   };
 }
 
-export function isSignedInPage(rawURL: string, bodyText: string): boolean {
+function isSignedOutMyAccountPrompt(bodyText: string): boolean {
+  const textLower = String(bodyText ?? '').toLowerCase();
+  return (
+    textLower.includes('sign in to continue') ||
+    textLower.includes('登录以继续') ||
+    textLower.includes('登录 google 账号') ||
+    textLower.includes('转到 google 账号') ||
+    textLower.includes('sign in to your google account')
+  );
+}
+
+export function isSignedInPage(
+  rawURL: string,
+  bodyText: string,
+  expectedEmail?: string,
+): boolean {
   const trimmed = String(rawURL ?? '').trim();
   const uLower = trimmed.toLowerCase();
+  let isMyAccount = false;
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.trim().toLowerCase();
     const path = parsed.pathname.trim().toLowerCase();
-    if (host === 'myaccount.google.com' && !path.startsWith('/intro')) {
-      return true;
-    }
     if ((host === 'accounts.google.com' || host === 'www.google.com') && path.includes('/account/about')) {
       return false;
     }
+    isMyAccount = host === 'myaccount.google.com' && !path.startsWith('/intro');
   } catch {
-    if (uLower.includes('myaccount.google.com') && !uLower.includes('/intro')) {
-      return true;
+    isMyAccount = uLower.includes('myaccount.google.com') && !uLower.includes('/intro');
+  }
+  if (!isMyAccount) {
+    return false;
+  }
+  if (isSignedOutMyAccountPrompt(bodyText)) {
+    return false;
+  }
+  const want = String(expectedEmail ?? '').trim().toLowerCase();
+  if (want) {
+    const emails = extractGoogleEmails(String(bodyText ?? '')).map((e) => e.toLowerCase());
+    if (emails.length > 0 && !emails.includes(want)) {
+      return false;
     }
   }
-  return String(bodyText ?? '').toLowerCase().includes('welcome');
+  return true;
 }
 
-export function classifyGoogleAuthPage(rawURL: string, bodyText: string): string {
+export function classifyGoogleAuthPage(
+  rawURL: string,
+  bodyText: string,
+  expectedEmail?: string,
+): string {
   const urlLower = String(rawURL ?? '').trim().toLowerCase();
   const textLower = String(bodyText ?? '').toLowerCase();
   if (
@@ -101,7 +136,7 @@ export function classifyGoogleAuthPage(rawURL: string, bodyText: string): string
   ) {
     return SIGNAL_IDENTIFIER_REQUIRED;
   }
-  if (isSignedInPage(rawURL, bodyText)) {
+  if (isSignedInPage(rawURL, bodyText, expectedEmail)) {
     return SIGNAL_LOGGED_IN;
   }
   return SIGNAL_CONTINUE;
@@ -112,6 +147,7 @@ function probeProtocolLogin(input: Record<string, unknown>): NodeOutcome | null 
   if (!entryURL) entryURL = 'https://myaccount.google.com/';
   const cookieHeader = inputStr(input, 'cookieHeader');
   if (!cookieHeader) return null;
+  const expectedEmail = inputStr(input, 'email');
   try {
     const res = httpRequest({
       method: 'GET',
@@ -121,13 +157,13 @@ function probeProtocolLogin(input: Record<string, unknown>): NodeOutcome | null 
       timeoutMs: 15_000,
     });
     const finalURL = String(res.finalUrl ?? '').trim() || entryURL;
-    if (res.status >= 200 && res.status < 300 && isSignedInPage(finalURL, res.text())) {
+    if (res.status >= 200 && res.status < 300 && isSignedInPage(finalURL, res.text(), expectedEmail)) {
       return {
         status: 'success',
         signal: SIGNAL_LOGGED_IN,
         resultCode: 'success',
         data: {
-          email: inputStr(input, 'email'),
+          email: expectedEmail,
           url: finalURL,
         },
       };
@@ -138,17 +174,39 @@ function probeProtocolLogin(input: Record<string, unknown>): NodeOutcome | null 
   return null;
 }
 
+function waitGoogleAuthPageReady(previousURL?: string): void {
+  const prev = String(previousURL ?? '').trim();
+  runBrowserTransition(
+    { timeoutMs: 10_000, pollIntervalMs: 250 },
+    null,
+    () => browserGetState(),
+    (state) => {
+      const pending = String(state.pendingUrl ?? '').trim();
+      const ready = String(state.readyState ?? '').trim().toLowerCase();
+      const curURL = String(state.url ?? '').trim();
+      if (pending !== '' || ready === 'loading') {
+        return BROWSER_TRANSITION_PENDING;
+      }
+      if (prev && curURL === prev && ready === '') {
+        return BROWSER_TRANSITION_PENDING;
+      }
+      return BROWSER_TRANSITION_REACHED;
+    },
+  );
+}
+
 function currentPageOutcome(input: Record<string, unknown>): NodeOutcome {
   const state = browserGetState();
   const url = String(state.url ?? '');
   const text = String(state.text ?? '');
-  const signal = classifyGoogleAuthPage(url, text);
+  const expectedEmail = inputStr(input, 'email');
+  const signal = classifyGoogleAuthPage(url, text, expectedEmail);
   if (signal === SIGNAL_FAILED) {
     return externalFailedOutcome(new Error(`Google account is disabled or unavailable at ${url}`));
   }
   const data: Record<string, unknown> = { url };
   if (signal === SIGNAL_LOGGED_IN) {
-    data.email = inputStr(input, 'email');
+    data.email = expectedEmail;
   }
   return {
     status: 'success',
@@ -159,8 +217,10 @@ function currentPageOutcome(input: Record<string, unknown>): NodeOutcome {
 }
 
 function fillAndContinue(selector: string, button: string, value: string): void {
+  const previousURL = String(browserGetState().url ?? '');
   browserFill(selector, value);
   browserClick({ selector: button, method: 'native' });
+  waitGoogleAuthPageReady(previousURL);
 }
 
 export function isExternalGoogleAuthRequest(req: NodeRequest): boolean {
@@ -216,6 +276,7 @@ export function executeExternalGoogleAuthNode(req: NodeRequest): NodeOutcome {
         }
         const entryURL = inputStr(input, 'entryURL') || GOOGLE_LOGIN_URL;
         browserOpenURLNoWait(entryURL);
+        waitGoogleAuthPageReady();
         return currentPageOutcome(input);
       }
       case NODE_FILL_IDENTIFIER:
@@ -233,15 +294,18 @@ export function executeExternalGoogleAuthNode(req: NodeRequest): NodeOutcome {
         if (!code.trim()) {
           throw new Error('2FA code is empty');
         }
+        const previousURL = String(browserGetState().url ?? '');
         browserFillCode(code.trim());
         browserClick({ selector: GOOGLE_TWO_FACTOR_NEXT_BUTTON, method: 'native' });
+        waitGoogleAuthPageReady(previousURL);
         return currentPageOutcome(input);
       }
       case NODE_LOGIN_SUCCESS: {
         const state = browserGetState();
         const url = String(state.url ?? '');
         const text = String(state.text ?? '');
-        if (!isSignedInPage(url, text)) {
+        const expectedEmail = inputStr(input, 'email');
+        if (!isSignedInPage(url, text, expectedEmail)) {
           return {
             status: 'success',
             signal: SIGNAL_CONTINUE,
@@ -257,7 +321,7 @@ export function executeExternalGoogleAuthNode(req: NodeRequest): NodeOutcome {
           signal: SIGNAL_LOGGED_IN,
           resultCode: 'success',
           data: {
-            email: inputStr(input, 'email'),
+            email: expectedEmail,
             url,
           },
         };

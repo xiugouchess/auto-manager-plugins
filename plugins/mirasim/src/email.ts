@@ -2,11 +2,23 @@ import { mailGetMessage, mailListMessages, runtimeNow, runtimeSleep } from '@am/
 import { DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS } from './config.ts';
 import { appendProgressLog, numField, strField } from './runtime.ts';
 
-const MIRASIM_CODE_PATTERNS: RegExp[] = [
-  /(?:verification\s*code|验证码)[^0-9]{0,40}([0-9]{4,8})/i,
-  /\b([0-9]{6})\b/,
-  /\b([0-9]{4,8})\b/,
+const MIRASIM_KEYWORD_CODE_PATTERN = /(?:verification\s*code|验证码)[^0-9]{0,40}([0-9]{4,8})/i;
+const MIRASIM_SIX_DIGIT_FALLBACK_PATTERN = /\b([0-9]{6})\b/;
+const MIRASIM_RELEVANCE_KEYWORD_PATTERN = /verification\s*code|验证码|\bcode\b|sign\s*in|\blogin\b/i;
+
+const PERMANENT_MAIL_ERROR_CODES = [
+  'ACCOUNT_MAIL_UNAVAILABLE',
+  'CAPABILITY_DENIED',
+  'CAPABILITY_UNAVAILABLE',
 ];
+
+export function isPermanentMailError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const haystack = `${code} ${msg}`.toUpperCase();
+  return PERMANENT_MAIL_ERROR_CODES.some((marker) => haystack.includes(marker));
+}
 
 const HTML_ENTITY_MAP: Record<string, string> = {
   '&amp;': '&',
@@ -27,35 +39,68 @@ function unescapeHTML(input: string): string {
   });
 }
 
-export function extractEmailCodeFromText(text: string): string {
+export function extractEmailCodeFromText(text: string, allowFallback = true): string {
   const cleaned = unescapeHTML(String(text ?? '').replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
-  for (const pattern of MIRASIM_CODE_PATTERNS) {
-    const match = pattern.exec(cleaned);
-    if (match && match[1]) {
-      return match[1].trim();
+  const keywordMatch = MIRASIM_KEYWORD_CODE_PATTERN.exec(cleaned);
+  if (keywordMatch && keywordMatch[1]) {
+    return keywordMatch[1].trim();
+  }
+  if (allowFallback) {
+    const fallbackMatch = MIRASIM_SIX_DIGIT_FALLBACK_PATTERN.exec(cleaned);
+    if (fallbackMatch && fallbackMatch[1]) {
+      return fallbackMatch[1].trim();
     }
   }
   return '';
 }
 
-export function extractEmailCode(message: Record<string, unknown>): string {
+export function extractEmailCode(message: Record<string, unknown>, allowFallback = true): string {
   const text = [
     strField(message, 'subject', 'Subject'),
     strField(message, 'preview', 'Preview'),
     strField(message, 'body', 'Body', 'text'),
     strField(message, 'bodyHtml', 'BodyHTML', 'html'),
   ].join('\n');
-  return extractEmailCodeFromText(text);
+  return extractEmailCodeFromText(text, allowFallback);
 }
 
 export function mailIsFresh(message: Record<string, unknown>, requestedAtUnixMs: number): boolean {
   const ts = numField(message, 'timestamp', 'Timestamp', 'date');
-  if (requestedAtUnixMs <= 0 || ts <= 0) {
+  if (requestedAtUnixMs <= 0) {
     return true;
   }
+  if (ts <= 0) {
+    return false;
+  }
   return ts >= requestedAtUnixMs - 30_000;
+}
+
+export function mirasimMailMatches(
+  message: Record<string, unknown>,
+  expectedAccountId: string,
+  requestedAtUnixMs: number,
+): boolean {
+  if (!mailIsFresh(message, requestedAtUnixMs)) {
+    return false;
+  }
+  const msgAccountId = strField(message, 'accountId', 'AccountID').trim();
+  const expectedId = String(expectedAccountId ?? '').trim();
+  if (expectedId && msgAccountId && msgAccountId !== expectedId) {
+    return false;
+  }
+  const from = strField(message, 'from', 'From').toLowerCase();
+  if (from.includes('mirasim')) {
+    return true;
+  }
+  const content = [
+    strField(message, 'subject', 'Subject'),
+    strField(message, 'preview', 'Preview'),
+    strField(message, 'body', 'Body', 'text'),
+    strField(message, 'bodyHtml', 'BodyHTML', 'html'),
+  ].join(' ');
+  return content.toLowerCase().includes('mirasim') && MIRASIM_RELEVANCE_KEYWORD_PATTERN.test(content);
 }
 
 export function waitForEmailCode(
@@ -67,10 +112,18 @@ export function waitForEmailCode(
     timeoutSecondsInput > 0 ? timeoutSecondsInput : DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS;
   const deadlineMs = runtimeNow().unixMs + timeoutSeconds * 1000;
   let attempt = 0;
+  let lastErr: unknown;
+  const timeoutError = () => {
+    const detail = lastErr
+      ? `（最后错误: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}）`
+      : '';
+    return new Error(`等待 Mirasim 邮箱验证码超时${detail}`);
+  };
 
   for (;;) {
     attempt++;
-    let messages: Array<Record<string, unknown>>;
+    let messages: Array<Record<string, unknown>> = [];
+    let listFailed = false;
     try {
       messages = mailListMessages({
         accountRef,
@@ -80,43 +133,48 @@ export function waitForEmailCode(
         includeBody: false,
       }) as Array<Record<string, unknown>>;
     } catch (err) {
-      if (runtimeNow().unixMs >= deadlineMs) {
-        throw new Error('等待 Mirasim 邮箱验证码超时');
-      }
-      throw err;
-    }
-
-    const sorted = [...messages].sort(
-      (a, b) => numField(b, 'timestamp', 'Timestamp', 'date') - numField(a, 'timestamp', 'Timestamp', 'date'),
-    );
-    for (const message of sorted) {
-      if (!mailIsFresh(message, requestedAtUnixMs)) {
-        continue;
-      }
-      const previewCode = extractEmailCode(message);
-      if (previewCode) {
-        return previewCode;
-      }
-      let fullResp: Record<string, unknown>;
-      try {
-        fullResp = mailGetMessage({
-          accountRef,
-          messageId: strField(message, 'id', 'ID'),
-          mailbox: strField(message, 'mailbox', 'Mailbox') || 'INBOX',
-          includeBody: true,
-        }) as unknown as Record<string, unknown>;
-      } catch (err) {
-        if (runtimeNow().unixMs >= deadlineMs) {
-          throw new Error('等待 Mirasim 邮箱验证码超时');
-        }
+      if (isPermanentMailError(err)) {
         throw err;
       }
-      const found = Boolean(fullResp?.found ?? true);
-      const fullMsg = (fullResp?.message as Record<string, unknown> | undefined) ?? fullResp;
-      if (found && fullMsg) {
-        const code = extractEmailCode(fullMsg);
-        if (code) {
-          return code;
+      lastErr = err;
+      listFailed = true;
+    }
+
+    if (!listFailed) {
+      const sorted = [...messages].sort(
+        (a, b) => numField(b, 'timestamp', 'Timestamp', 'date') - numField(a, 'timestamp', 'Timestamp', 'date'),
+      );
+      for (const message of sorted) {
+        if (!mailIsFresh(message, requestedAtUnixMs)) {
+          continue;
+        }
+        const previewMatches = mirasimMailMatches(message, accountRef.id, requestedAtUnixMs);
+        const previewCode = extractEmailCode(message, previewMatches);
+        if (previewMatches && previewCode) {
+          return previewCode;
+        }
+        let fullResp: Record<string, unknown>;
+        try {
+          fullResp = mailGetMessage({
+            accountRef,
+            messageId: strField(message, 'id', 'ID'),
+            mailbox: strField(message, 'mailbox', 'Mailbox') || 'INBOX',
+            includeBody: true,
+          }) as unknown as Record<string, unknown>;
+        } catch (err) {
+          if (isPermanentMailError(err)) {
+            throw err;
+          }
+          lastErr = err;
+          continue;
+        }
+        const found = Boolean(fullResp?.found ?? true);
+        const fullMsg = (fullResp?.message as Record<string, unknown> | undefined) ?? fullResp;
+        if (found && fullMsg && mirasimMailMatches(fullMsg, accountRef.id, requestedAtUnixMs)) {
+          const code = extractEmailCode(fullMsg, true);
+          if (code) {
+            return code;
+          }
         }
       }
     }
@@ -127,7 +185,7 @@ export function waitForEmailCode(
 
     const remaining = deadlineMs - runtimeNow().unixMs;
     if (remaining <= 0) {
-      throw new Error('等待 Mirasim 邮箱验证码超时');
+      throw timeoutError();
     }
     runtimeSleep(Math.min(1000, remaining));
   }

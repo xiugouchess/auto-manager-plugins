@@ -45,6 +45,7 @@ import {
   MIRASIM_AUTH_BASE_URL,
   MIRASIM_SITE_BASE_URL,
   type MirasimProtocolClient,
+  assertMirasimMeMatches,
   mirasimAppSigninCallback,
   mirasimAppSigninCode,
   mirasimAppSigninParameters,
@@ -404,11 +405,11 @@ function reuseLoginState(
   if (accessToken) {
     client.setCookies(`${MIRASIM_SITE_BASE_URL}/`, mirasimSiteSessionCookies(accessToken, refreshToken));
     try {
-      if (mirasimSiteMe(client) === 200) {
-        state.loggedIn = true;
-        appendLog('info', 'Mirasim 复用已有登录态，跳过邮箱验证码。');
-        return true;
-      }
+      const me = mirasimSiteMe(client);
+      assertMirasimMeMatches(me, state.accountEmail ?? '');
+      state.loggedIn = true;
+      appendLog('info', 'Mirasim 复用已有登录态，跳过邮箱验证码。');
+      return true;
     } catch {
       // Fall through to refresh
     }
@@ -423,27 +424,26 @@ function reuseLoginState(
   }
   state.accessToken = refreshed.accessToken;
   if (refreshed.refreshToken) state.refreshToken = refreshed.refreshToken;
-  try {
-    persistRegistrationNewTokenState(state);
-  } catch (err) {
-    appendLog('warn', `保存复用的 Mirasim 令牌失败: ${err instanceof Error ? err.message : String(err)}`);
-  }
   client.setCookies(
     `${MIRASIM_SITE_BASE_URL}/`,
     mirasimSiteSessionCookies(state.accessToken, state.refreshToken!),
   );
   try {
-    if (mirasimSiteMe(client) === 200) {
-      state.loggedIn = true;
-      appendLog('info', 'Mirasim 刷新并复用已有登录态，跳过邮箱验证码。');
-      return true;
-    }
+    const me = mirasimSiteMe(client);
+    assertMirasimMeMatches(me, state.accountEmail ?? '');
   } catch {
-    // Fall through
+    state.accessToken = '';
+    appendLog('warn', 'Mirasim 已有登录态不可用，改用邮箱验证码。');
+    return false;
   }
-  state.accessToken = '';
-  appendLog('warn', 'Mirasim 已有登录态不可用，改用邮箱验证码。');
-  return false;
+  try {
+    persistRegistrationNewTokenState(state);
+  } catch (err) {
+    appendLog('warn', `保存复用的 Mirasim 令牌失败: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  state.loggedIn = true;
+  appendLog('info', 'Mirasim 刷新并复用已有登录态，跳过邮箱验证码。');
+  return true;
 }
 
 function ensureSiteSession(client: MirasimProtocolClient, state: RegistrationNewRuntimeState): void {
@@ -463,7 +463,9 @@ function ensureSiteSession(client: MirasimProtocolClient, state: RegistrationNew
     setCookies();
   }
   try {
-    if (mirasimSiteMe(client) === 200) return;
+    const me = mirasimSiteMe(client);
+    assertMirasimMeMatches(me, state.accountEmail ?? '');
+    return;
   } catch {
     // Refresh once below
   }
@@ -475,12 +477,10 @@ function ensureSiteSession(client: MirasimProtocolClient, state: RegistrationNew
   }
   state.accessToken = refreshed.accessToken;
   if (refreshed.refreshToken) state.refreshToken = refreshed.refreshToken;
-  persistRegistrationNewTokenState(state);
   setCookies();
-  const status = mirasimSiteMe(client);
-  if (status !== 200) {
-    throw new Error(`Mirasim 协议登录态无效: HTTP ${status}`);
-  }
+  const me = mirasimSiteMe(client);
+  assertMirasimMeMatches(me, state.accountEmail ?? '');
+  persistRegistrationNewTokenState(state);
 }
 
 export function registrationNewInitialize(req: NodeRequest): NodeOutcome {
@@ -697,23 +697,22 @@ export function registrationNewReward(req: NodeRequest): NodeOutcome {
       if (inviteEnabled) {
         const inviter = loadRegistrationNewInviterState();
         if (!inviter) {
-          appendWarning(state, 'Mirasim 邀请人账号未初始化');
-        } else {
-          try {
-            const code = mirasimInviteCode(
-              accountPluginData(inviter.account)[ACCOUNT_FIELD_INVITE_CODE] ?? '',
-            );
-            mirasimBackfillInvite(client, access, code);
-            state.inviteFilled = true;
-            try {
-              incrementInviterCount(inviter);
-              state.inviterCountUpdated = true;
-            } catch (incErr) {
-              appendWarning(state, incErr instanceof Error ? incErr.message : String(incErr));
-            }
-          } catch (invErr) {
-            appendWarning(state, invErr instanceof Error ? invErr.message : String(invErr));
-          }
+          throw new Error('Mirasim 邀请人账号未初始化');
+        }
+        try {
+          const code = mirasimInviteCode(
+            accountPluginData(inviter.account)[ACCOUNT_FIELD_INVITE_CODE] ?? '',
+          );
+          mirasimBackfillInvite(client, access, code);
+          state.inviteFilled = true;
+          saveRegistrationNewRuntimeState(state);
+        } catch (invErr) {
+          appendWarning(state, invErr instanceof Error ? invErr.message : String(invErr));
+        }
+        if (state.inviteFilled && !state.inviterCountUpdated) {
+          incrementInviterCount(inviter);
+          state.inviterCountUpdated = true;
+          saveRegistrationNewRuntimeState(state);
         }
       }
       try {
@@ -777,15 +776,11 @@ export function registrationNewPersist(req: NodeRequest): NodeOutcome {
   if (isRegistrationRange(state) && state.inviteFilled && !state.inviterCountUpdated) {
     const inviter = loadRegistrationNewInviterState();
     if (!inviter) {
-      appendWarning(state, 'Mirasim 邀请人账号未初始化，已邀请人数尚未更新');
-    } else {
-      try {
-        incrementInviterCount(inviter);
-        state.inviterCountUpdated = true;
-      } catch (err) {
-        appendWarning(state, err instanceof Error ? err.message : String(err));
-      }
+      throw new Error('Mirasim 邀请人账号未初始化，已邀请人数尚未更新');
     }
+    incrementInviterCount(inviter);
+    state.inviterCountUpdated = true;
+    saveRegistrationNewRuntimeState(state);
   }
 
   return withNodeProtocolClient(undefined, (client) => {
@@ -927,6 +922,9 @@ export function registrationNewAuthorize(req: NodeRequest): NodeOutcome {
       throw new Error(`授权平台完成 Mirasim 登录失败: ${err instanceof Error ? err.message : String(err)}`);
     }
     const accountId = strField(result, 'accountId', 'AccountID').trim();
+    if (!accountId) {
+      throw new Error('授权平台未返回 Mirasim 账号ID');
+    }
     const email = strField(result, 'email', 'Email').trim();
     if (email && email.toLowerCase() !== String(state.accountEmail ?? '').trim().toLowerCase()) {
       throw new Error(`授权平台返回的账号邮箱与当前账号不一致: ${email}`);

@@ -32,6 +32,7 @@ import {
   NODE_TURNSTILE_DIAGNOSTIC_COMPLETE,
   NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE,
   NODE_TURNSTILE_DIAGNOSTIC_RUN,
+  SIGNAL_PENDING_AUTHORIZATION,
   WORKFLOW_GROK_REGISTRATION,
   WORKFLOW_GROK_REGISTRATION_BROWSER,
   WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC,
@@ -54,6 +55,16 @@ function buildTransitions(nodes: Array<{ id: string; handler: string }>): FlowTr
       { from: node.id, signal: 'default', to: nodes[index + 1].id },
       { from: node.id, signal: 'failed', to: lastId, skipNodeIds: skip, failFlow: true },
     );
+  }
+  const authIdx = nodes.findIndex((n) => n.id === NODE_AUTHORIZE_PLATFORM);
+  if (authIdx > 1) {
+    edges.push({
+      from: nodes[0].id,
+      signal: SIGNAL_PENDING_AUTHORIZATION,
+      intent: 'jump',
+      to: NODE_AUTHORIZE_PLATFORM,
+      skipNodeIds: nodes.slice(1, authIdx).map((n) => n.id),
+    });
   }
   return workflowTransitions(edges);
 }

@@ -15,11 +15,13 @@ import {
   controlNodesBorrowBrowserForProtocol,
   controlNodesInitBrowser,
   controlNodesReleaseBrowser,
+  proxyReleaseLease,
   proxyReleaseTask,
   proxyResolveBrowser,
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeReportIssue,
+  runtimeSetLastProxy,
   runtimeSetRunAccount,
   runtimeSetRunProxy,
 } from '@am/compat';
@@ -55,6 +57,11 @@ import {
 import { authorizeInBrowser } from './browserFlow.ts';
 import { gatewayConfigFromModuleConfig, loginMethodFromModuleConfig } from './config.ts';
 import { isAccountAuthorized, normalizeLoginMethod, parseGatewayConfig } from './gateway.ts';
+import {
+  clearRuntimeProxyBinding,
+  loadRuntimeProxyBinding,
+  saveRuntimeProxyBinding,
+} from './runtime.ts';
 
 interface TaskNodeLike {
   id?: string;
@@ -66,6 +73,7 @@ interface TaskNodeLike {
 
 interface TaskLike {
   id?: string;
+  executionId?: string;
   parentTaskId?: string;
   runWorkerId?: string;
   config?: Record<string, unknown>;
@@ -76,9 +84,14 @@ function getTask(req: NodeRequest): TaskLike {
   const rawTask = (req.task as TaskLike | undefined) ?? {};
   return {
     ...rawTask,
+    executionId: req.executionId ?? rawTask.executionId,
     runWorkerId: req.workerId ?? rawTask.runWorkerId ?? req.executionId ?? rawTask.id,
     parentTaskId: req.parentTaskId ?? rawTask.parentTaskId,
   };
+}
+
+function taskExecutionId(task: TaskLike): string {
+  return String(task.executionId ?? '').trim();
 }
 
 function taskWorkerId(task: TaskLike): string {
@@ -185,6 +198,7 @@ function resolveBrowserNodeForAuthorize(req: NodeRequest): ControlNode | undefin
 }
 
 function executeInitialize(req: NodeRequest): NodeOutcome {
+  clearRuntimeProxyBinding();
   const task = getTask(req);
   const config = (task.config as Record<string, unknown> | undefined) ?? {};
   const moduleCfg = (config.module as Record<string, unknown> | undefined) ?? {};
@@ -277,6 +291,7 @@ function executeInitialize(req: NodeRequest): NodeOutcome {
         throw new Error('WorkBuddy 未获取到配置的代理');
       }
       runtimeSetRunProxy(proxyBinding);
+      saveRuntimeProxyBinding(proxyBinding);
       resolvedProxy = proxyBinding;
     }
 
@@ -426,8 +441,33 @@ function executeComplete(req: NodeRequest): NodeOutcome {
   } catch (err) {
     cleanupErrs.push(errorMessageOf(err));
   }
+  const proxyBinding = loadRuntimeProxyBinding();
+  if (proxyBinding?.enabled) {
+    const workerId = taskWorkerId(task);
+    const executionId = taskExecutionId(task);
+    const parentId = taskParentId(task);
+    if (!failure) {
+      try {
+        runtimeSetLastProxy(proxyBinding);
+      } catch (err) {
+        cleanupErrs.push(errorMessageOf(err));
+      }
+    }
+    try {
+      proxyReleaseLease(workerId);
+    } catch (err) {
+      cleanupErrs.push(errorMessageOf(err));
+    }
+    if (executionId !== '' && executionId === parentId) {
+      try {
+        proxyReleaseTask(workerId);
+      } catch (err) {
+        cleanupErrs.push(errorMessageOf(err));
+      }
+    }
+  }
   try {
-    proxyReleaseTask(taskWorkerId(task));
+    clearRuntimeProxyBinding();
   } catch (err) {
     cleanupErrs.push(errorMessageOf(err));
   }

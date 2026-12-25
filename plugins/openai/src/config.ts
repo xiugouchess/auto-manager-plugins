@@ -76,8 +76,6 @@ import {
   OPENAI_AT_LINK_SETTING_ATTEMPTS,
   OPENAI_AT_LINK_SETTING_COUNTRY,
   OPENAI_AT_LINK_SETTING_PROXY_MODE,
-  OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE,
-  OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED,
   OPENAI_EXECUTION_RANGE_AUTHORIZATION_ONLY,
   OPENAI_EXECUTION_RANGE_FULL,
   OPENAI_EXECUTION_RANGE_IDENTITY_AUTHORIZATION,
@@ -111,7 +109,6 @@ import {
   WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION,
   WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION_BROWSER,
   WORKFLOW_OPENAI_REGISTRATION_AUTHORIZATION_V2,
-  openAIATShortLinkPaymentEnabled,
   openAIExecutionRangeIsPayPal,
   openAIExecutionRangeSpecFor,
   openAIPayPalPaymentEnabled,
@@ -1073,40 +1070,6 @@ function openAITargetWorkspaceSettingsSection(): TaskSettingSection {
   });
 }
 
-function openAIATShortLinkPaymentSettingsSection(): TaskSettingSection {
-  return settingsSection({
-    id: 'short_link_payment',
-    label: '支付设置',
-    visibility: allVisible(visibleWhen('runtime.executionRange', 'in', OPENAI_EXECUTION_RANGE_SHORT_LINK)),
-    layout: 'grouped-inline',
-    items: [
-      settingItem(
-        `module.${OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED}`,
-        '是否开启支付',
-        '是否开启支付',
-        SETTING_CONTROL.SWITCH,
-        '',
-        '',
-        'small',
-      ),
-    ],
-  });
-}
-
-function openAIATShortLinkPaymentProxySettingsSection(): TaskSettingSection {
-  return settingsSection({
-    id: 'short_link_payment_proxy',
-    label: '支付代理',
-    block: SETTING_BLOCK.PROXY,
-    configScope: OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE,
-    proxySettingsMode: 'selection',
-    visibility: allVisible(
-      visibleWhen('runtime.executionRange', 'in', OPENAI_EXECUTION_RANGE_SHORT_LINK),
-      visibleWhen(`module.${OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED}`, 'in', 'true'),
-    ),
-  });
-}
-
 function openAIATLinkSettingsSections(): TaskSettingSection[] {
   const country = withOptions(
     settingItem(
@@ -1317,8 +1280,6 @@ export function protocolATOperationsSettingsSchema(): TaskSettingSection[] {
     openAIProxySettingsSection(),
     openAIATOperationsAuthorizationPlatformSettingsSection(),
     openAITargetWorkspaceSettingsSection(),
-    openAIATShortLinkPaymentSettingsSection(),
-    openAIATShortLinkPaymentProxySettingsSection(),
     ...openAIATLinkSettingsSections(),
     ...openAIPayPalSettingsSections(),
   ];
@@ -1338,8 +1299,6 @@ export function browserATOperationsSettingsSchema(): TaskSettingSection[] {
     openAIProxySettingsSection(),
     openAIATOperationsAuthorizationPlatformSettingsSection(),
     openAITargetWorkspaceSettingsSection(),
-    openAIATShortLinkPaymentSettingsSection(),
-    openAIATShortLinkPaymentProxySettingsSection(),
     ...openAIATLinkSettingsSections(),
   ];
 }
@@ -1651,7 +1610,6 @@ function defaultOpenAIModuleConfig(): Record<string, unknown> {
     authPlatformBannedGroupIds: [],
     authPlatformAuthSuccessActions: [],
     authPlatformAuthSuccessGroupIds: [],
-    [OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED]: false,
     [OPENAI_AT_LINK_SETTING_PROXY_MODE]: OPENAI_AT_LINK_PROXY_MODE_FIXED,
     [OPENAI_PAYPAL_SETTING_PAYMENT_ENABLED]: false,
   };
@@ -1866,7 +1824,6 @@ function normalizeATOperationsModuleConfig(values: Record<string, unknown>): Rec
     ...normalizeRegistrationAuthorizationSharedModuleConfig(values),
     targetWorkspaceId: strVal(values.targetWorkspaceId),
     k12CompareAccountPools: normalizePoolList(values.k12CompareAccountPools),
-    [OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED]: openAIATShortLinkPaymentEnabled(values),
     ...normalizeOpenAIPayPalModuleConfig(values),
   };
 }
@@ -2063,12 +2020,6 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
   }
   if (declaredScopes.has(OPENAI_AT_LINK_PROXY_SCOPE)) {
     config[OPENAI_AT_LINK_PROXY_SCOPE] = normalizeProxySettings(base[OPENAI_AT_LINK_PROXY_SCOPE], true);
-  }
-  if (declaredScopes.has(OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE)) {
-    config[OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE] = normalizeProxySettings(
-      base[OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE],
-      true,
-    );
   }
   config.module = normalizeOpenAIModuleConfigForWorkflow(workflow, config.module);
   if (workflow === WORKFLOW_OPENAI_DEACTIVATED_ACCOUNT_CHECK && declaredScopes.has('account') && config.account) {

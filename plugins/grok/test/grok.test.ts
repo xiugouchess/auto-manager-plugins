@@ -17,15 +17,18 @@ import {
   ACCOUNT_REGISTRATION_FAILED,
   ACCOUNT_REGISTRATION_NO_MAIL,
   ACCOUNT_REGISTRATION_PENDING,
+  ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
   ACCOUNT_REGISTRATION_REGISTERED,
   HANDLER_AUTHORIZE_PLATFORM,
   HANDLER_BROWSER_COMPLETE_REGISTRATION,
+  HANDLER_BROWSER_INITIALIZE,
   HANDLER_PROTOCOL_COMPLETE,
   HANDLER_PROTOCOL_INITIALIZE,
   HANDLER_PROTOCOL_PERSIST_REGISTRATION,
   HANDLER_TURNSTILE_DIAGNOSTIC_COMPLETE,
   HANDLER_TURNSTILE_DIAGNOSTIC_INITIALIZE,
   HANDLER_TURNSTILE_DIAGNOSTIC_RUN,
+  NODE_AUTHORIZE_PLATFORM,
   NODE_BROWSER_COMPLETE,
   NODE_BROWSER_INITIALIZE,
   NODE_PROTOCOL_COMPLETE,
@@ -33,11 +36,12 @@ import {
   NODE_TURNSTILE_DIAGNOSTIC_COMPLETE,
   NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE,
   NODE_TURNSTILE_DIAGNOSTIC_RUN,
+  SIGNAL_PENDING_AUTHORIZATION,
   WORKFLOW_GROK_REGISTRATION,
   WORKFLOW_GROK_REGISTRATION_BROWSER,
   WORKFLOW_TURNSTILE_TOKEN_DIAGNOSTIC,
 } from '../src/contract.ts';
-import { extractGrokCode, grokMailMatches, grokMailSender } from '../src/email.ts';
+import { extractGrokCode, grokMailMatches, grokMailSender, waitForGrokEmailCode } from '../src/email.ts';
 import { grokExtractTurnstileSiteKey, grokLoadTurnstileSiteKey } from '../src/signup_context.ts';
 import { grokAccountPoolRequestForTask } from '../src/nodes/account_request.ts';
 import { grokSignupNavigationFailure, grokSignupPageReady, grokSnapshotSSO } from '../src/nodes/browser_flow.ts';
@@ -91,6 +95,23 @@ test('grok describe exposes 3 workflows, 15 nodes, and 7 accountFields without w
   assert.equal((browserWf.lifecycle as Record<string, unknown>).finalizeNodeId, NODE_BROWSER_COMPLETE);
   assert.equal((diagWf.lifecycle as Record<string, unknown>).initializeNodeId, NODE_TURNSTILE_DIAGNOSTIC_INITIALIZE);
   assert.equal((diagWf.lifecycle as Record<string, unknown>).finalizeNodeId, NODE_TURNSTILE_DIAGNOSTIC_COMPLETE);
+
+  const protoJump = (protoWf.transitions as Array<{ from: string; signal?: string; to?: string; skipNodeIds?: string[] }>).find(
+    (t) => t.from === NODE_PROTOCOL_INITIALIZE && t.signal === SIGNAL_PENDING_AUTHORIZATION,
+  );
+  assert.equal(protoJump?.to, NODE_AUTHORIZE_PLATFORM);
+  assert.deepEqual(protoJump?.skipNodeIds, ['protocol-complete-registration']);
+
+  const browserJump = (browserWf.transitions as Array<{ from: string; signal?: string; to?: string; skipNodeIds?: string[] }>).find(
+    (t) => t.from === NODE_BROWSER_INITIALIZE && t.signal === SIGNAL_PENDING_AUTHORIZATION,
+  );
+  assert.equal(browserJump?.to, NODE_AUTHORIZE_PLATFORM);
+  assert.deepEqual(browserJump?.skipNodeIds, [
+    'browser-open-signup',
+    'browser-submit-email',
+    'browser-verify-email-code',
+    'browser-submit-profile',
+  ]);
 });
 
 test('grok config normalize, validate, and settingConfigValues match strict contract', () => {
@@ -124,6 +145,29 @@ test('grok config normalize, validate, and settingConfigValues match strict cont
     config: { runtime: { workflow: WORKFLOW_GROK_REGISTRATION } },
   }) as Record<string, unknown>;
   assert.equal((defaultModuleNorm.module as Record<string, unknown>).authPlatform, 'codex2api');
+  const defCfg = grokPlugin.defaultConfig!({ module: 'grok' }) as Record<string, unknown>;
+  assert.deepEqual(
+    (defCfg.module as Record<string, unknown>).registrationStatusFilters,
+    [ACCOUNT_REGISTRATION_PENDING, ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION],
+  );
+  assert.throws(() =>
+    grokPlugin.validateConfig!({
+      module: 'grok',
+      config: { module: { verificationTimeoutSeconds: 0 } },
+    }),
+  );
+  assert.throws(() =>
+    grokPlugin.validateConfig!({
+      module: 'grok',
+      config: { module: { verificationTimeoutSeconds: 601 } },
+    }),
+  );
+  assert.throws(() =>
+    grokPlugin.validateConfig!({
+      module: 'grok',
+      config: { module: { verificationTimeoutSeconds: 'abc' } },
+    }),
+  );
 
   const diagNorm = grokPlugin.normalizeConfig!({
     module: 'grok',
@@ -510,4 +554,183 @@ test('task identity helpers require execution, worker, and parent identities', a
   assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
   assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
   assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
+});
+
+test('pending_authorization resumes directly at authorize-platform and backfills missing registrationTime', async () => {
+  const handlers = baseRuntimeHandlers({
+    'accountPool.resolvePool': () => ({
+      pool: 'outlook',
+      account: {
+        id: 'acc_pa',
+        pool: 'outlook',
+        email: 'pa@outlook.com',
+        status: 'normal',
+        pluginData: {
+          grok: {
+            [ACCOUNT_FIELD_REGISTRATION_STATUS]: ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+            [ACCOUNT_FIELD_SSO]: 'sso_saved_1',
+            [ACCOUNT_FIELD_PASSWORD]: 'Gk1!saved',
+          },
+        },
+      },
+    }),
+    'controlNodes.initBrowserProtocol': () => ({
+      node: { id: 'node_pa' },
+      session: { id: 'sess_pa' },
+      webSessionKey: 'account/outlook/acc_pa/profile',
+      persistenceMode: 'account',
+      snapshot: { cookies: {} },
+    }),
+    'controlNodes.initBrowser': () => ({
+      node: { id: 'node_b_pa' },
+      session: { id: 'sess_b_pa' },
+      webSessionKey: 'account/outlook/acc_pa/profile',
+      persistenceMode: 'account',
+    }),
+  });
+
+  const taskProto = {
+    id: 't_pa_p',
+    moduleId: 'grok',
+    executionId: 't_pa_p',
+    workerId: 't_pa_p',
+    parentTaskId: 't_pa_p',
+    config: {
+      runtime: { workflow: WORKFLOW_GROK_REGISTRATION },
+      account: { source: 'outlook' },
+      proxy: { source: 'none' },
+      module: {
+        authPlatform: 'codex2api',
+        authPlatformUrl: 'https://auth.example.com',
+        authPlatformAdminKey: 'admin_1',
+        statusFilterMode: 'include',
+        registrationStatusFilters: [ACCOUNT_REGISTRATION_PENDING, ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION],
+        verificationTimeoutSeconds: 180,
+      },
+    },
+  };
+
+  await withMockAm(handlers, () => {
+    const out = grokPlugin.executeNode!({
+      task: taskProto,
+      nodeId: NODE_PROTOCOL_INITIALIZE,
+      handler: HANDLER_PROTOCOL_INITIALIZE,
+    });
+    assert.equal(out.signal, SIGNAL_PENDING_AUTHORIZATION);
+    const saved = JSON.parse(am.runtime.stateGet({ key: 'grok.registration' }).value) as Record<string, string>;
+    assert.equal(saved.sso, 'sso_saved_1');
+    assert.ok(saved.registrationTime);
+
+    const outBrowser = grokPlugin.executeNode!({
+      task: { ...taskProto, config: { ...taskProto.config, runtime: { workflow: WORKFLOW_GROK_REGISTRATION_BROWSER } } },
+      nodeId: NODE_BROWSER_INITIALIZE,
+      handler: HANDLER_BROWSER_INITIALIZE,
+    });
+    assert.equal(outBrowser.signal, SIGNAL_PENDING_AUTHORIZATION);
+  });
+});
+
+test('protocolPersistRegistration rejects unauthorized state and protocolComplete preserves pending_authorization credentials', async () => {
+  const writes: Array<Record<string, string>> = [];
+  await withMockAm(
+    baseRuntimeHandlers({
+      'accountPool.setPluginData': (params) => {
+        writes.push((params as { values: Record<string, string> }).values);
+        return {};
+      },
+      'accountPool.releaseTaskAccounts': () => ({}),
+    }),
+    () => {
+      am.runtime.stateSet({
+        key: 'grok.runtime.account',
+        value: JSON.stringify({
+          pool: 'outlook',
+          account: { id: 'acc_u', pool: 'outlook', email: 'u@outlook.com' },
+        }),
+      });
+      am.runtime.stateSet({
+        key: 'grok.registration',
+        value: JSON.stringify({
+          sso: 'sso_unauth',
+          password: 'Gk1!pw',
+          registrationStatus: ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+          registrationTime: '2026-01-01 00:00:00',
+        }),
+      });
+      const persistOut = grokPlugin.executeNode!({
+        task: { id: 't_u', moduleId: 'grok', executionId: 't_u', workerId: 't_u', parentTaskId: 't_u' },
+        nodeId: 'protocol-persist-registration',
+        handler: HANDLER_PROTOCOL_PERSIST_REGISTRATION,
+      });
+      assert.equal(persistOut.status, 'failed');
+      assert.match(String(persistOut.resultMessage ?? ''), /平台授权/);
+
+      am.runtime.stateSet({
+        key: 'grok.registration',
+        value: JSON.stringify({
+          sso: 'sso_unauth',
+          password: 'Gk1!pw',
+          registrationStatus: ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+          registrationTime: '2026-01-01 00:00:00',
+          failed: true,
+          failureMessage: 'platform down',
+        }),
+      });
+      const completeOut = grokPlugin.executeNode!({
+        task: { id: 't_u', moduleId: 'grok', executionId: 't_u', workerId: 't_u', parentTaskId: 't_u' },
+        nodeId: NODE_PROTOCOL_COMPLETE,
+        handler: HANDLER_PROTOCOL_COMPLETE,
+      });
+      assert.equal(completeOut.resultCode, 'failure');
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0][ACCOUNT_FIELD_REGISTRATION_STATUS], ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION);
+      assert.equal(writes[0][ACCOUNT_FIELD_SSO], 'sso_unauth');
+      assert.equal(writes[0][ACCOUNT_FIELD_PASSWORD], 'Gk1!pw');
+    },
+  );
+});
+
+test('waitForGrokEmailCode retries transient errors and fails fast on permanent errors', async () => {
+  let calls = 0;
+  let nowMs = 1_700_000_000_000;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'runtime.now': () => ({ unixMs: nowMs, offsetMinutes: 480 }),
+      'runtime.sleep': () => {
+        nowMs += 1000;
+        return { sleptMs: 1000 };
+      },
+      'mail.listMessages': () => {
+        calls++;
+        if (calls === 1) throw new Error('temporary imap error');
+        return [
+          {
+            id: 'm1',
+            from: 'noreply@x.ai',
+            subject: 'Grok confirmation code: ABC-DEF',
+            timestamp: 1_700_000_001_000,
+          },
+        ];
+      },
+    }),
+    () => {
+      const code = waitForGrokEmailCode({ pool: 'outlook', id: 'acc_1' }, 1_700_000_000_000, 10);
+      assert.equal(code, 'ABCDEF');
+      assert.equal(calls, 2);
+    },
+  );
+
+  let permCalls = 0;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'mail.listMessages': () => {
+        permCalls++;
+        throw new Error('CAPABILITY_UNAVAILABLE: mail off');
+      },
+    }),
+    () => {
+      assert.throws(() => waitForGrokEmailCode({ pool: 'outlook', id: 'acc_1' }, 1_700_000_000_000, 10), /CAPABILITY_UNAVAILABLE/);
+      assert.equal(permCalls, 1);
+    },
+  );
 });

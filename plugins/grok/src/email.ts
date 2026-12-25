@@ -4,9 +4,26 @@ import { appendProgressLog, numField, strField } from './runtime.ts';
 const GROK_SUBJECT_CODE_PATTERN = /^Grok confirmation code: ([A-Z0-9]{3}-[A-Z0-9]{3})$/;
 
 export class GrokEmailCodeTimeoutError extends Error {
-  constructor() {
-    super('等待 xAI 邮箱验证码超时');
+  constructor(lastErr?: unknown) {
+    const detail = lastErr
+      ? `（最后错误: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}）`
+      : '';
+    super(`等待 xAI 邮箱验证码超时${detail}`);
   }
+}
+
+const PERMANENT_MAIL_ERROR_CODES = [
+  'ACCOUNT_MAIL_UNAVAILABLE',
+  'CAPABILITY_DENIED',
+  'CAPABILITY_UNAVAILABLE',
+];
+
+export function isPermanentMailError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const haystack = `${code} ${msg}`.toUpperCase();
+  return PERMANENT_MAIL_ERROR_CODES.some((marker) => haystack.includes(marker));
 }
 
 function extractEmailAddress(raw: string): string {
@@ -71,10 +88,12 @@ export function waitForGrokEmailCode(
   }
   const deadlineMs = runtimeNow().unixMs + timeoutSeconds * 1000;
   let attempt = 0;
+  let lastErr: unknown;
 
   for (;;) {
     attempt++;
-    let messages: Array<Record<string, unknown>>;
+    let messages: Array<Record<string, unknown>> = [];
+    let listFailed = false;
     try {
       messages = mailListMessages({
         accountRef,
@@ -82,22 +101,25 @@ export function waitForGrokEmailCode(
         includeBody: false,
       }) as Array<Record<string, unknown>>;
     } catch (err) {
-      if (runtimeNow().unixMs >= deadlineMs) {
-        throw new GrokEmailCodeTimeoutError();
+      if (isPermanentMailError(err)) {
+        throw err;
       }
-      throw err;
+      lastErr = err;
+      listFailed = true;
     }
 
-    const sorted = [...messages].sort(
-      (a, b) => numField(b, 'timestamp', 'Timestamp', 'date') - numField(a, 'timestamp', 'Timestamp', 'date'),
-    );
-    for (const msg of sorted) {
-      if (!grokMailMatches(msg, requestedAtMs)) {
-        continue;
-      }
-      const code = extractGrokCode(msg);
-      if (code) {
-        return code;
+    if (!listFailed) {
+      const sorted = [...messages].sort(
+        (a, b) => numField(b, 'timestamp', 'Timestamp', 'date') - numField(a, 'timestamp', 'Timestamp', 'date'),
+      );
+      for (const msg of sorted) {
+        if (!grokMailMatches(msg, requestedAtMs)) {
+          continue;
+        }
+        const code = extractGrokCode(msg);
+        if (code) {
+          return code;
+        }
       }
     }
 
@@ -107,7 +129,7 @@ export function waitForGrokEmailCode(
 
     const remaining = deadlineMs - runtimeNow().unixMs;
     if (remaining <= 0) {
-      throw new GrokEmailCodeTimeoutError();
+      throw new GrokEmailCodeTimeoutError(lastErr);
     }
     runtimeSleep(Math.min(1000, remaining));
   }

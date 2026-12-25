@@ -817,7 +817,11 @@ export function waitForEmailCode(
 
     const quick = selectFreshVerificationCode(normalized, cutoffAtMs, account.email, usedKeys);
     if (quick) {
-      appendProgressLog('email_code', 'info', `获取 Microsoft 邮箱验证码成功:${quick.code}。`);
+      appendProgressLog(
+        'email_code',
+        'info',
+        `获取 Microsoft 邮箱验证码成功(${account.email}，长度:${quick.code.length})。`,
+      );
       return quick.code;
     }
 
@@ -850,7 +854,11 @@ export function waitForEmailCode(
       };
       const found = selectFreshVerificationCode([merged], cutoffAtMs, account.email, usedKeys);
       if (found) {
-        appendProgressLog('email_code', 'info', `获取 Microsoft 邮箱验证码成功:${found.code}。`);
+        appendProgressLog(
+          'email_code',
+          'info',
+          `获取 Microsoft 邮箱验证码成功(${account.email}，长度:${found.code.length})。`,
+        );
         return found.code;
       }
     }

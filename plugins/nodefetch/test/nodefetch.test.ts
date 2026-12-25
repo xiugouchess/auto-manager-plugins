@@ -76,6 +76,7 @@ describe('node_fetch manifest, describe & config', () => {
     assert.ok(!manifest.description.includes('管理员专属'));
     assert.ok(manifest.capabilities.includes('nexbrowser'));
     assert.ok(manifest.capabilities.includes('persistentData'));
+    assert.ok(manifest.capabilities.includes('crypto'));
   });
 
   it('describes 1 module, 2 workflows, 20 nodes, and 16 account fields across two groups', () => {
@@ -101,7 +102,7 @@ describe('node_fetch manifest, describe & config', () => {
       (f) => f.key === ACCOUNT_FIELD_PROXYSCRAPE_REGISTRATION_STATUS,
     );
     assert.equal(psField?.group, '获取节点');
-    assert.deepEqual(psField?.valueOrder, ['pending', 'registered']);
+    assert.deepEqual(psField?.valueOrder, ['pending', 'pending_verification', 'registered']);
   });
 
   it('normalizes configs, validates status filters, and computes range-based runtimeRequirements', () => {
@@ -164,11 +165,24 @@ it('task identity helpers require execution, worker, and parent identities', asy
 });
 
 describe('proxyscrape pure parsers, credential formatting & resin content', () => {
-  it('derives deterministic password and extracts accountId/credentials/proxies', () => {
-    const pw1 = proxyScrapePasswordForAccount({ pool: 'outlook', id: '1', email: 'A@b.com' });
-    const pw2 = proxyScrapePasswordForAccount({ pool: 'outlook', id: '1', email: 'a@b.com' });
-    assert.equal(pw1, pw2);
-    assert.match(pw1, /^Ps[0-9a-f]{16}!9$/);
+  it('generates CSPRNG password and extracts accountId/credentials/proxies', async () => {
+    let seq = 0;
+    await withMockAm(
+      {
+        'crypto.randomBytes': () => {
+          seq += 1;
+          return { data: seq === 1 ? '0123456789abcdef0123456789abcdef' : 'fedcba9876543210fedcba9876543210', encoding: 'hex', size: 16 };
+        },
+      },
+      () => {
+        const pw1 = proxyScrapePasswordForAccount({ pool: 'outlook', id: '1', email: 'A@b.com' });
+        const pw2 = proxyScrapePasswordForAccount({ pool: 'outlook', id: '1', email: 'a@b.com' });
+        assert.notEqual(pw1, pw2);
+        assert.match(pw1, /^Ps[0-9a-f]{20}!9$/);
+        assert.match(pw2, /^Ps[0-9a-f]{20}!9$/);
+        assert.throws(() => proxyScrapePasswordForAccount({}), /注册账号身份为空/);
+      },
+    );
 
     const code = extractProxyScrapeVerificationCodeFromText(
       '<p>Hello,</p><div>Your Verification Code: <b>AB12CD34</b> &amp; thanks</div>',
@@ -354,9 +368,19 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
       ],
     ]);
     let persistentStore: Record<string, unknown> = {};
+    const exportedLines: string[] = [];
+    const logs: string[] = [];
 
     await withMockAm(
       {
+        'runtime.exportLine': (params) => {
+          exportedLines.push(String((params as { line?: string }).line ?? ''));
+          return null;
+        },
+        'runtime.log': (params) => {
+          logs.push(String((params as { message?: string }).message ?? ''));
+          return null;
+        },
         'runtime.stateGet': (params) => {
           const key = String((params as { key?: string }).key ?? '');
           return { value: stateMap.get(key) ?? '', exists: stateMap.has(key) };
@@ -458,6 +482,9 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
       const saved = (persistentStore[PERSISTENT_DATA_KEY_NEXBROWSER] as { proxies: Array<{ host: string }> }).proxies;
       assert.equal(saved.length, 1);
       assert.equal(saved[0].host, 'proxy.example.test');
+      assert.deepEqual(exportedLines, ['socks5://usr:pwd@proxy.example.test:1080']);
+      assert.ok(logs.some((m) => m.includes('socks5://proxy.example.test:1080')));
+      assert.ok(logs.every((m) => !m.includes('usr:pwd')));
     });
   });
 });

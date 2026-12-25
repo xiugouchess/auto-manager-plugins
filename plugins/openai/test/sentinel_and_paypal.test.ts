@@ -250,7 +250,7 @@ test('PayPal bootstrap, regions, challenge solver, and phone verification/stripe
       const rt = new OpenAIRuntimeSession({
         task: {
           id: 'task-pp-1',
-          module: { linkCountry: 'US' },
+          module: { country: 'US' },
         },
         nodeId: 'paypal-phone-verification',
       });
@@ -272,7 +272,7 @@ test('PayPal bootstrap, regions, challenge solver, and phone verification/stripe
 
       // 401 on Stripe checkout link in paypal_full relogin flow triggers OPENAI_SIGNAL_PAYPAL_RELOGIN
       const rtRelogin = new OpenAIRuntimeSession({
-        task: { id: 'task-pp-1', runtime: { executionRange: 'paypal_full' }, module: { linkCountry: 'US' } },
+        task: { id: 'task-pp-1', runtime: { executionRange: 'paypal_full' }, module: { country: 'US' } },
         nodeId: 'paypal-stripe-link',
       });
       rtRelogin.setAccountBinding({

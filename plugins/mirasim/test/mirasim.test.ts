@@ -39,15 +39,17 @@ import {
   WORKFLOW_REGISTRATION_AUTHORIZATION,
   WORKFLOW_REGISTRATION_NEW,
 } from '../src/contract.ts';
-import { extractEmailCodeFromText, mailIsFresh } from '../src/email.ts';
+import { extractEmailCodeFromText, mailIsFresh, mirasimMailMatches, waitForEmailCode } from '../src/email.ts';
 import {
   MirasimProtocolClient,
+  assertMirasimMeMatches,
   mirasimAppSigninCallback,
   mirasimAppSigninParameters,
   mirasimInviteCode,
   mirasimRewardCredits,
   mirasimRewardDeviceHash,
   mirasimSendBYOSignals,
+  mirasimSiteMe,
 } from '../src/protocol_ops.ts';
 import { mirasimCallbackURL, mirasimCodePageReady, mirasimSigninPageReady, mirasimTokensFromSession } from '../src/nodes/browser_auth.ts';
 import { buildRegistrationNewAccountPoolRequest } from '../src/nodes/protocol_auth.ts';
@@ -181,6 +183,32 @@ test('email extraction, browser classifiers, and protocol parsers work accuratel
   assert.equal(extractEmailCodeFromText('Code YOUR 773219'), '773219');
   assert.equal(mailIsFresh({ timestamp: 1700000000000 }, 1700000020000), true);
   assert.equal(mailIsFresh({ timestamp: 1700000000000 }, 1700000050000), false);
+  assert.equal(mailIsFresh({ timestamp: 0 }, 1700000050000), false);
+  assert.equal(extractEmailCodeFromText('order id 12345', true), '');
+  assert.equal(
+    mirasimMailMatches(
+      { accountId: 'acc_1', from: 'noreply@mirasim.ai', subject: 'Code', timestamp: 1700000020000 },
+      'acc_1',
+      1700000020000,
+    ),
+    true,
+  );
+  assert.equal(
+    mirasimMailMatches(
+      { accountId: 'acc_2', from: 'noreply@mirasim.ai', subject: 'Code', timestamp: 1700000020000 },
+      'acc_1',
+      1700000020000,
+    ),
+    false,
+  );
+  assert.equal(
+    mirasimMailMatches(
+      { accountId: 'acc_1', from: 'noreply@other.example', subject: 'Invoice 123456', timestamp: 1700000020000 },
+      'acc_1',
+      1700000020000,
+    ),
+    false,
+  );
 
   assert.equal(
     mirasimSigninPageReady({ url: '', text: 'Sign in to Mirasim Send code', lastNavigationError: '', lastNavigationErrorUrl: '' }),
@@ -329,7 +357,9 @@ test('registration_new full authorization flow completes end-to-end with protoco
     'mail.listMessages': () => [
       {
         id: 'mail_1',
+        accountId: 'acc_1',
         mailbox: 'INBOX',
+        from: 'noreply@mirasim.ai',
         subject: 'Your Verification Code',
         preview: 'Code: 654321',
         timestamp: 1_700_000_005_000,
@@ -519,4 +549,157 @@ test('task identity helpers require execution, worker, and parent identities', a
   assert.throws(() => runtime.taskExecutionId(task), /missing required task identity: executionId/);
   assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: workerId/);
   assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
+});
+
+test('mirasimSiteMe parses email and assertMirasimMeMatches enforces exact account match', () => {
+  const client = {
+    api: () => ({
+      url: 'https://mirasim.ai/api/auth/me',
+      statusCode: 200,
+      headers: {},
+      body: JSON.stringify({ user: { email: 'Alice@Example.com' } }),
+    }),
+  } as unknown as MirasimProtocolClient;
+  const me = mirasimSiteMe(client);
+  assert.deepEqual(me, { status: 200, email: 'Alice@Example.com' });
+  assertMirasimMeMatches(me, 'alice@example.com');
+  assert.throws(() => assertMirasimMeMatches(me, 'bob@example.com'), /不一致/);
+  assert.throws(() => assertMirasimMeMatches({ status: 401, email: 'alice@example.com' }, 'alice@example.com'), /HTTP 401/);
+  assert.throws(() => assertMirasimMeMatches({ status: 200, email: '' }, 'alice@example.com'), /不一致/);
+});
+
+test('waitForEmailCode retries transient errors and fails fast on permanent errors', async () => {
+  let calls = 0;
+  let nowMs = 1_700_000_000_000;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'runtime.now': () => ({ unixMs: nowMs, offsetMinutes: 480 }),
+      'runtime.sleep': () => {
+        nowMs += 1000;
+        return { sleptMs: 1000 };
+      },
+      'mail.listMessages': () => {
+        calls++;
+        if (calls === 1) throw new Error('transient imap reset');
+        return [
+          {
+            id: 'm1',
+            accountId: 'acc_e',
+            mailbox: 'INBOX',
+            from: 'noreply@mirasim.ai',
+            subject: 'Mirasim verification code',
+            preview: 'Your verification code is 112233',
+            timestamp: 1_700_000_001_000,
+          },
+        ];
+      },
+    }),
+    () => {
+      const code = waitForEmailCode({ pool: 'outlook', id: 'acc_e' }, 1_700_000_000_000, 10);
+      assert.equal(code, '112233');
+      assert.equal(calls, 2);
+    },
+  );
+
+  let permCalls = 0;
+  await withMockAm(
+    baseRuntimeHandlers({
+      'mail.listMessages': () => {
+        permCalls++;
+        throw new Error('CAPABILITY_DENIED: no mail');
+      },
+    }),
+    () => {
+      assert.throws(() => waitForEmailCode({ pool: 'outlook', id: 'acc_e' }, 1_700_000_000_000, 10), /CAPABILITY_DENIED/);
+      assert.equal(permCalls, 1);
+    },
+  );
+});
+
+test('registration_new authorize rejects empty accountId from platform', async () => {
+  await withMockAm(
+    baseRuntimeHandlers({
+      'accountPool.resolvePool': () => ({
+        pool: 'outlook',
+        account: { id: 'acc_auth', pool: 'outlook', email: 'auth@outlook.com', status: 'normal', pluginData: {} },
+      }),
+      'controlNodes.initProtocol': () => ({
+        webSessionKey: 'account/outlook/acc_auth/profile',
+        persistenceMode: 'account',
+        snapshot: { cookies: {} },
+      }),
+      'protocol.open': () => ({ handle: 'h_auth' }),
+      'protocol.replaceWebSession': () => ({}),
+      'protocol.snapshot': () => ({ cookies: {} }),
+      'protocol.close': () => ({ closed: true }),
+      'protocol.request': (params) => {
+        const p = params as { url: string };
+        const textBody = (obj: unknown) => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
+        if (p.url.endsWith('/api/auth/me')) {
+          return { status: 200, finalUrl: p.url, headers: {}, bodyBase64: textBody({ email: 'auth@outlook.com' }) };
+        }
+        if (p.url.endsWith('/api/app-signin/code')) {
+          return { status: 200, finalUrl: p.url, headers: {}, bodyBase64: textBody({ code: 'c1', request_id: 'r1' }) };
+        }
+        return { status: 200, finalUrl: p.url, headers: {}, bodyBase64: textBody({}) };
+      },
+      'http.request': (params) => {
+        const req = params as { url?: string };
+        if (req.url?.endsWith('/api/login/start')) {
+          return {
+            status: 200,
+            headers: {},
+            finalUrl: req.url,
+            bodyBase64: Buffer.from(JSON.stringify({
+              flow_id: 'f1',
+              authorize_url: 'https://mirasim.ai/app-signin?challenge=ch1&state=st1&loopback=http%3A%2F%2F127.0.0.1%3A9100%2Fcallback%2F1',
+              expires_at: 123,
+            })).toString('base64'),
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          finalUrl: req.url,
+          bodyBase64: Buffer.from(JSON.stringify({ status: 'ready', account_id: '', email: 'auth@outlook.com' })).toString('base64'),
+        };
+      },
+    }),
+    () => {
+      am.runtime.stateSet({
+        key: 'mirasim.runtime.account',
+        value: JSON.stringify({
+          pool: 'outlook',
+          account: { id: 'acc_auth', pool: 'outlook', email: 'auth@outlook.com' },
+        }),
+      });
+      am.runtime.stateSet({
+        key: 'mirasim.registration_new.runtime',
+        value: JSON.stringify({
+          executionRange: EXECUTION_RANGE_AUTHORIZATION,
+          accountEmail: 'auth@outlook.com',
+          accessToken: 'at_1',
+          refreshToken: 'rt_1',
+          loggedIn: true,
+        }),
+      });
+      const out = mirasimPlugin.executeNode!({
+        task: {
+          id: 't_auth',
+          executionId: 'e_auth',
+          workerId: 'w_auth',
+          parentTaskId: 't_auth',
+          moduleId: 'mirasim',
+          config: {
+            runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: EXECUTION_RANGE_AUTHORIZATION },
+            module: { authPlatformUrl: 'https://beta.example.com', authPlatformAdminKey: 'admin_k' },
+          },
+        },
+        nodeId: NODE_REGISTRATION_NEW_AUTHORIZE,
+        handler: HANDLER_REGISTRATION_NEW_AUTHORIZE,
+      });
+      assert.equal(out.status, 'failed');
+      assert.match(String(out.resultMessage ?? ''), /账号ID|account ID/i);
+    },
+  );
 });

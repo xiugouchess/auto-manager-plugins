@@ -42,10 +42,17 @@ import {
 import {
   OpenAIRuntimeSession,
   STATE_ACCOUNT_BINDING,
+  completeRegistrationSuccessOutcome,
   executeComplete,
+  maskVerificationCode,
+  redactPaymentLogUrl,
+  registrationFailureOutcome,
   setPersonalAccessTokenState,
   setPersonalWorkspaceId,
+  validateLinkModuleConfig,
 } from '../src/runtime.ts';
+import { isBrowserRegistrationSuccessLandingProbe } from '../src/nodes/browser_auth.ts';
+import { OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED } from '../src/contract.ts';
 
 function toBase64(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64');
@@ -497,4 +504,140 @@ test('moduleConfigFromTask supports nested Go tasks and flat configs for runtime
     assert.equal(resolved.status, 'complete');
     rt.close();
   });
+});
+
+test('batch 1 helpers: validateLinkModuleConfig, maskVerificationCode, redactPaymentLogUrl', () => {
+  assert.doesNotThrow(() => validateLinkModuleConfig({ country: 'US', attempts: 2, proxyMode: 'fixed' }));
+  assert.throws(() => validateLinkModuleConfig({ country: 'ZZ_INVALID', attempts: 1 }));
+
+  assert.equal(maskVerificationCode('123456'), '***56');
+  assert.equal(maskVerificationCode('42'), '***');
+  assert.equal(maskVerificationCode('   '), '-');
+
+  assert.equal(
+    redactPaymentLogUrl('https://checkout.stripe.com/c/pay/cs_live_a1b2c3d4?foo=bar#secret'),
+    'https://checkout.stripe.com/c/pay/[redacted]',
+  );
+  assert.equal(
+    redactPaymentLogUrl('https://chatgpt.com/checkout/oaics_xyz789?token=1#frag'),
+    'https://chatgpt.com/checkout/[redacted]',
+  );
+  assert.equal(redactPaymentLogUrl('not-a-url'), '[redacted-url]');
+});
+
+test('batch 1 registration success short-circuits phone verification and rejects unknown landing pages', async () => {
+  await withMockAm(mockStateHandlers(new Map()), async () => {
+    const rt = new OpenAIRuntimeSession({ task: { id: 't-reg' }, nodeId: 'reg-success' });
+    rt.setAccountBinding({
+      pool: 'outlook',
+      total: 1,
+      account: { id: 'acc-reg', pool: 'outlook', email: 'r@outlook.com', status: 'normal', pluginData: {} },
+    });
+
+    const failOut = registrationFailureOutcome(rt, new Error('generic landing boom'));
+    assert.equal(failOut.status, 'failed');
+    assert.equal(failOut.signal, undefined);
+
+    let ensured = false;
+    let refreshed = false;
+    const phoneOut = completeRegistrationSuccessOutcome(rt, {
+      runLanding: () => OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED,
+      ensureSession: () => {
+        ensured = true;
+      },
+      persistRefreshDays: () => {
+        refreshed = true;
+      },
+    });
+    assert.equal(phoneOut.status, 'complete');
+    assert.equal(phoneOut.signal, OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED);
+    assert.equal(ensured, false);
+    assert.equal(refreshed, false);
+
+    const okOut = completeRegistrationSuccessOutcome(rt, {
+      runLanding: () => '',
+      ensureSession: () => {
+        ensured = true;
+      },
+      persistRefreshDays: () => {
+        refreshed = true;
+      },
+    });
+    assert.equal(okOut.status, 'complete');
+    assert.equal(ensured, true);
+    assert.equal(refreshed, true);
+    rt.close();
+  });
+
+  const makeProbe = (url: string, text = 'Ready') =>
+    ({
+      snapshot: {
+        url,
+        title: 'OpenAI',
+        text,
+        lowerText: text.toLowerCase(),
+        readyState: 'complete',
+        pendingUrl: '',
+      },
+      elements: [],
+    }) as any;
+
+  assert.equal(isBrowserRegistrationSuccessLandingProbe(makeProbe('https://example.com/weird')), false);
+  assert.equal(
+    isBrowserRegistrationSuccessLandingProbe(makeProbe('https://chatgpt.com/', 'Log in or sign up')),
+    false,
+  );
+  assert.equal(isBrowserRegistrationSuccessLandingProbe(makeProbe('https://chatgpt.com/', 'Ready')), true);
+  assert.equal(
+    isBrowserRegistrationSuccessLandingProbe(makeProbe('https://chatgpt.com/api/auth/callback/openai?code=1')),
+    true,
+  );
+  assert.equal(
+    isBrowserRegistrationSuccessLandingProbe(makeProbe('https://auth.openai.com/add-phone')),
+    true,
+  );
+});
+
+test('executeComplete isolates persistence errors from proxy and account lease releases', async () => {
+  const released: string[] = [];
+  await withMockAm(
+    mockStateHandlers(new Map(), {
+      'runtime.setLastProxy': () => {
+        throw new Error('last-proxy-fail');
+      },
+      'accountPool.setPluginData': () => {
+        throw new Error('plugin-data-fail');
+      },
+      'proxy.releaseLease': () => {
+        released.push('proxy.releaseLease');
+        return {};
+      },
+      'proxy.releaseTask': () => {
+        released.push('proxy.releaseTask');
+        return {};
+      },
+      'accountPool.releaseTaskAccounts': () => {
+        released.push('accountPool.releaseTaskAccounts');
+        return {};
+      },
+    }),
+    async () => {
+      const rt = new OpenAIRuntimeSession({
+        task: { id: 't-clean', executionId: 't-clean' },
+        nodeId: 'complete',
+      });
+      rt.setAccountBinding({
+        pool: 'outlook',
+        total: 1,
+        account: { id: 'acc-c', pool: 'outlook', email: 'c@outlook.com', status: 'normal', pluginData: {} },
+      });
+      rt.setProxy({ enabled: true, source: 'resin', identity: 'id-1', host: '127.0.0.1', port: 8080 } as any);
+      const out = executeComplete(rt);
+      assert.equal(out.status, 'failed');
+      assert.ok(String(out.resultMessage).includes('last-proxy-fail'));
+      assert.ok(String(out.resultMessage).includes('plugin-data-fail'));
+      assert.deepEqual(released, ['proxy.releaseLease', 'proxy.releaseTask', 'accountPool.releaseTaskAccounts']);
+      rt.close();
+    },
+  );
 });

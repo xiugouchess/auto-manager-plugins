@@ -407,3 +407,50 @@ test('task identity helpers require execution, worker, and parent identities', a
   assert.throws(() => runtime.taskWorkerId(task), /missing required task identity: runWorkerId/);
   assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });
+
+test('complete records last proxy on success before releasing lease and task proxy', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>([
+    ['oracle.runtime.proxy', JSON.stringify({ enabled: true, scheme: 'http', host: '127.0.0.1', port: 8080 })],
+    ['oracle.runtime.failure', ''],
+  ]);
+  const callOrder: string[] = [];
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'runtime.setLastProxy': () => {
+        callOrder.push('setLastProxy');
+        return {};
+      },
+      'proxy.releaseLease': () => {
+        callOrder.push('releaseLease');
+        return {};
+      },
+      'proxy.releaseTask': () => {
+        callOrder.push('releaseTask');
+        return {};
+      },
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: { id: 'task-ora-root', moduleId: TASK_TYPE_ORACLE, config: {} },
+        nodeId: NODE_COMPLETE,
+        handler: HANDLER_COMPLETE,
+        workerId: 'worker-ora-root',
+        executionId: 'task-ora-root',
+        parentTaskId: 'task-ora-root',
+      });
+      assert.equal(out.status, 'complete');
+    },
+  );
+  assert.deepEqual(callOrder, ['setLastProxy', 'releaseLease', 'releaseTask']);
+});

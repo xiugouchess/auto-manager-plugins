@@ -374,6 +374,13 @@ export function executeRecaptchaSolve(req: NodeRequest): NodeOutcome {
     if (unified.error && !(options.mode === RECAPTCHA_SOLVE_COMPLETION_FIXED_ROUNDS && phase === 'round_limit')) {
       return failedOutcome(new Error(`求解 reCAPTCHA 失败: ${String(unified.error)}`));
     }
+    if (options.mode === RECAPTCHA_SOLVE_COMPLETION_TOKEN && !token) {
+      return failedOutcome(
+        new Error(
+          `求解 reCAPTCHA 未获得 token（phase=${phase || 'unknown'}，结束原因:${completionReason || 'unknown'}）`,
+        ),
+      );
+    }
 
     let message = `已完成 ${rounds} 轮题目，结束原因:${completionReason}`;
     if (token) {

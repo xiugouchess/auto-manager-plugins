@@ -77,6 +77,7 @@ export interface GrokRegistrationRuntimeState {
   givenName?: string;
   familyName?: string;
   sso?: string;
+  platformAccountId?: number;
   registrationStatus?: string;
   registrationTime?: string;
   webSessionFinalized?: boolean;

@@ -71,12 +71,16 @@ import {
   type ActionResult,
   OpenAIRuntimeSession,
   PROTOCOL_MAX_AUTH_STEPS,
+  accessTokenMatchesWorkspace,
+  accountPersonalAccessToken,
   actionComplete,
   actionError,
   clearChatGPTSession,
   clearOAuthCallbackRetry,
   clearRegistrationCallbackUrl,
+  completeRegistrationSuccessOutcome,
   getChatGPTLoggedIn,
+  getChatGPTSession,
   getEmailCodeRequestedAtMs,
   getOAuthCallbackUrlState,
   getOAuthSessionId,
@@ -85,6 +89,7 @@ import {
   getRegistrationCallbackUrl,
   getTargetWorkspaceSession,
   getWebSessionRestored,
+  maskVerificationCode,
   oauthCallbackRetryRequired,
   oauthWorkspaceCycleRequired,
   outcomeFromAccountStatusAction,
@@ -96,6 +101,7 @@ import {
   outcomeFromRoutedAction,
   authPlatformConfigForTask,
   recordOAuthAuthorizationSuccess,
+  requirePersonalAccessToken,
   runtimeAccount,
   runtimeAccountEmail,
   sessionAccessToken,
@@ -158,6 +164,7 @@ import {
   waitForEmailCode,
 } from './protocol_auth.ts';
 import { clientBootstrapStateFromHtml } from './protocol_html.ts';
+import { persistFreeRefreshDays } from './free_refresh_days.ts';
 
 // --- Constants & Selectors ---
 
@@ -1353,7 +1360,8 @@ function browserSubmitEmailCode(
   const acctCfg = (rt.task.account ?? {}) as Record<string, unknown>;
   const timeoutSec = Number(acctCfg.emailCodeTimeoutSeconds ?? 120) || 120;
   const code = waitForEmailCode(rt, acc, getEmailCodeRequestedAtMs(rt), timeoutSec);
-  rt.appendProgressLog('email_code', 'info', `获取登录验证码成功:${code}。`);
+  const maskedCode = maskVerificationCode(code);
+  rt.appendProgressLog('email_code', 'info', `获取登录验证码成功:${maskedCode}。`);
   try {
     const probe = browserFillCodeAndSubmit(
       rt,
@@ -1362,13 +1370,13 @@ function browserSubmitEmailCode(
       BROWSER_VERIFICATION_CODE_SELECTORS,
       ready,
     );
-    rt.appendLog('info', `提交验证码:${code}，成功。`);
+    rt.appendLog('info', `提交验证码:${maskedCode}，成功。`);
     return probe;
   } catch (err) {
     if (openAIRegistrationStatusFromError(err) === ACCOUNT_REGISTRATION_BANNED) {
-      rt.appendLog('info', `提交验证码:${code}，成功。`);
+      rt.appendLog('info', `提交验证码:${maskedCode}，成功。`);
     } else {
-      rt.appendLog('info', `提交验证码:${code}，失败，${err instanceof Error ? err.message : String(err)}。`);
+      rt.appendLog('info', `提交验证码:${maskedCode}，失败，${err instanceof Error ? err.message : String(err)}。`);
     }
     throw err;
   }
@@ -1484,113 +1492,149 @@ export function executeBrowserFillRegistrationInformation(rt: OpenAIRuntimeSessi
 
 // --- Registration Success (Browser) ---
 
+export function isBrowserRegistrationSuccessLandingProbe(p: BrowserPageProbe): boolean {
+  if (!pageReady(p)) return false;
+  if (browserDeactivatedWorkspacePage(p)) return true;
+  const page = browserAuthPageForProbe(p);
+  if (
+    pageIsRegistrationComplete(page) ||
+    page === 'callback' ||
+    page === 'callback_error' ||
+    page === 'add_phone' ||
+    page === 'phone_verification'
+  ) {
+    return true;
+  }
+  return chatGPTAuthenticatedPage(p.snapshot.url) && !isChatGPTHomeUrl(p.snapshot.url);
+}
+
+function ensureBrowserChatGPTSessionAccountData(rt: OpenAIRuntimeSession): void {
+  if (!getChatGPTLoggedIn(rt)) return;
+  const binding = rt.accountBinding();
+  if (!binding) return;
+  const session = getChatGPTSession(rt);
+  const personalSessionWsId = sessionPersonalWorkspaceId(session);
+  if (personalSessionWsId) {
+    const personalAT = sessionAccessToken(session);
+    setPersonalWorkspaceId(rt, personalSessionWsId);
+    if (accessTokenMatchesWorkspace(personalAT, personalSessionWsId)) return;
+  }
+  const sessionToken = sessionAccessToken(session);
+  if (accessTokenMatchesWorkspace(sessionToken, getPersonalWorkspaceId(rt))) return;
+  if (accountPersonalAccessToken(binding.account) && getPersonalWorkspaceId(rt)) return;
+  if (rt.browserNode()) {
+    browserFetchChatGPTSession(rt);
+  }
+}
+
 export function executeBrowserRegistrationSuccess(rt: OpenAIRuntimeSession): NodeOutcome {
-  const outcome = outcomeFromRegistrationAction(
-    rt,
-    (() => {
-      try {
-        const cbUrl = getRegistrationCallbackUrl(rt);
-        if (cbUrl) {
-          const urlErr = authErrorFromUrl(cbUrl, '注册回调');
-          if (urlErr) throw urlErr;
-          clearRegistrationCallbackUrl(rt);
-        }
-        let probe: BrowserPageProbe | undefined;
-        if (!cbUrl) {
-          probe = waitForBrowserProbe(rt, BROWSER_TRANSITION_TIMEOUT_MS, (p) => {
-            if (!pageReady(p)) return false;
-            if (browserDeactivatedWorkspacePage(p)) return true;
-            const page = browserAuthPageForProbe(p);
-            if (page === 'unknown') return browserAuthPageForProbe(p) !== 'profile';
-            return (
-              pageIsRegistrationComplete(page) ||
-              page === 'callback' ||
-              page === 'callback_error' ||
-              page === 'add_phone' ||
-              page === 'phone_verification'
-            );
-          });
-          if (browserAuthPageForProbe(probe) === 'callback_error') {
-            throw authErrorFromUrl(probe.snapshot.url, '注册回调') ?? new Error('注册回调返回错误');
-          }
-        }
-        let signal = '';
-        if (!getChatGPTLoggedIn(rt)) {
-          for (let step = 0; step < 4; step += 1) {
-            if (!probe?.snapshot.url) probe = probeBrowserPage(rt);
-            const page = browserAuthPageForProbe(probe);
-            if (browserDeactivatedWorkspacePage(probe)) {
-              const matchesHome = (n: BrowserPageProbe) => pageReady(n) && browserAuthPageForProbe(n) === 'registered';
-              if (clickActionIfPresent(rt, PERSONAL_ACCOUNT_ACTION_RE, '个人空间选项')) {
-                probe = waitForBrowserProbe(rt, BROWSER_TRANSITION_TIMEOUT_MS, matchesHome);
-                setChatGPTLoggedIn(rt, true);
-                continue;
-              }
-              if (clickActionIfPresent(rt, CREATE_PERSONAL_ACCOUNT_ACTION_RE, '创建个人空间按钮')) {
-                probe = waitForBrowserProbe(rt, BROWSER_TRANSITION_TIMEOUT_MS, matchesHome);
-                setChatGPTLoggedIn(rt, true);
-                continue;
-              }
-              throw new Error('停用工作区页面未找到个人空间操作');
-            }
-            if (page === 'workspace') {
-              const node = requireBrowserNode(rt);
-              const html = browserGetHTML(BROWSER_FETCH_MAX_TEXT_LENGTH, node);
-              const options = protocolWorkspaceOptions(html);
-              storePersonalWorkspaceFromOptions(rt, options);
-              const { selection, mode } = selectLoginWorkspace(options);
-              if (!selection.id) throw new Error('登录工作区选项缺少 workspace id');
-              rt.appendLog('info', `检测到工作区页面，选择登录工作区:${mode} ${selection.label}。`);
-              if (selection.personal) setPersonalWorkspaceId(rt, selection.id);
-              const escaped = selection.id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-              const sel = `button[name="workspace_id"][value="${escaped}"],input[name="workspace_id"][value="${escaped}"]`;
-              browserClick({ selector: sel, method: 'dom' }, node);
-              probe = waitForBrowserProbe(rt, BROWSER_TRANSITION_TIMEOUT_MS, (n) => {
-                if (!pageReady(n)) return false;
-                if (browserDeactivatedWorkspacePage(n)) return true;
-                const np = browserAuthPageForProbe(n);
-                return np !== 'workspace' && !urlPathEquals(n.snapshot.url, '/auth/login_with');
-              });
-              if (!browserDeactivatedWorkspacePage(probe)) {
-                const np = browserAuthPageForProbe(probe);
-                if (chatGPTAuthenticatedPage(probe.snapshot.url) || np === 'registered' || np === 'callback') {
-                  setChatGPTLoggedIn(rt, true);
-                }
-              }
-              continue;
-            }
-            if (
-              pageReady(probe) &&
-              (browserAuthPageForProbe(probe) === 'registered' || chatGPTAuthenticatedPage(probe.snapshot.url)) &&
-              (probe.snapshot.lowerText.includes("you're all set") ||
-                probe.snapshot.lowerText.includes('you’re all set') ||
-                (probe.snapshot.lowerText.includes('by continuing') && probe.snapshot.lowerText.includes('continue')))
-            ) {
-              probe = clickActionAndWait(rt, CONTINUE_ACTION_RE, 'ChatGPT 注册收尾 Continue 按钮', (n) => {
-                if (!pageReady(n)) return false;
-                if (n.snapshot.lowerText.includes("you're all set")) return false;
-                return chatGPTAuthenticatedPage(n.snapshot.url) || browserAuthPageForProbe(n) === 'registered';
-              });
-              setChatGPTLoggedIn(rt, true);
-              continue;
-            }
-            if (page === 'add_phone' || page === 'phone_verification') {
-              signal = OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED;
-            }
-            break;
-          }
-          if (!signal && !getChatGPTLoggedIn(rt)) {
-            const p = probe ? browserAuthPageForProbe(probe) : 'unknown';
-            if (p === 'registered' || p === 'unknown') setChatGPTLoggedIn(rt, true);
-          }
-        }
-        return actionComplete(signal);
-      } catch (err) {
-        return actionError(err);
+  return completeRegistrationSuccessOutcome(rt, {
+    runLanding: (sessionRt) => {
+      const cbUrl = getRegistrationCallbackUrl(sessionRt);
+      if (cbUrl) {
+        const urlErr = authErrorFromUrl(cbUrl, '注册回调');
+        if (urlErr) throw urlErr;
+        clearRegistrationCallbackUrl(sessionRt);
       }
-    })(),
-  );
-  return outcome;
+      let probe: BrowserPageProbe | undefined;
+      if (!cbUrl) {
+        probe = waitForBrowserProbe(
+          sessionRt,
+          BROWSER_TRANSITION_TIMEOUT_MS,
+          isBrowserRegistrationSuccessLandingProbe,
+        );
+        if (browserAuthPageForProbe(probe) === 'callback_error') {
+          throw authErrorFromUrl(probe.snapshot.url, '注册回调') ?? new Error('注册回调返回错误');
+        }
+      }
+      let signal = '';
+      if (!getChatGPTLoggedIn(sessionRt)) {
+        for (let step = 0; step < 4; step += 1) {
+          if (!probe?.snapshot.url) probe = probeBrowserPage(sessionRt);
+          const page = browserAuthPageForProbe(probe);
+          if (browserDeactivatedWorkspacePage(probe)) {
+            const matchesHome = (n: BrowserPageProbe) => pageReady(n) && browserAuthPageForProbe(n) === 'registered';
+            if (clickActionIfPresent(sessionRt, PERSONAL_ACCOUNT_ACTION_RE, '个人空间选项')) {
+              probe = waitForBrowserProbe(sessionRt, BROWSER_TRANSITION_TIMEOUT_MS, matchesHome);
+              setChatGPTLoggedIn(sessionRt, true);
+              continue;
+            }
+            if (clickActionIfPresent(sessionRt, CREATE_PERSONAL_ACCOUNT_ACTION_RE, '创建个人空间按钮')) {
+              probe = waitForBrowserProbe(sessionRt, BROWSER_TRANSITION_TIMEOUT_MS, matchesHome);
+              setChatGPTLoggedIn(sessionRt, true);
+              continue;
+            }
+            throw new Error('停用工作区页面未找到个人空间操作');
+          }
+          if (page === 'workspace') {
+            const node = requireBrowserNode(sessionRt);
+            const html = browserGetHTML(BROWSER_FETCH_MAX_TEXT_LENGTH, node);
+            const options = protocolWorkspaceOptions(html);
+            storePersonalWorkspaceFromOptions(sessionRt, options);
+            const { selection, mode } = selectLoginWorkspace(options);
+            if (!selection.id) throw new Error('登录工作区选项缺少 workspace id');
+            sessionRt.appendLog('info', `检测到工作区页面，选择登录工作区:${mode} ${selection.label}。`);
+            if (selection.personal) setPersonalWorkspaceId(sessionRt, selection.id);
+            const escaped = selection.id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            const sel = `button[name="workspace_id"][value="${escaped}"],input[name="workspace_id"][value="${escaped}"]`;
+            browserClick({ selector: sel, method: 'dom' }, node);
+            probe = waitForBrowserProbe(sessionRt, BROWSER_TRANSITION_TIMEOUT_MS, (n) => {
+              if (!pageReady(n)) return false;
+              if (browserDeactivatedWorkspacePage(n)) return true;
+              const np = browserAuthPageForProbe(n);
+              return np !== 'workspace' && !urlPathEquals(n.snapshot.url, '/auth/login_with');
+            });
+            if (!browserDeactivatedWorkspacePage(probe)) {
+              const np = browserAuthPageForProbe(probe);
+              if (chatGPTAuthenticatedPage(probe.snapshot.url) || np === 'registered' || np === 'callback') {
+                setChatGPTLoggedIn(sessionRt, true);
+              }
+            }
+            continue;
+          }
+          if (
+            pageReady(probe) &&
+            (browserAuthPageForProbe(probe) === 'registered' || chatGPTAuthenticatedPage(probe.snapshot.url)) &&
+            (probe.snapshot.lowerText.includes("you're all set") ||
+              probe.snapshot.lowerText.includes('you’re all set') ||
+              (probe.snapshot.lowerText.includes('by continuing') && probe.snapshot.lowerText.includes('continue')))
+          ) {
+            probe = clickActionAndWait(sessionRt, CONTINUE_ACTION_RE, 'ChatGPT 注册收尾 Continue 按钮', (n) => {
+              if (!pageReady(n)) return false;
+              if (n.snapshot.lowerText.includes("you're all set")) return false;
+              return chatGPTAuthenticatedPage(n.snapshot.url) || browserAuthPageForProbe(n) === 'registered';
+            });
+            setChatGPTLoggedIn(sessionRt, true);
+            continue;
+          }
+          if (page === 'add_phone' || page === 'phone_verification') {
+            signal = OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED;
+          }
+          break;
+        }
+        if (!signal && !getChatGPTLoggedIn(sessionRt)) {
+          const p = probe ? browserAuthPageForProbe(probe) : 'unknown';
+          if (
+            p === 'registered' ||
+            (probe && chatGPTAuthenticatedPage(probe.snapshot.url) && !isChatGPTHomeUrl(probe.snapshot.url))
+          ) {
+            setChatGPTLoggedIn(sessionRt, true);
+          } else if (p === 'callback') {
+            const session = browserFetchChatGPTSession(sessionRt);
+            if (!sessionAccessToken(session)) {
+              setChatGPTLoggedIn(sessionRt, false);
+              throw new Error('注册回调后未获得有效 ChatGPT 登录会话');
+            }
+          } else {
+            throw new Error(`注册成功后落地页未识别: ${safeLogUrl(probe?.snapshot.url ?? '') || p}`);
+          }
+        }
+      }
+      return signal;
+    },
+    ensureSession: ensureBrowserChatGPTSessionAccountData,
+    persistRefreshDays: persistFreeRefreshDays,
+  });
 }
 
 // --- Phone Verification (Browser) ---
@@ -2202,8 +2246,8 @@ export function executeBrowserPlatformCallbackVerification(rt: OpenAIRuntimeSess
     }
     setPlatformAccountId(rt, Number(resp.id ?? 0) || 0);
     clearOAuthCallbackRetry(rt);
-    const cycleRequired = oauthWorkspaceCycleRequired(rt, rt.task);
     recordOAuthAuthorizationSuccess(rt);
+    const cycleRequired = oauthWorkspaceCycleRequired(rt, rt.task);
     if (cycleRequired) {
       return outcomeFromRoutedAction(rt, actionComplete(OPENAI_SIGNAL_OAUTH_WORKSPACE_CYCLE_DETECTED));
     }
@@ -2236,11 +2280,7 @@ export function executeBrowserK12Join(rt: OpenAIRuntimeSession): NodeOutcome {
   try {
     const workspaceId = targetWorkspaceIdForRuntime(rt);
     if (!workspaceId) throw new Error('指定工作区ID为空');
-    const token = getPersonalWorkspaceId(rt)
-      ? sessionAccessToken(rt.getStateJson('openai.chatgpt.session')) || String(rt.accountBinding()?.account.pluginData?.openai?.at ?? '')
-      : String(rt.accountBinding()?.account.pluginData?.openai?.at ?? '');
-    const reqToken = token.trim() || rt.getStateValue('openai.personal_access_token').trim();
-    if (!reqToken) throw new Error('个人 Access Token 必填');
+    const reqToken = requirePersonalAccessToken(rt);
     rt.appendLog('info', '请求加入指定K12工作区。');
     browserEnsureChatGPTPage(rt);
     const targetPath = `/backend-api/accounts/${workspaceId}/invites/request`;
@@ -2275,8 +2315,7 @@ export function executeBrowserK12Session(rt: OpenAIRuntimeSession): NodeOutcome 
     if (!workspaceId) throw new Error('指定工作区ID为空');
     const personalWsId = getPersonalWorkspaceId(rt);
     if (!personalWsId) throw new Error('运行数据缺少个人空间ID');
-    const at = rt.getStateValue('openai.personal_access_token').trim() || String(rt.accountBinding()?.account.pluginData?.openai?.at ?? '').trim();
-    if (!at) throw new Error('个人 Access Token 必填');
+    const at = requirePersonalAccessToken(rt);
     const session = browserFetchWorkspaceSession(
       rt,
       workspaceId,
@@ -2299,8 +2338,7 @@ export function executeBrowserTeamJoin(rt: OpenAIRuntimeSession): NodeOutcome {
     const workspaceId = targetWorkspaceIdForRuntime(rt);
     if (!workspaceId) throw new Error('指定工作区ID为空');
     const email = runtimeAccountEmail(rt);
-    const token = rt.getStateValue('openai.personal_access_token').trim() || String(rt.accountBinding()?.account.pluginData?.openai?.at ?? '').trim();
-    if (!token) throw new Error('个人 Access Token 必填');
+    const token = requirePersonalAccessToken(rt);
     rt.appendLog('info', '请求加入指定 Team 工作区。');
     browserEnsureChatGPTPage(rt);
     const headers: Record<string, string> = {
@@ -2332,8 +2370,7 @@ export function executeBrowserTeamSession(rt: OpenAIRuntimeSession): NodeOutcome
     if (!workspaceId) throw new Error('指定工作区ID为空');
     const personalWsId = getPersonalWorkspaceId(rt);
     if (!personalWsId) throw new Error('运行数据缺少个人空间ID');
-    const at = rt.getStateValue('openai.personal_access_token').trim() || String(rt.accountBinding()?.account.pluginData?.openai?.at ?? '').trim();
-    if (!at) throw new Error('个人 Access Token 必填');
+    const at = requirePersonalAccessToken(rt);
     const session = browserFetchWorkspaceSession(
       rt,
       workspaceId,

@@ -5,6 +5,7 @@ import {
   browserFill,
   buildAccountPoolRequest,
   controlNodesInitBrowser,
+  accountPoolMarkOutlookAliasRoundCompleted,
   createOutlookAlias,
   releaseTaskAccounts,
   resolveAccountPool,
@@ -491,6 +492,7 @@ function advanceAliasPages(owned: Partial<Record<OutlookPage, () => void>>): Nod
 }
 
 function markAliasRoundCompleted(account: AccountRecord, generatedAt: number): void {
+  accountPoolMarkOutlookAliasRoundCompleted(account.id, generatedAt);
   setAccountPluginData({ pool: account.pool, id: account.id }, TASK_TYPE_MICROSOFT, {
     lastAliasGeneratedAt: String(generatedAt),
   });

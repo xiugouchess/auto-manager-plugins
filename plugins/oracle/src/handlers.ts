@@ -20,6 +20,7 @@ import {
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeNow,
+  runtimeSetLastProxy,
   runtimeSetRunAccount,
   runtimeSetRunProxy,
   runtimeSleep,
@@ -508,6 +509,13 @@ function executeComplete(task: TaskLike): NodeOutcome {
   const proxy = loadRuntimeProxy();
   if (proxy?.enabled) {
     const workerId = taskWorkerId(task);
+    if (failure === '') {
+      try {
+        runtimeSetLastProxy(proxy);
+      } catch (err) {
+        cleanupErrors.push(errorMessageOf(err));
+      }
+    }
     try {
       proxyReleaseLease(workerId);
     } catch (err) {

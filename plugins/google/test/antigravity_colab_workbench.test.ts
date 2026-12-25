@@ -11,6 +11,7 @@ import { isAntigravityCallbackURL, parseAntigravityCallbackCode } from '../src/a
 import { buildColabAuthURL, hasColabScope } from '../src/colabauth/oauth.ts';
 import { isColabCallbackURL, parseColabCallbackCode } from '../src/colabauth/callback.ts';
 import { googlePlugin } from '../src/index.ts';
+import { parseAntigravityAppealSubmitOutcome } from '../src/nodes/protocol_antigravity_appeal.ts';
 
 function createStatefulMockHandlers() {
   const docs = new Map<string, string>();
@@ -347,5 +348,36 @@ describe('antigravity, colabauth & workbench actions', () => {
         assert.ok(!call.cap.startsWith('runtime.state'), `unexpected task runtime state call: ${call.cap}`);
       }
     });
+  });
+
+  it('rejects missing OAuth state in both Colab and Antigravity callbacks when state is expected', () => {
+    assert.throws(
+      () =>
+        parseColabCallbackCode(
+          'https://sdk.cloud.google.com/applicationdefaultauthcode.html?code=4/abc12345678901234567890',
+          '',
+          'expected-state-1',
+        ),
+      /缺少 state/,
+    );
+    assert.throws(
+      () =>
+        parseAntigravityCallbackCode(
+          'http://127.0.0.1:51121/oauth-callback?code=4/abc12345678901234567890',
+          '',
+          'expected-state-2',
+        ),
+      /缺少 state/,
+    );
+  });
+
+  it('parseAntigravityAppealSubmitOutcome strictly allows only known outcome codes', () => {
+    assert.equal(parseAntigravityAppealSubmitOutcome('[1]'), 1);
+    assert.equal(parseAntigravityAppealSubmitOutcome('[2]'), 2);
+    assert.equal(parseAntigravityAppealSubmitOutcome('[3]'), 3);
+    assert.throws(() => parseAntigravityAppealSubmitOutcome(''), /响应为空/);
+    assert.throws(() => parseAntigravityAppealSubmitOutcome('null'), /非法响应结构/);
+    assert.throws(() => parseAntigravityAppealSubmitOutcome('[0]'), /未知或异常 outcome=0/);
+    assert.throws(() => parseAntigravityAppealSubmitOutcome('[99]'), /未知或异常 outcome=99/);
   });
 });

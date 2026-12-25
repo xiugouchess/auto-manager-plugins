@@ -17,11 +17,12 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 - **`turnstile_protocol_token_diagnostic`（3 节点，含共享的授权节点外共 15 个唯一节点 ID）**：`turnstile-protocol-diagnostic-initialize` → `turnstile-protocol-diagnostic-run` → `turnstile-protocol-diagnostic-complete`
 
 ### 信号流转
-- 所有三条工作流均采用线性信号流转：正常返回 `default` 进入下一节点；除终止收尾节点外任一节点返回或抛出失败均发出 `failed` 信号（`resultCode = "failure"`），跳过后续所有业务节点直接进入各自收尾节点（`protocol-complete` / `browser-complete` / `turnstile-protocol-diagnostic-complete`）记录状态并释放资源。
+- 常规流转采用线性信号流转：正常返回 `default` 进入下一节点；除终止收尾节点外任一节点返回或抛出失败均发出 `failed` 信号（`resultCode = "failure"`），跳过后续所有业务节点直接进入各自收尾节点（`protocol-complete` / `browser-complete` / `turnstile-protocol-diagnostic-complete`）记录状态并释放资源。
+- **待授权续跑分支**：当账号侧载字段 `registrationStatus` 为 `pending_authorization` 且具备非空 `sso` 时，`protocol-initialize` 与 `browser-initialize` 恢复 `sso`、`grokPassword` 与 `registrationTime`（若历史侧载缺少则回填当前时间），输出 `pending_authorization` 信号直接跳过注册步骤进入 `authorize-platform`。
 
 ### 账号侧载字段（`pluginId = "grok"`）
 支持邮箱池：`outlook`、`outlook_alias`、`qq`、`qq_alias`、`cloudflare`、`icloud`、`umgc`。
-- `registrationStatus`（默认显示，`badge`）：`pending`（未注册）、`registered`（已注册）、`no_mail`（无法收件，邮箱验证码超时标定）、`failed`（失败）
+- `registrationStatus`（默认显示，`badge`）：`pending`（未注册）、`pending_authorization`（待授权，已取得 `sso` 但尚未完成授权平台导入）、`registered`（已注册）、`no_mail`（无法收件，邮箱验证码超时标定）、`failed`（失败）
 - `registrationIp`：注册使用的出口 IP 或主机端口
 - `registrationCountry`：注册出口代理国家代码
 - `registrationIpSource`（枚举映射：`none` / `manual` / `resin` / `nex`）：注册代理来源
@@ -36,10 +37,10 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 
 ### 任务设置项
 - **账号 (`account`)**：支持 `outlook`、`outlook_alias`、`qq`、`qq_alias`、`cloudflare`、`icloud`、`manual`；`emailCodeTimeoutSeconds` 默认 `120` 秒。
-- **状态筛选 (`status_filter`)**：仅非手动、非生成模式显示：`module.statusFilterMode`（`include` / `exclude`）与 `module.registrationStatusFilters`（默认 `["pending"]`）。
+- **状态筛选 (`status_filter`)**：仅非手动、非生成模式显示：`module.statusFilterMode`（`include` / `exclude`）与 `module.registrationStatusFilters`（默认 `["pending", "pending_authorization"]`）。
 - **代理设置 (`proxy`)**：通用代理配置块；自动携带账号侧载中的 `lastProxyIdentity` 以支持粘性出口恢复。
 - **授权平台 (`authorization_platform`)**：`module.authPlatform` 选择 `codex2api` 或 `sub2api`，并配置 `module.authPlatformUrl` 与 `module.authPlatformAdminKey`。插件通过 `am.http.request` 独立调用对应平台。
-- **注册等待 (`verification`)**：`module.verificationTimeoutSeconds`（验证等待秒数，默认 `180`，保存时不强制校验录入完整性，在初始化节点与资料提交节点严格校验 `> 0`）。
+- **注册等待 (`verification`)**：`module.verificationTimeoutSeconds`（验证等待秒数，默认 `180`，校验范围为 `1..600` 的正整数）。
 - **Turnstile 诊断 (`turnstile_diagnostic`)**：`module.turnstileClickMethod`（`dom` / `native` / `human` / `vnc`，默认 `native`）与 `module.turnstileTimeoutSeconds`（20~300 秒，默认 `60`）。
 
 ### 依赖能力与运行策略

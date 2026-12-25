@@ -57,9 +57,12 @@ export const ACCOUNT_FIELD_PROXY_SOURCE = 'lastProxySource';
 export const ACCOUNT_FIELD_PROXY_IDENTITY = 'lastProxyIdentity';
 
 export const ACCOUNT_REGISTRATION_PENDING = 'pending';
+export const ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION = 'pending_authorization';
 export const ACCOUNT_REGISTRATION_REGISTERED = 'registered';
 export const ACCOUNT_REGISTRATION_FAILED = 'failed';
 export const ACCOUNT_REGISTRATION_NO_MAIL = 'no_mail';
+
+export const SIGNAL_PENDING_AUTHORIZATION = 'pending_authorization';
 
 export const RUNTIME_STATE_REGISTRATION = 'grok.registration';
 export const RUNTIME_STATE_ACCOUNT = 'grok.runtime.account';

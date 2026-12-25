@@ -26,8 +26,9 @@ export class NewAPIError extends Error {
 export class NewAPIRefreshSessionError extends Error {
   readonly statusCode: number;
   readonly reason: string;
+  readonly rejected: boolean;
 
-  constructor(statusCode: number, reason: string) {
+  constructor(statusCode: number, reason: string, rejected = statusCode === 401) {
     super(
       statusCode > 0
         ? `New API refresh HTTP ${statusCode}: ${reason}`
@@ -35,12 +36,13 @@ export class NewAPIRefreshSessionError extends Error {
     );
     this.statusCode = statusCode;
     this.reason = reason;
+    this.rejected = rejected;
     this.name = 'NewAPIRefreshSessionError';
   }
 }
 
 export function isNewAPIRefreshSessionRejected(err: unknown): boolean {
-  return err instanceof NewAPIRefreshSessionError && err.statusCode === 401;
+  return err instanceof NewAPIRefreshSessionError && (err.statusCode === 401 || err.rejected);
 }
 
 export interface NewAPILoginData {
@@ -330,8 +332,8 @@ export function newAPIRefreshSession(
   endpoint: string,
   expectedSessionID = '',
 ): NewAPIAuthSession {
-  const failure = (status: number, reason: string): never => {
-    throw new NewAPIRefreshSessionError(status, reason);
+  const failure = (status: number, reason: string, rejected = status === 401): never => {
+    throw new NewAPIRefreshSessionError(status, reason, rejected);
   };
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (expectedSessionID !== '') {
@@ -364,14 +366,20 @@ export function newAPIRefreshSession(
   if (rawText === '' && result.body !== undefined && result.body !== null) {
     rawText = JSON.stringify(result.body);
   }
-  let response: { success?: boolean; data?: NewAPIRefreshBundle };
+  let response: { success?: boolean; message?: string; data?: NewAPIRefreshBundle };
   try {
-    response = JSON.parse(rawText) as { success?: boolean; data?: NewAPIRefreshBundle };
+    response = JSON.parse(rawText) as {
+      success?: boolean;
+      message?: string;
+      data?: NewAPIRefreshBundle;
+    };
   } catch {
-    return failure(status, 'invalid refresh response JSON');
+    return failure(status, 'invalid refresh response JSON', false);
   }
   if (!response.success) {
-    return failure(status, 'refresh response reported failure');
+    const msg = typeof response.message === 'string' ? response.message.trim() : '';
+    const reason = msg || 'refresh response reported failure';
+    return failure(status, reason, status === 200);
   }
   try {
     validateNewAPIRefreshBundle(response.data ?? {});

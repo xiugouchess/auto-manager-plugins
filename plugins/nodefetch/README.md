@@ -18,18 +18,18 @@
      - 支持 5 种执行范围（`executionRanges`）：`full`（注册 + 领取 + 提取）、`register_only`（仅注册）、`claim_only`（仅领取）、`extract_only`（仅提取）、`register_and_claim`（注册 + 领取）。
      - 关键信号：`account_ready`、`registration_not_required`、`captcha_required`、`account_registered`、`registration_complete`、`claim_complete`、`account_risk`。
 - **侧载账号字段（共 16 个，namespace `node_fetch`）**
-  - `获取节点` 分组（3 个）：`proxyscrapeRegistrationStatus`（`pending`/`registered`）、`proxyscrapePassword`（密钥）、`proxyscrapeNodeFetchStatus`（`pending`/`fetched`）。
+  - `获取节点` 分组（3 个）：`proxyscrapeRegistrationStatus`（`pending`/`pending_verification`/`registered`）、`proxyscrapePassword`（密钥）、`proxyscrapeNodeFetchStatus`（`pending`/`fetched`）。
   - `NexBrowser` 分组（13 个）：`registration_status`（`pending`/`registered`/`risk`）、`password`、`token`、`uid`、`team_id`、`device_name`、`device_id`、`activity_claimed`（`false`/`true`）、`last_order_id`、`quota_total`、`quota_used`、`registered_at`、`last_extracted_at`。
 
 ## 2. 运行与配置
 
-- **所需宿主能力（`manifest.json`）**：`http`、`browser`、`controlNodes`、`accountPool`、`mail`、`proxy`、`webSession`、`persistentData`、`runtime`、`nexbrowser`。
+- **所需宿主能力（`manifest.json`）**：`http`、`browser`、`controlNodes`、`accountPool`、`mail`、`proxy`、`webSession`、`persistentData`、`runtime`、`nexbrowser`、`crypto`。
 - **动态运行依赖（`short_ip`）**：
   - `full` / `register_only` / `register_and_claim` 需要 `{ accountPool, proxy, browser, recaptchaSolver }`；
   - `claim_only` / `extract_only` 仅需要 `{ accountPool, proxy }`。
 - **任务配置项**：
   - `proxyscrape_registration`：
-    - `module.statusFilterMode`（`include`/`exclude`）与 `module.proxyscrapeRegistrationStatusFilters`（仅允许 `pending`/`registered`）；
+    - `module.statusFilterMode`（`include`/`exclude`）与 `module.proxyscrapeRegistrationStatusFilters`（仅允许 `pending`/`pending_verification`/`registered`）；
     - `module.resinPlatformUrl`、`module.resinPlatformToken`（推送 ProxyScrape 节点到 Resin `POST /api/v1/subscriptions`）；
     - 通用 `account`、`proxy` 块。
   - `short_ip`：

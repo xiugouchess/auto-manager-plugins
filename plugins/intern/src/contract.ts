@@ -31,6 +31,7 @@ export const HANDLER_PERSIST_ACCOUNT = 'intern.registration.persist_account';
 export const HANDLER_COMPLETE = 'intern.registration.complete';
 
 export const SIGNAL_ALREADY_REGISTERED = 'already_registered';
+export const SIGNAL_PENDING_ACTIVATION = 'pending_activation';
 export const SIGNAL_QUOTA_BLOCKED = 'quota_blocked';
 
 export const NODE_RESULT_QUOTA_BLOCKED = 'quota_blocked';
@@ -52,9 +53,12 @@ export const ACCOUNT_FIELD_SSO_UID = 'internSsoUid';
 export const ACCOUNT_FIELD_JWT = 'internJwt';
 export const ACCOUNT_FIELD_API_KEY = 'internApiKey';
 export const ACCOUNT_FIELD_KEY_ID = 'internKeyId';
+export const ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY = 'internKeyIdempotencyKey';
+export const ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI = 'internRegistrationRequestedAtUnixMilli';
 export const ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI = 'internRegisteredAtUnixMilli';
 
 export const INTERN_REGISTRATION_PENDING = 'pending';
+export const INTERN_REGISTRATION_PENDING_ACTIVATION = 'pending_activation';
 export const INTERN_REGISTRATION_PENDING_LOGIN = 'pending_login';
 export const INTERN_REGISTRATION_REGISTERED = 'registered';
 export const INTERN_REGISTRATION_FAILED = 'failed';

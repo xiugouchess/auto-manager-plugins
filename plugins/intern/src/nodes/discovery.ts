@@ -9,6 +9,7 @@ import {
   ACCOUNT_FIELD_API_KEY,
   ACCOUNT_FIELD_JWT,
   ACCOUNT_FIELD_KEY_ID,
+  ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
   ACCOUNT_FIELD_PASSWORD,
   ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI,
   ACCOUNT_FIELD_REGISTRATION_STATUS,
@@ -90,6 +91,7 @@ export function claimGrant(_req: NodeRequest): NodeOutcome {
 }
 
 export function createKey(_req: NodeRequest): NodeOutcome {
+  const binding = getStoredAccount();
   const state = loadState();
   if (!state.jwt) {
     throw new Error('Intern 运行状态缺少 JWT');
@@ -97,7 +99,15 @@ export function createKey(_req: NodeRequest): NodeOutcome {
   if (state.apiKey) {
     throw new Error(`本轮已经创建过 API Key（${state.keyId ?? ''}），不能重复创建`);
   }
-  const idempotencyKey = uuidV4();
+  let idempotencyKey = String(state.createKeyIdempotencyKey ?? '').trim();
+  if (!idempotencyKey) {
+    idempotencyKey = uuidV4();
+    state.createKeyIdempotencyKey = idempotencyKey;
+    saveState(state);
+    saveAccountPluginData(binding, {
+      [ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY]: idempotencyKey,
+    });
+  }
   const headers = {
     ...openxlab.bearerHeaders(state.jwt),
     'Idempotency-Key': idempotencyKey,
@@ -149,6 +159,7 @@ export function persistAccount(_req: NodeRequest): NodeOutcome {
     [ACCOUNT_FIELD_JWT]: state.jwt,
     [ACCOUNT_FIELD_API_KEY]: state.apiKey,
     [ACCOUNT_FIELD_KEY_ID]: state.keyId ?? '',
+    [ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY]: '',
   };
   if (state.registeredAtUnixMilli && state.registeredAtUnixMilli > 0) {
     values[ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI] = String(state.registeredAtUnixMilli);
@@ -158,6 +169,8 @@ export function persistAccount(_req: NodeRequest): NodeOutcome {
     Object.assign(values, accountPluginProxyValues(proxyBinding));
   }
   saveAccountPluginData(binding, values);
+  state.createKeyIdempotencyKey = '';
+  saveState(state);
   appendLog('info', 'Intern 注册状态、凭据、JWT 与 API Key 已保存到账号侧载数据。');
   return successOutcome();
 }

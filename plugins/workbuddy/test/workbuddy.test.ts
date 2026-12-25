@@ -237,6 +237,7 @@ test('startAuth and waitForAuthCompletion communicate via host http.request', as
 test('initialize, authorize, and complete node handlers handle skip, protocol borrow, and cleanup', async () => {
   await withMockAm(
     {
+      'runtime.stateSet': () => null,
       'accountPool.resolvePool': () => ({
         pool: 'google',
         account: {
@@ -351,10 +352,17 @@ test('initialize, authorize, and complete node handlers handle skip, protocol bo
     },
   );
 
-  // Complete node cleanup
+  // Complete node cleanup (root task releases proxy task; child does not)
   await withMockAm(
     {
+      'runtime.stateGet': () => ({
+        exists: true,
+        value: JSON.stringify({ enabled: true, scheme: 'http', host: '127.0.0.1', port: 8080 }),
+      }),
+      'runtime.stateSet': () => null,
+      'runtime.setLastProxy': () => null,
       'controlNodes.releaseBrowser': () => ({ released: true }),
+      'proxy.releaseLease': () => null,
       'proxy.releaseTask': () => null,
       'accountPool.releaseTaskAccounts': () => null,
     },
@@ -362,12 +370,19 @@ test('initialize, authorize, and complete node handlers handle skip, protocol bo
       const res = workbuddyPlugin.executeNode!({
         nodeId: NODE_COMPLETE,
         handler: HANDLER_COMPLETE,
+        executionId: 'task-99',
+        parentTaskId: 'task-99',
+        workerId: 'task-99',
         task: { id: 'task-99', nodes: [] },
         input: {},
       });
       assert.equal(res.status, 'complete');
       assert.equal(res.resultCode, 'success');
-      assert.equal(ctrl.calls.length, 3);
+      assert.ok(ctrl.calls.some((c) => c.cap === 'runtime.setLastProxy'));
+      assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseLease'));
+      assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseTask'));
+      assert.ok(ctrl.calls.some((c) => c.cap === 'controlNodes.releaseBrowser'));
+      assert.ok(ctrl.calls.some((c) => c.cap === 'accountPool.releaseTaskAccounts'));
     },
   );
 });
@@ -421,9 +436,15 @@ test('workbuddy prefers req.workerId and deduplicates accountFields / uses nodeR
   const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
   await withMockAm(
     {
+      'runtime.stateGet': () => ({ exists: false, value: '' }),
+      'runtime.stateSet': () => null,
       'controlNodes.releaseBrowser': (p) => {
         calls.push({ cap: 'controlNodes.releaseBrowser', params: p as Record<string, unknown> });
         return { released: true };
+      },
+      'proxy.releaseLease': (p) => {
+        calls.push({ cap: 'proxy.releaseLease', params: p as Record<string, unknown> });
+        return null;
       },
       'proxy.releaseTask': (p) => {
         calls.push({ cap: 'proxy.releaseTask', params: p as Record<string, unknown> });
@@ -439,6 +460,7 @@ test('workbuddy prefers req.workerId and deduplicates accountFields / uses nodeR
         nodeId: NODE_COMPLETE,
         handler: HANDLER_COMPLETE,
         workerId: 'worker-wb-top',
+        executionId: 'exec-wb-child',
         parentTaskId: 'task-wb-parent',
         task: { id: 'task-wb-parent', runWorkerId: 'stale-worker', nodes: [] },
         input: {},
@@ -448,4 +470,53 @@ test('workbuddy prefers req.workerId and deduplicates accountFields / uses nodeR
   );
   const releaseAcc = calls.find((c) => c.cap === 'accountPool.releaseTaskAccounts');
   assert.equal(releaseAcc?.params.taskId, 'worker-wb-top');
+  assert.equal(calls.some((c) => c.cap === 'proxy.releaseTask'), false);
+});
+
+test('waitForAuthCompletion retries transient poll errors and surfaces lastErr on timeout', async () => {
+  const { isRetryablePollError } = await import('../src/gateway.ts');
+  const { AmError } = await import('@am/sdk');
+  assert.equal(isRetryablePollError(new AmError('GATEWAY_POLL_FAILED', 'net')), true);
+  assert.equal(isRetryablePollError(new AmError('GATEWAY_HTTP_RETRYABLE', '502')), true);
+  assert.equal(isRetryablePollError(new AmError('GATEWAY_AUTH_FAILED', '401')), false);
+  assert.equal(isRetryablePollError(new AmError('GATEWAY_HTTP_ERROR', '400')), false);
+
+  let attempt = 0;
+  let clock = 1_000_000;
+  await withMockAm(
+    {
+      'http.request': (params) => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('temporary network reset');
+        }
+        if (attempt === 2) {
+          return {
+            status: 503,
+            headers: {},
+            bodyBase64: Buffer.from('{"detail":"busy"}').toString('base64'),
+            finalUrl: (params as { url: string }).url,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ status: 'success', uid: 'wb-retry-1', region: 'SG' })).toString('base64'),
+          finalUrl: (params as { url: string }).url,
+        };
+      },
+      'runtime.now': () => ({ unixMs: clock }),
+      'runtime.sleep': (p) => {
+        clock += (p as { ms: number }).ms;
+        return { sleptMs: (p as { ms: number }).ms };
+      },
+    },
+    () => {
+      const cfg = parseGatewayConfig('https://wb.example.com', 'wbt_test_secret', 'SG');
+      const res = waitForAuthCompletion(cfg, 'st-retry', 10, 5000);
+      assert.equal(res.status, 'success');
+      assert.equal(res.uid, 'wb-retry-1');
+      assert.equal(attempt, 3);
+    },
+  );
 });

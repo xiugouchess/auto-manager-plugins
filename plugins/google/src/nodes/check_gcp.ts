@@ -7,6 +7,7 @@ import {
   browserGetNetworkState,
   browserGetState,
   browserQueryElements,
+  runtimeNow,
   runtimeSleep,
   type BrowserElement,
   type BrowserState,
@@ -1071,12 +1072,72 @@ function isGoogleGCPVerificationLoading(probe: GoogleLoginPageProbe): boolean {
   return !lowerText || lowerText === 'loading' || lowerText === 'loading\nloading';
 }
 
+export const GOOGLE_GCP_VERIFY_MAX_DURATION_MS = 5 * 60_000;
+export const GOOGLE_GCP_VERIFY_MAX_LOADING_MS = 60_000;
+export const GOOGLE_GCP_VERIFY_MAX_SELECTION_ATTEMPTS = 5;
+
+export interface GcpVerifyLoopGuardState {
+  startedAtMs: number;
+  loadingSinceMs: number;
+  selectionAttempts: number;
+  unrecognizedSinceMs: number;
+}
+
+export type GcpVerifyLoopEvent = 'loading' | 'selection' | 'progress' | 'unrecognized';
+
+export function advanceGcpVerifyLoopGuard(
+  state: GcpVerifyLoopGuardState,
+  event: GcpVerifyLoopEvent,
+  nowMs: number,
+  url: string,
+): GcpVerifyLoopGuardState {
+  if (nowMs - state.startedAtMs >= GOOGLE_GCP_VERIFY_MAX_DURATION_MS) {
+    throw new Error(
+      `Google Cloud 验证超过总时长上限（${Math.round(GOOGLE_GCP_VERIFY_MAX_DURATION_MS / 1000)}s）: ${url}`,
+    );
+  }
+  switch (event) {
+    case 'loading': {
+      const loadingSinceMs = state.loadingSinceMs === 0 ? nowMs : state.loadingSinceMs;
+      if (nowMs - loadingSinceMs >= GOOGLE_GCP_VERIFY_MAX_LOADING_MS) {
+        throw new Error(
+          `Google Cloud 验证页面连续加载超时（${Math.round(GOOGLE_GCP_VERIFY_MAX_LOADING_MS / 1000)}s）: ${url}`,
+        );
+      }
+      return { ...state, loadingSinceMs, unrecognizedSinceMs: 0 };
+    }
+    case 'selection': {
+      const selectionAttempts = state.selectionAttempts + 1;
+      if (selectionAttempts > GOOGLE_GCP_VERIFY_MAX_SELECTION_ATTEMPTS) {
+        throw new Error(
+          `Google Cloud 验证方式选择页连续点击超过上限（${GOOGLE_GCP_VERIFY_MAX_SELECTION_ATTEMPTS}）: ${url}`,
+        );
+      }
+      return { ...state, loadingSinceMs: 0, selectionAttempts, unrecognizedSinceMs: 0 };
+    }
+    case 'progress':
+      return { ...state, loadingSinceMs: 0, selectionAttempts: 0, unrecognizedSinceMs: 0 };
+    case 'unrecognized': {
+      const unrecognizedSinceMs = state.unrecognizedSinceMs === 0 ? nowMs : state.unrecognizedSinceMs;
+      if (nowMs - unrecognizedSinceMs >= GOOGLE_GCP_VERIFY_SETTLE_TIMEOUT_MS) {
+        throw new Error(`Google Cloud 验证停留在未识别页面: ${url}`);
+      }
+      return { ...state, loadingSinceMs: 0, unrecognizedSinceMs };
+    }
+  }
+}
+
 function completeGoogleGCPVerificationWithState(
   task: RuntimeTask,
   node: ControlNode,
   initialEnteredVerifyFlow: boolean,
 ): void {
-  let unrecognizedSince = 0;
+  let guardState: GcpVerifyLoopGuardState = {
+    startedAtMs: runtimeNow().unixMs,
+    loadingSinceMs: 0,
+    selectionAttempts: 0,
+    unrecognizedSinceMs: 0,
+  };
   let enteredVerifyFlow = initialEnteredVerifyFlow;
   const navRefreshed = { value: false };
 
@@ -1090,14 +1151,15 @@ function completeGoogleGCPVerificationWithState(
     if (isGoogleGCPVerificationCompleteWithState(probe, enteredVerifyFlow)) {
       return;
     }
+    const nowMs = runtimeNow().unixMs;
     if (isGoogleGCPVerificationLoading(probe)) {
-      unrecognizedSince = 0;
+      guardState = advanceGcpVerifyLoopGuard(guardState, 'loading', nowMs, probe.url);
       runtimeSleep(1_000);
       continue;
     }
     if (isGoogleUplevelingSelectionPage(probe)) {
       enteredVerifyFlow = true;
-      unrecognizedSince = 0;
+      guardState = advanceGcpVerifyLoopGuard(guardState, 'selection', nowMs, probe.url);
       appendLog('info', '检测到 Google 验证方式选择页，正在点击 Verify your phone number。');
       clickGoogleUplevelingPhoneOption(node);
       runtimeSleep(1_500);
@@ -1122,7 +1184,7 @@ function completeGoogleGCPVerificationWithState(
         );
       case GOOGLE_LOGIN_PAGE.NEW_PHONE: {
         enteredVerifyFlow = true;
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         let handled = false;
         try {
           handled = verifyGoogleLoginNewPhone(task, node);
@@ -1140,7 +1202,7 @@ function completeGoogleGCPVerificationWithState(
       case GOOGLE_LOGIN_PAGE.ORIGINAL_PHONE:
       case GOOGLE_LOGIN_PAGE.BOUND_PHONE: {
         enteredVerifyFlow = true;
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         let handled = false;
         try {
           handled = verifyGoogleOriginalOrBoundPhone(node, probe, page);
@@ -1163,11 +1225,11 @@ function completeGoogleGCPVerificationWithState(
       }
       case GOOGLE_LOGIN_PAGE.HUMAN_VERIFY:
         enteredVerifyFlow = true;
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         solveGoogleHumanVerification(node, probe);
         break;
       case GOOGLE_LOGIN_PAGE.RECOVERY_OPTIONS:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           dismissGoogleRecoveryOptions(node, probe);
         } catch (err) {
@@ -1175,7 +1237,7 @@ function completeGoogleGCPVerificationWithState(
         }
         break;
       case GOOGLE_LOGIN_PAGE.HOME_ADDRESS:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           dismissGoogleHomeAddress(node, probe);
         } catch (err) {
@@ -1183,7 +1245,7 @@ function completeGoogleGCPVerificationWithState(
         }
         break;
       case GOOGLE_LOGIN_PAGE.PROFILE_PICTURE:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           dismissGoogleProfilePicture(node, probe);
         } catch (err) {
@@ -1191,7 +1253,7 @@ function completeGoogleGCPVerificationWithState(
         }
         break;
       case GOOGLE_LOGIN_PAGE.PASSKEY_ENROLLMENT:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           dismissGooglePasskeyEnrollment(node, probe);
         } catch (err) {
@@ -1199,7 +1261,7 @@ function completeGoogleGCPVerificationWithState(
         }
         break;
       case GOOGLE_LOGIN_PAGE.SELFIE_PRECOLLECTION:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           dismissGoogleSelfiePrecollection(node, probe);
         } catch (err) {
@@ -1207,7 +1269,7 @@ function completeGoogleGCPVerificationWithState(
         }
         break;
       case GOOGLE_LOGIN_PAGE.BIRTHDAY:
-        unrecognizedSince = 0;
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'progress', nowMs, probe.url);
         try {
           completeGoogleBirthdayInterstitial(node, probe);
         } catch (err) {
@@ -1220,10 +1282,7 @@ function completeGoogleGCPVerificationWithState(
       case GOOGLE_LOGIN_PAGE.IDENTITY_REJECTED:
         throw new Error(`Google Cloud 验证失败，当前页面为${googleLoginPageLabel(page)}: ${probe.url}`);
       default:
-        if (unrecognizedSince === 0) unrecognizedSince = Date.now();
-        if (Date.now() - unrecognizedSince >= GOOGLE_GCP_VERIFY_SETTLE_TIMEOUT_MS) {
-          throw new Error(`Google Cloud 验证停留在未识别页面: ${probe.url}`);
-        }
+        guardState = advanceGcpVerifyLoopGuard(guardState, 'unrecognized', nowMs, probe.url);
         runtimeSleep(1_000);
         break;
     }

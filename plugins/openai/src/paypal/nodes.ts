@@ -10,6 +10,7 @@ import {
   outcomeComplete,
   outcomeFailed,
   recoverPayPalCheckoutAccessToken,
+  redactPaymentLogUrl,
   type OpenAIRuntimeSession,
 } from '../runtime.ts';
 import {
@@ -184,7 +185,7 @@ export function executePayPalGenerateStripeLink(rt: OpenAIRuntimeSession): NodeO
       const link = generator.createStripeLink(token, country);
       setAttempt(rt, attempt);
       rt.setStateValue(OPENAI_PAYPAL_STATE_STRIPE_LINK, JSON.stringify(link));
-      rt.appendLog('info', `Stripe 长链提取成功:${link.url}`);
+      rt.appendLog('info', `Stripe 长链提取成功:${redactPaymentLogUrl(link.url)}`);
       return {
         status: 'complete',
         data: {
@@ -224,7 +225,7 @@ export function executePayPalExtractLink(rt: OpenAIRuntimeSession): NodeOutcome 
     try {
       const result = generator.extractPayPalLink(token, stripeLink);
       rt.setStateValue(OPENAI_PAYPAL_STATE_PAYPAL_URL, result.url);
-      rt.appendLog('info', `PP 链接提取成功:${result.url}`);
+      rt.appendLog('info', `PP 链接提取成功:${redactPaymentLogUrl(result.url)}`);
       const range = String(rt.task.runtime?.executionRange ?? '').trim().toLowerCase();
       const skipPay =
         range === OPENAI_EXECUTION_RANGE_PAYPAL_FULL && !openAIPayPalPaymentEnabled(rt.task.module);

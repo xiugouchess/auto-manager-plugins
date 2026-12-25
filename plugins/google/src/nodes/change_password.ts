@@ -43,8 +43,10 @@ import {
   classifyGoogleLoginPage,
   containsAny,
   googleLoginURLPath,
+  googleMyAccountLoginEntry,
   isGoogleIdentityVerificationRequired,
   isGoogleMyAccountHost,
+  isGoogleUnusualActivityRejected,
   probeGoogleLoginPage,
   type GoogleLoginPageProbe,
 } from './login_page_probe.ts';
@@ -413,13 +415,36 @@ function clickGooglePasswordConfirmDialog(node: ControlNode): boolean {
   return clickGoogleSelectorIfPresent(node, GOOGLE_PASSWORD_CONFIRM_DIALOG_PRIMARY_SELECT);
 }
 
-function googlePasswordChanged(probe: GoogleLoginPageProbe): boolean {
+export function googlePasswordChanged(probe: GoogleLoginPageProbe): boolean {
+  if (String(probe.lastNavigationError ?? '').trim() !== '') {
+    return false;
+  }
+  if (
+    isGoogleIdentityVerificationRequired(probe) ||
+    isGoogleUnusualActivityRejected(probe) ||
+    googleMyAccountLoginEntry(probe)
+  ) {
+    return false;
+  }
+  switch (classifyGoogleLoginPage(probe)) {
+    case GOOGLE_LOGIN_PAGE.DISABLED:
+    case GOOGLE_LOGIN_PAGE.INVALID:
+    case GOOGLE_LOGIN_PAGE.IDENTITY_REJECTED:
+    case GOOGLE_LOGIN_PAGE.UNUSUAL_ACTIVITY:
+    case GOOGLE_LOGIN_PAGE.SOMETHING_WENT_WRONG:
+    case GOOGLE_LOGIN_PAGE.SERVICE_UNAVAILABLE:
+    case GOOGLE_LOGIN_PAGE.NAVIGATION_ERROR:
+    case GOOGLE_LOGIN_PAGE.PASSWORD_REJECTED:
+      return false;
+    default:
+      break;
+  }
   const path = googleLoginURLPath(probe.url);
   if (isGoogleMyAccountHost(probe.url) && path.startsWith('/security-checkup-welcome')) {
     return true;
   }
   const text = `${probe.title}\n${probe.text}`.toLowerCase();
-  if (
+  return (
     text.includes('password changed') ||
     text.includes('password updated') ||
     text.includes('your password was changed') ||
@@ -429,13 +454,6 @@ function googlePasswordChanged(probe: GoogleLoginPageProbe): boolean {
     text.includes('已更改您的密码') ||
     text.includes('密码已更新') ||
     text.includes('パスワードを変更しました')
-  ) {
-    return true;
-  }
-  return (
-    isGoogleMyAccountHost(probe.url) &&
-    !probe.passwordInput &&
-    !path.startsWith('/signinoptions/password')
   );
 }
 

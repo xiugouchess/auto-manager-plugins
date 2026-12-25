@@ -921,9 +921,12 @@ export const executeNexPublishResult = wrapNex(() => {
   persistentDataUpdate({ set: { [PERSISTENT_DATA_KEY_NEXBROWSER]: next } });
 
   appendLog('info', `NexIP 代理已保存，数量:${proxies.length}。`);
-  const lines = proxies.map(socks5URL);
-  if (lines.length > 0) {
-    appendLog('info', `SOCKS5:\n${lines.join('\n')}`);
+  for (const item of proxies) {
+    am.runtime.exportLine({ line: socks5URL(item) });
+  }
+  const redactedLines = proxies.map((item) => `socks5://${item.host}:${item.port}`);
+  if (redactedLines.length > 0) {
+    appendLog('info', `SOCKS5(已脱敏):\n${redactedLines.join('\n')}`);
   }
   return successOutcome();
 });

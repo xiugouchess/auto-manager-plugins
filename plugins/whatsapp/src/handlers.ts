@@ -1,6 +1,8 @@
 import { NodeOutcome, NodeRequest, outcomeComplete, outcomeFailed, outcomeSignal } from '@am/sdk';
 import {
   SMSUsageResult,
+  proxyReleaseLease,
+  proxyReleaseTask,
   runtimeSetLastProxy,
   runtimeSetPhoneVerification,
   runtimeSetRunProxy,
@@ -395,30 +397,49 @@ function executeComplete(task: TaskLike, nodeId: string): NodeOutcome {
     message = 'Whatsapp 注册登录失败';
   }
 
+  const cleanupErrors: string[] = [];
+
   if (data.smsAcquired) {
     const result: SMSUsageResult = failed ? 'failure' : 'success';
     try {
       smsReportUsage(data.smsLease.leaseId, result);
     } catch (err) {
-      const reportErr = errorMessageOf(err);
-      return outcomeFailed(
-        message ? `${message}; 上报短信手机号最终状态失败: ${reportErr}` : `上报短信手机号最终状态失败: ${reportErr}`,
-      );
+      cleanupErrors.push(`上报短信手机号最终状态失败: ${errorMessageOf(err)}`);
     }
   }
 
-  if (!failed) {
-    const proxyBinding = loadRuntimeProxy();
-    if (proxyBinding?.enabled) {
+  const proxyBinding = loadRuntimeProxy();
+  if (proxyBinding?.enabled) {
+    const workerId = String(task.runWorkerId ?? '').trim() || String(task.id ?? '').trim();
+    const executionId = String(task.executionId ?? '').trim();
+    const parentTaskId = String(task.parentTaskId ?? '').trim() || String(task.id ?? '').trim();
+
+    if (!failed) {
       try {
         runtimeSetLastProxy(proxyBinding as Record<string, unknown>);
       } catch (err) {
-        return outcomeFailed(`记录 Whatsapp 最后代理失败: ${errorMessageOf(err)}`);
+        cleanupErrors.push(`记录 Whatsapp 最后代理失败: ${errorMessageOf(err)}`);
+      }
+    }
+    try {
+      proxyReleaseLease(workerId);
+    } catch (err) {
+      cleanupErrors.push(`释放 Whatsapp 代理租约失败: ${errorMessageOf(err)}`);
+    }
+    if (executionId !== '' && executionId === parentTaskId) {
+      try {
+        proxyReleaseTask(workerId);
+      } catch (err) {
+        cleanupErrors.push(`释放 Whatsapp 任务代理失败: ${errorMessageOf(err)}`);
       }
     }
   }
 
   clearRegistrationRuntime();
+  if (cleanupErrors.length > 0) {
+    const joined = cleanupErrors.join('; ');
+    return outcomeFailed(message ? `${message}; ${joined}` : joined);
+  }
   if (failed) {
     return outcomeFailed(message);
   }

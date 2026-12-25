@@ -43,8 +43,8 @@ export function parseColabCallbackCode(
   }
   const expState = String(expectedState ?? '').trim();
   const gotState = (q.get('state') ?? '').trim();
-  if (expState && gotState && gotState !== expState) {
-    throw new Error('Colab OAuth state 不一致');
+  if (expState && gotState !== expState) {
+    throw new Error(gotState ? 'Colab OAuth state 不一致' : 'Colab OAuth 回调缺少 state 参数');
   }
   const code = (q.get('code') ?? '').trim();
   if (code) return code;

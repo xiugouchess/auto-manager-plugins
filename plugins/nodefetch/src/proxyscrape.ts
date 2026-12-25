@@ -29,6 +29,7 @@ import {
   PROXYSCRAPE_NODE_FETCH_FETCHED,
   PROXYSCRAPE_NODE_FETCH_PENDING,
   PROXYSCRAPE_REGISTRATION_PENDING,
+  PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION,
   PROXYSCRAPE_REGISTRATION_REGISTERED,
   RUNTIME_STATE_PROXYSCRAPE_REGISTRATION,
   TASK_TYPE_NODE_FETCH,
@@ -58,7 +59,6 @@ import {
   setStoredAccountBinding,
   setStoredBrowserNode,
   setStoredProxyBinding,
-  sha256Hex,
   successOutcome,
   taskExecutionID,
   taskLeaseID,
@@ -150,8 +150,11 @@ export function proxyScrapePasswordForAccount(account: {
   if (identity.replace(/:/g, '') === '') {
     throw new Error('ProxyScrape 注册账号身份为空');
   }
-  const hex = sha256Hex(`auto-manager/proxyscrape:${identity}`);
-  return `Ps${hex.slice(0, 16)}!9`;
+  const hex = String(am.crypto.randomBytes({ size: 16, encoding: 'hex' }).data ?? '');
+  if (!/^[0-9a-f]{20,}$/i.test(hex)) {
+    throw new Error('生成 ProxyScrape 随机密码失败');
+  }
+  return `Ps${hex.slice(0, 20)}!9`;
 }
 
 export function decodeHTMLEntitiesBasic(input: string): string {
@@ -319,7 +322,11 @@ function buildAccountPoolRequest(req: NodeRequest): Record<string, unknown> {
   }
   const values = rawFilters.map((v) => String(v).trim().toLowerCase()).filter(Boolean);
   for (const v of values) {
-    if (v !== PROXYSCRAPE_REGISTRATION_PENDING && v !== PROXYSCRAPE_REGISTRATION_REGISTERED) {
+    if (
+      v !== PROXYSCRAPE_REGISTRATION_PENDING &&
+      v !== PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION &&
+      v !== PROXYSCRAPE_REGISTRATION_REGISTERED
+    ) {
       throw new Error(`unsupported ProxyScrape registration status filter: ${v}`);
     }
   }
@@ -472,7 +479,7 @@ export const executeProxyScrapeRegister = wrapPS(() => {
   savePSRuntimeState(runState);
 
   setAccountPluginData({ pool: binding.account.pool, id: binding.account.id }, TASK_TYPE_NODE_FETCH, {
-    [ACCOUNT_FIELD_PROXYSCRAPE_REGISTRATION_STATUS]: PROXYSCRAPE_REGISTRATION_REGISTERED,
+    [ACCOUNT_FIELD_PROXYSCRAPE_REGISTRATION_STATUS]: PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION,
     [ACCOUNT_FIELD_PROXYSCRAPE_PASSWORD]: password,
     [ACCOUNT_FIELD_PROXYSCRAPE_NODE_FETCH_STATUS]: PROXYSCRAPE_NODE_FETCH_PENDING,
   });
@@ -608,6 +615,10 @@ export const executeProxyScrapeVerifyEmail = wrapPS((req) => {
     multipartBody,
     'ProxyScrape 验证邮箱',
   );
+
+  setAccountPluginData({ pool: binding.account.pool, id: binding.account.id }, TASK_TYPE_NODE_FETCH, {
+    [ACCOUNT_FIELD_PROXYSCRAPE_REGISTRATION_STATUS]: PROXYSCRAPE_REGISTRATION_REGISTERED,
+  });
 
   appendLog('info', 'ProxyScrape 邮箱验证已完成。');
   return successOutcome();

@@ -75,6 +75,7 @@ import {
   clearChatGPTSession,
   clearOAuthCallbackRetry,
   clearRegistrationCallbackUrl,
+  completeRegistrationSuccessOutcome,
   getChatGPTLoggedIn,
   getChatGPTSession,
   getEmailCodeRequestedAtMs,
@@ -87,7 +88,7 @@ import {
   getRegistrationCallbackUrl,
   getSelectedOAuthWorkspace,
   getWebSessionRestored,
-  markRegistrationRegistered,
+  maskVerificationCode,
   oauthCallbackRetryRequired,
   oauthWorkspaceCycleRequired,
   outcomeFromAction,
@@ -96,10 +97,8 @@ import {
   outcomeFromRegistrationAction,
   outcomeFromRegistrationLoginAction,
   outcomeFromRoutedAction,
-  persistChatGPTSessionAccountData,
   authPlatformConfigForTask,
   recordOAuthAuthorizationSuccess,
-  registrationFailureOutcome,
   registrationRetryRequired,
   runtimeAccount,
   runtimeAccountEmail,
@@ -1323,7 +1322,7 @@ export function protocolCheckOptimizedAccounts(
 // --- Email Verification ---
 
 function appendVerificationCodeSubmitLog(rt: OpenAIRuntimeSession, code: string, err?: unknown): void {
-  const displayCode = code.trim() || '-';
+  const displayCode = maskVerificationCode(code);
   if (!err || openAIRegistrationStatusFromError(err) === ACCOUNT_REGISTRATION_BANNED) {
     rt.appendLog('info', `提交验证码:${displayCode}，成功。`);
     return;
@@ -1550,7 +1549,7 @@ export function protocolSubmitEmailVerificationCode(
   const accountCfg = (rt.task.account ?? {}) as Record<string, unknown>;
   const timeoutSec = Number(accountCfg.emailCodeTimeoutSeconds ?? 120) || 120;
   const code = waitForEmailCode(rt, acc, getEmailCodeRequestedAtMs(rt), timeoutSec);
-  rt.appendProgressLog('email_code', 'info', `获取登录验证码成功:${code}。`);
+  rt.appendProgressLog('email_code', 'info', `获取登录验证码成功:${maskVerificationCode(code)}。`);
   const validateUrl = protocolAuthUrl('/api/accounts/email-otp/validate');
   const headers = authXHRHeaders(client, validateUrl, referer, 'application/json', 'application/json');
   if (sentinelPurpose.trim()) {
@@ -2688,61 +2687,41 @@ export function protocolRegistrationSuccessOutcome(
     v2Finalizer?: boolean;
   } = {},
 ): NodeOutcome {
-  const statusOutcomeFn = opts.statusOutcome ?? applyRegistrationStatusOutcome;
-  const finalStatus = getFinalRegistrationStatus(rt);
-  if (finalStatus.status && finalStatus.status !== 'registered') {
-    const out = statusOutcomeFn(rt, finalStatus.status, finalStatus.reason);
-    if (finalStatus.status === ACCOUNT_REGISTRATION_BANNED) {
-      out.signal = 'platform_account_state_ready';
-    }
-    return out;
-  }
-
-  let signal = '';
-  try {
-    completeRegistrationCallback(rt);
-    if (!getChatGPTLoggedIn(rt)) {
-      const client = rt.getProtocolClient('default');
-      if (client) {
-        signal = protocolCompleteRegistrationLoginLanding(
-          rt,
-          client,
-          Boolean(opts.fetchSessionAfterLoginWorkspace),
-        );
-        if (!signal) {
-          if (opts.v2Finalizer) {
-            protocolV2CompleteSignupFinalization(rt, client);
-          } else {
-            protocolCompleteSignupFinalization(rt, client);
+  return completeRegistrationSuccessOutcome(rt, {
+    statusOutcome: opts.statusOutcome,
+    runLanding: (sessionRt) => {
+      let signal = '';
+      completeRegistrationCallback(sessionRt);
+      if (!getChatGPTLoggedIn(sessionRt)) {
+        const client = sessionRt.getProtocolClient('default');
+        if (client) {
+          signal = protocolCompleteRegistrationLoginLanding(
+            sessionRt,
+            client,
+            Boolean(opts.fetchSessionAfterLoginWorkspace),
+          );
+          if (!signal) {
+            if (opts.v2Finalizer) {
+              protocolV2CompleteSignupFinalization(sessionRt, client);
+            } else {
+              protocolCompleteSignupFinalization(sessionRt, client);
+            }
+          }
+        }
+        if (!signal && !getChatGPTLoggedIn(sessionRt)) {
+          sessionRt.appendLog('info', '检查 ChatGPT 账号状态。');
+          if (client) protocolCheckOptimizedAccounts(sessionRt, client);
+          const p = client ? authPageForUrl(client.currentUrl()) : 'unknown';
+          if (p === 'add_phone' || p === 'phone_verification') {
+            signal = OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED;
           }
         }
       }
-      if (!signal && !getChatGPTLoggedIn(rt)) {
-        rt.appendLog('info', '检查 ChatGPT 账号状态。');
-        if (client) protocolCheckOptimizedAccounts(rt, client);
-        const p = client ? authPageForUrl(client.currentUrl()) : 'unknown';
-        if (p === 'add_phone' || p === 'phone_verification') {
-          signal = OPENAI_SIGNAL_PHONE_VERIFICATION_REQUIRED;
-        }
-      }
-    }
-  } catch (err) {
-    return registrationFailureOutcome(rt, err);
-  }
-
-  try {
-    ensureChatGPTSessionAccountData(rt);
-    persistChatGPTSessionAccountData(rt);
-    persistFreeRefreshDays(rt);
-    const updated = markRegistrationRegistered(rt);
-    if (updated) rt.appendLog('info', '账号状态已更新为已注册。');
-  } catch (err) {
-    return {
-      status: 'failed',
-      resultMessage: err instanceof Error ? err.message : String(err),
-    };
-  }
-  return { status: 'complete', ...(signal ? { signal } : {}) };
+      return signal;
+    },
+    ensureSession: ensureChatGPTSessionAccountData,
+    persistRefreshDays: persistFreeRefreshDays,
+  });
 }
 
 export function executeProtocolRegistrationSuccess(rt: OpenAIRuntimeSession): NodeOutcome {
@@ -3969,8 +3948,8 @@ export function executeProtocolPlatformCallbackVerification(rt: OpenAIRuntimeSes
     const platformAccountId = Number(resp.id ?? 0) || 0;
     setPlatformAccountId(rt, platformAccountId);
     clearOAuthCallbackRetry(rt);
-    const cycleRequired = oauthWorkspaceCycleRequired(rt, rt.task);
     recordOAuthAuthorizationSuccess(rt);
+    const cycleRequired = oauthWorkspaceCycleRequired(rt, rt.task);
     if (cycleRequired) {
       return outcomeFromRoutedAction(rt, actionComplete(OPENAI_SIGNAL_OAUTH_WORKSPACE_CYCLE_DETECTED));
     }

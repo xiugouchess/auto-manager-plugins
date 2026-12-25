@@ -62,8 +62,8 @@ export function parseAntigravityCallbackCode(
   );
   const expState = String(expectedState ?? '').trim();
   const gotState = (parsed.searchParams.get('state') ?? '').trim();
-  if (expState && gotState && gotState !== expState) {
-    throw new Error('反重力 OAuth state 不一致');
+  if (expState && gotState !== expState) {
+    throw new Error(gotState ? '反重力 OAuth state 不一致' : '反重力 OAuth 回调缺少 state 参数');
   }
   if (code) return code;
   const match = AUTH_CODE_PATTERN.exec(pageText ?? '');

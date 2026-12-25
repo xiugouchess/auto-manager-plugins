@@ -1230,13 +1230,73 @@ export function parseGoogleFamilyJoinedAt(raw: string): Date | null {
   const ymdhm = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(trimmed);
   if (ymdhm) {
     const year = Number(ymdhm[1]);
-    const month = Number(ymdhm[2]) - 1;
+    const month = Number(ymdhm[2]);
     const day = Number(ymdhm[3]);
     const hour = Number(ymdhm[4] ?? 0);
     const min = Number(ymdhm[5] ?? 0);
     const sec = Number(ymdhm[6] ?? 0);
-    const d = new Date(year, month, day, hour, min, sec);
-    if (!Number.isNaN(d.getTime())) return d;
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 31 ||
+      hour < 0 ||
+      hour > 23 ||
+      min < 0 ||
+      min > 59 ||
+      sec < 0 ||
+      sec > 59
+    ) {
+      return null;
+    }
+    const d = new Date(year, month - 1, day, hour, min, sec);
+    if (
+      Number.isNaN(d.getTime()) ||
+      d.getFullYear() !== year ||
+      d.getMonth() !== month - 1 ||
+      d.getDate() !== day ||
+      d.getHours() !== hour ||
+      d.getMinutes() !== min ||
+      d.getSeconds() !== sec
+    ) {
+      return null;
+    }
+    return d;
+  }
+  const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(trimmed);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    const hour = Number(isoPrefix[4] ?? 0);
+    const min = Number(isoPrefix[5] ?? 0);
+    const sec = Number(isoPrefix[6] ?? 0);
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 31 ||
+      hour < 0 ||
+      hour > 23 ||
+      min < 0 ||
+      min > 59 ||
+      sec < 0 ||
+      sec > 59
+    ) {
+      return null;
+    }
+    const check = new Date(Date.UTC(year, month - 1, day, hour, min, sec));
+    if (
+      Number.isNaN(check.getTime()) ||
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day ||
+      check.getUTCHours() !== hour ||
+      check.getUTCMinutes() !== min ||
+      check.getUTCSeconds() !== sec
+    ) {
+      return null;
+    }
   }
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : parsed;

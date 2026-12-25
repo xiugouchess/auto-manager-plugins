@@ -26,18 +26,21 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 
 ### 信号流转
 - **常规流转**：除终止节点外，所有节点输出默认信号 `default` 顺延推进下一节点；任何节点抛出错误时，由统一错误包装器捕获并输出 `failed` 信号（`resultCode = "failure"`），跳过剩余业务节点直接进入收尾节点 `complete` 释放资源并标为流程失败。
+- **待激活续跑分支**：当账号侧载字段 `internRegistrationStatus` 为 `pending_activation`（且具备 `internSsoUid`、`internPassword` 与 `internRegistrationRequestedAtUnixMilli`）时，`initialize` 输出 `pending_activation` 信号，跳过 `open-register`、`register` 两个节点并直接进入 `read-activation`（若当前页非 SSO 同源，`activate` 会先打开注册页对齐 origin）。
 - **已注册/待登录跳过分支**：当账号侧载字段 `internRegistrationStatus` 为 `pending_login` 或 `registered` 时，`initialize` 输出 `already_registered` 信号，跳过 `open-register`、`register`、`read-activation`、`activate` 四个节点并直接进入 `open-login`。
 - **IP 注册配额触顶分支**：当 `register` 节点收到 OpenXLab SSO 业务码 `B0000`（出口 IP 累计配额触顶）时，记录配额阻断状态，输出 `quota_blocked` 信号并携带结果码 `quota_blocked` 跳过剩余业务节点直接进入 `complete` 单独统计（不记为账号 `failed`）。
 
 ### 账号侧载字段（`pluginId = "intern"`）
 支持邮箱池：`outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud`。
-- `internRegistrationStatus`（默认显示，`badge`）：`pending`（未注册）、`pending_login`（待登录）、`registered`（已注册）、`failed`（注册失败）
+- `internRegistrationStatus`（默认显示，`badge`）：`pending`（未注册）、`pending_activation`（待激活）、`pending_login`（待登录）、`registered`（已注册）、`failed`（注册失败）
 - `internApiKey`（默认显示，`password`）：Discovery 平台创建的明文 API Key
 - `internUsername`：OpenXLab 用户名（截取邮箱 `@` 前缀最多 10 个字符）
 - `internPassword`（`password`）：随机生成的 12 位高强度登录密码
 - `internSsoUid`：OpenXLab SSO 唯一用户 ID
 - `internJwt`（`password`）：经服务端校验通过的 `uaa-token` JWT
 - `internKeyId`：API Key 标识 ID
+- `internKeyIdempotencyKey`（默认隐藏）：创建 API Key 前预落盘的 UUID v4 幂等键，在 `persist-account` 保存成功后清零
+- `internRegistrationRequestedAtUnixMilli`（默认隐藏）：注册提交时间戳（毫秒，供 `pending_activation` 续跑校验激活邮件时效）
 - `internRegisteredAtUnixMilli`：激活完成时间戳（毫秒）
 - `proxySource` / `proxyIdentity`：注册完成时绑定的代理来源与出口标识（用于粘性代理回溯）
 
@@ -49,7 +52,7 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 - **账号 (`account`)**：支持 `outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud` 与 `manual`（手动填写）；默认 `outlook`，`emailCodeTimeoutSeconds` 默认 `90` 秒。
 - **Intern 状态筛选 (`intern_status_filter`)**：仅非手动、非自动生成模式下显示，包含：
   - `module.statusFilterMode`：`include`（正向，默认） / `exclude`（反向）
-  - `module.internRegistrationStatusFilters`：多选侧载注册状态，默认 `["pending", "pending_login"]`，以便一次任务既注册新号也接续此前激活后待登录的账号。
+  - `module.internRegistrationStatusFilters`：多选侧载注册状态，默认 `["pending", "pending_activation", "pending_login"]`，以便一次任务既注册新号也接续待激活与待登录的账号。
 - **代理设置 (`proxy`)**：通用代理配置块；若配置了代理，初始化阶段会预校验 `sso.openxlab.org.cn/login`、`discovery.intern-ai.org.cn/token-plan/home` 以及微信登录脚本域名 `res.wx.qq.com` 的连通性，并支持基于 `proxyIdentity` 的粘性恢复。
 
 ### 依赖能力与运行约束

@@ -10,9 +10,15 @@ import {
   runtimeSleep,
 } from '@am/compat';
 import {
+  ACCOUNT_FIELD_PASSWORD,
+  ACCOUNT_FIELD_REGISTRATION_STATUS,
+  ACCOUNT_FIELD_REGISTRATION_TIME,
+  ACCOUNT_FIELD_SSO,
   ACCOUNT_REGISTRATION_NO_MAIL,
   ACCOUNT_REGISTRATION_PENDING,
-  ACCOUNT_REGISTRATION_REGISTERED,
+  ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+  SIGNAL_PENDING_AUTHORIZATION,
+  TASK_TYPE_GROK,
 } from '../contract.ts';
 import { GrokEmailCodeTimeoutError, waitForGrokEmailCode } from '../email.ts';
 import {
@@ -325,6 +331,24 @@ export function browserInitialize(req: NodeRequest): NodeOutcome {
   setStoredWebSession({ key: resolvedKey, mode: resolvedMode });
   setStoredHasProtocol(false);
 
+  const pluginData = (binding.account.pluginData?.[TASK_TYPE_GROK] ?? {}) as Record<string, string>;
+  const existingStatus = String(pluginData[ACCOUNT_FIELD_REGISTRATION_STATUS] ?? '').trim();
+  const existingSso = String(pluginData[ACCOUNT_FIELD_SSO] ?? '').trim();
+  if (existingStatus === ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION && existingSso) {
+    const existingPassword = String(pluginData[ACCOUNT_FIELD_PASSWORD] ?? '').trim();
+    const existingRegTime =
+      String(pluginData[ACCOUNT_FIELD_REGISTRATION_TIME] ?? '').trim() ||
+      grokRegistrationTime(getGrokNow());
+    saveGrokRegistrationRuntimeState({
+      sso: existingSso,
+      password: existingPassword,
+      registrationTime: existingRegTime,
+      registrationStatus: ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+    });
+    appendLog('info', '账号处于待授权状态且已有 SSO，跳过注册直接进入平台授权。');
+    return { status: 'complete', signal: SIGNAL_PENDING_AUTHORIZATION };
+  }
+
   const { givenName, familyName } = randomProfile();
   const password = randomPassword();
   saveGrokRegistrationRuntimeState({
@@ -596,9 +620,9 @@ export function browserSubmitProfile(req: NodeRequest): NodeOutcome {
 
   const sso = waitGrokBrowserSSO(node, grokSnapshotSSO(previous), timeoutSeconds);
   runState.sso = sso;
-  runState.registrationStatus = ACCOUNT_REGISTRATION_REGISTERED;
+  runState.registrationStatus = ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION;
   runState.registrationTime = grokRegistrationTime(getGrokNow());
   saveGrokRegistrationRuntimeState(runState);
-  appendLog('info', '注册资料已提交。');
+  appendLog('info', '注册资料已提交，等待平台授权。');
   return successOutcome();
 }

@@ -35,6 +35,7 @@ export const ACCOUNT_FIELD_PROXYSCRAPE_PASSWORD = 'proxyscrapePassword';
 export const ACCOUNT_FIELD_PROXYSCRAPE_NODE_FETCH_STATUS = 'proxyscrapeNodeFetchStatus';
 
 export const PROXYSCRAPE_REGISTRATION_PENDING = 'pending';
+export const PROXYSCRAPE_REGISTRATION_PENDING_VERIFICATION = 'pending_verification';
 export const PROXYSCRAPE_REGISTRATION_REGISTERED = 'registered';
 export const PROXYSCRAPE_NODE_FETCH_PENDING = 'pending';
 export const PROXYSCRAPE_NODE_FETCH_FETCHED = 'fetched';

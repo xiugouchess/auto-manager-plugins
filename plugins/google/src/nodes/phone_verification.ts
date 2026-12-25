@@ -277,11 +277,65 @@ export function resolveGoogleRuntimeAccountPhone(): { phoneNumber: string; phone
   return { phoneNumber, phoneCodeURL };
 }
 
+export const MAX_GOOGLE_SMS_PHONE_ATTEMPTS = 3;
+export const GOOGLE_NEW_PHONE_TOTAL_TIMEOUT_MS = 5 * 60_000;
+
+export function checkGoogleNewPhoneLoopGuard(
+  attempts: number,
+  startedAtMs: number,
+  nowMs: number,
+  maxAttempts = MAX_GOOGLE_SMS_PHONE_ATTEMPTS,
+  totalTimeoutMs = GOOGLE_NEW_PHONE_TOTAL_TIMEOUT_MS,
+): { stop: boolean; reason?: string } {
+  if (attempts >= maxAttempts) {
+    return {
+      stop: true,
+      reason: `已达到 Google 新手机号最大更换次数（${maxAttempts}）`,
+    };
+  }
+  if (nowMs - startedAtMs >= totalTimeoutMs) {
+    return {
+      stop: true,
+      reason: `Google 新手机号验证总耗时超时（${Math.round(totalTimeoutMs / 1000)}s）`,
+    };
+  }
+  return { stop: false };
+}
+
+export function isGooglePhoneLandingFailurePage(page: string): boolean {
+  switch (page) {
+    case GOOGLE_LOGIN_PAGE.NAVIGATION_ERROR:
+    case GOOGLE_LOGIN_PAGE.SOMETHING_WENT_WRONG:
+    case GOOGLE_LOGIN_PAGE.SERVICE_UNAVAILABLE:
+    case GOOGLE_LOGIN_PAGE.DISABLED:
+    case GOOGLE_LOGIN_PAGE.INVALID:
+    case GOOGLE_LOGIN_PAGE.UNUSUAL_ACTIVITY:
+    case GOOGLE_LOGIN_PAGE.IDENTITY_REJECTED:
+    case GOOGLE_LOGIN_PAGE.PASSWORD_REJECTED:
+    case GOOGLE_LOGIN_PAGE.PHONE_RATE_LIMITED:
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
   if (!isGoogleSmsEnabled()) {
     throw new Error('未配置短信能力');
   }
+  const startedAtMs = runtimeNow().unixMs;
+  let attempts = 0;
+  let lastErr: Error | null = null;
+
   while (true) {
+    const startGuard = checkGoogleNewPhoneLoopGuard(attempts, startedAtMs, runtimeNow().unixMs);
+    if (startGuard.stop) {
+      throw lastErr
+        ? new Error(`${startGuard.reason}: ${errorMessage(lastErr)}`)
+        : new Error(startGuard.reason || 'Google 新手机号验证已终止');
+    }
+    attempts++;
+
     prepareGooglePhoneNumberInput(node);
     const lease: SMSLease = acquireGoogleSmsPhone();
     const leaseId = String(lease.leaseId ?? lease.id ?? '').trim();
@@ -325,6 +379,11 @@ export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
         const usage: SMSUsageResult = isGooglePhoneRejectedError(err) ? 'rejected' : 'failure';
         reportPhoneSafe(leaseId, usage);
         if (!googlePhoneNeedsReplacement(err)) throw err;
+        lastErr = err instanceof Error ? err : new Error(errorMessage(err));
+        const guard = checkGoogleNewPhoneLoopGuard(attempts, startedAtMs, runtimeNow().unixMs);
+        if (guard.stop) {
+          throw new Error(`${guard.reason}: ${errorMessage(lastErr)}`);
+        }
         try {
           recoverGoogleNewPhonePage(node);
         } catch (recoveryErr) {
@@ -335,14 +394,16 @@ export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
       }
 
       if (!codeRequired) {
+        let landedFailure = false;
         try {
           const landed = probeGoogleLoginPage(node);
-          if (classifyGoogleLoginPage(landed) === GOOGLE_LOGIN_PAGE.SOMETHING_WENT_WRONG) {
-            reportPhoneSafe(leaseId, 'failure');
-            return true;
-          }
+          landedFailure = isGooglePhoneLandingFailurePage(classifyGoogleLoginPage(landed));
         } catch {
           // ignore
+        }
+        if (landedFailure) {
+          reportPhoneSafe(leaseId, 'failure');
+          return true;
         }
         reportPhoneSafe(leaseId, 'success');
         appendLog('info', 'Google 新手机号验证已完成。');
@@ -357,6 +418,11 @@ export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
         const pollErr = new Error(`获取 Google 手机验证码失败: ${errorMessage(err)}`);
         reportPhoneSafe(leaseId, 'failure');
         if (!googlePhoneNeedsReplacement(pollErr)) throw pollErr;
+        lastErr = pollErr;
+        const guard = checkGoogleNewPhoneLoopGuard(attempts, startedAtMs, runtimeNow().unixMs);
+        if (guard.stop) {
+          throw new Error(`${guard.reason}: ${errorMessage(lastErr)}`);
+        }
         try {
           recoverGoogleNewPhonePage(node);
         } catch (recoveryErr) {
@@ -389,6 +455,11 @@ export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
       } catch (err) {
         reportPhoneSafe(leaseId, 'failure');
         if (!googlePhoneNeedsReplacement(err)) throw err;
+        lastErr = err instanceof Error ? err : new Error(errorMessage(err));
+        const guard = checkGoogleNewPhoneLoopGuard(attempts, startedAtMs, runtimeNow().unixMs);
+        if (guard.stop) {
+          throw new Error(`${guard.reason}: ${errorMessage(lastErr)}`);
+        }
         try {
           recoverGoogleNewPhonePage(node);
         } catch (recoveryErr) {
@@ -413,6 +484,17 @@ export function verifyGoogleNewPhoneWithRuntime(node: ControlNode): boolean {
         break;
       }
 
+      let landedFailure = false;
+      try {
+        const landed = probeGoogleLoginPage(node);
+        landedFailure = isGooglePhoneLandingFailurePage(classifyGoogleLoginPage(landed));
+      } catch {
+        // ignore
+      }
+      if (landedFailure) {
+        reportPhoneSafe(leaseId, 'failure');
+        return true;
+      }
       reportPhoneSafe(leaseId, 'success');
       appendLog('info', 'Google 新手机号及短信验证码验证已完成。');
       return true;
@@ -659,6 +741,11 @@ export function waitGooglePhoneNumberResultWithPriorError(
         );
         return BROWSER_TRANSITION_REACHED;
       }
+      const navErr = probe.lastNavigationError.trim();
+      if (navErr !== '') {
+        terminalErr = new Error(`Google 手机验证页面导航失败: ${navErr}`);
+        return BROWSER_TRANSITION_REACHED;
+      }
       if (googlePhoneVerificationCodePage(probe, previousURL) || googlePhoneResultPageReady(probe)) {
         return BROWSER_TRANSITION_REACHED;
       }
@@ -717,6 +804,11 @@ export function waitGooglePhoneCodeResultOutcome(
         }
         return BROWSER_TRANSITION_PENDING;
       }
+      const navErr = probe.lastNavigationError.trim();
+      if (navErr !== '') {
+        terminalErr = new Error(`Google 手机验证码提交后页面导航失败: ${navErr}`);
+        return BROWSER_TRANSITION_REACHED;
+      }
       if (googlePhoneCodeReturnedToNewPhone(probe, previousURL) || googlePhoneResultPageReady(probe)) {
         return BROWSER_TRANSITION_REACHED;
       }
@@ -730,7 +822,7 @@ export function waitGooglePhoneCodeResultOutcome(
   return googlePhoneCodeReturnedToNewPhone(res.observation, previousURL) ? 'repeat_phone' : 'complete';
 }
 
-function googlePhoneResultPageReady(probe: GoogleLoginPageProbe): boolean {
+export function googlePhoneResultPageReady(probe: GoogleLoginPageProbe): boolean {
   if (isGoogleGCPVerificationComplete(probe)) return true;
   if (probe.lastNavigationError.trim() === '' && isGoogleYouTubeHost(probe.url)) return true;
   switch (classifyGoogleLoginPage(probe)) {
@@ -738,6 +830,7 @@ function googlePhoneResultPageReady(probe: GoogleLoginPageProbe): boolean {
     case GOOGLE_LOGIN_PAGE.NEW_PHONE:
     case GOOGLE_LOGIN_PAGE.ORIGINAL_PHONE:
     case GOOGLE_LOGIN_PAGE.BOUND_PHONE:
+    case GOOGLE_LOGIN_PAGE.NAVIGATION_ERROR:
       return false;
     default:
       return true;

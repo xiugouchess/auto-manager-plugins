@@ -274,6 +274,8 @@ test('workflow happy path executes initialize through complete and reports succe
         lastProxies.push(req);
         return {};
       },
+      'proxy.releaseLease': () => ({}),
+      'proxy.releaseTask': () => ({}),
       'runtime.setPhoneVerification': (req) => {
         phoneVerifications.push({
           phone: String((req as { phoneNumber?: string; phone?: string }).phoneNumber ?? (req as { phone?: string }).phone ?? ''),
@@ -331,6 +333,7 @@ test('workflow happy path executes initialize through complete and reports succe
     { phone: '+14155550100', code: '654321' },
   ]);
   assert.equal(state.get(RUNTIME_STATE_REGISTRATION), '');
+  assert.equal(state.get('whatsapp.runtime.proxy'), '');
 });
 
 test('submit-phone retries short sms cooldown (<180s) via runtime.sleep and emits phone_rejected on block', async () => {

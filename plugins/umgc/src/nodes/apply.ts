@@ -324,8 +324,8 @@ export function nextInterestAttempt(
   attempt: number,
   retry: UMGCInterestRetry,
 ): { nextAttempt: number; canRetry: boolean } {
-  if (retry !== 'identity') {
-    return { nextAttempt: attempt, canRetry: true };
+  if (!retry) {
+    return { nextAttempt: attempt, canRetry: false };
   }
   const nextAttempt = attempt + 1;
   return { nextAttempt, canRetry: nextAttempt <= UMGC_INTEREST_SUBMIT_ATTEMPTS };
@@ -890,7 +890,11 @@ export function submitInterest(
       outcomeTr.observation === 'recaptcha' ? 'recaptcha' : 'identity';
     const next = nextInterestAttempt(attempt, retryKind);
     if (!next.canRetry) {
-      throw new Error(`UMGC 申请首页表单连续 ${UMGC_INTEREST_SUBMIT_ATTEMPTS} 次被门户拒收`);
+      throw new Error(
+        retryKind === 'recaptcha'
+          ? `UMGC 申请首页表单连续 ${UMGC_INTEREST_SUBMIT_ATTEMPTS} 次 reCAPTCHA 校验失败`
+          : `UMGC 申请首页表单连续 ${UMGC_INTEREST_SUBMIT_ATTEMPTS} 次身份信息被门户拒收`,
+      );
     }
     attempt = next.nextAttempt;
     if (retryKind === 'recaptcha') {

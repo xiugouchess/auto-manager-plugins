@@ -88,7 +88,9 @@ export function umgcSenderMatches(rawFrom: string): boolean {
   ) {
     return true;
   }
-  return localPart.includes(`=${UMGC_VERIFICATION_SENDER_DOMAIN}`);
+  const isSalesforceBounce =
+    domain === 'bnc.salesforce.com' || domain.endsWith('.bnc.salesforce.com');
+  return isSalesforceBounce && /(?:^|[^a-z0-9._-])[^=]+=umgc\.edu(?:__|$)/i.test(localPart);
 }
 
 export function umgcSubjectMatches(subject: string): boolean {

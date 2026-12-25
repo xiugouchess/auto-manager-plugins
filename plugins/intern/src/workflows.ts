@@ -35,6 +35,7 @@ import {
   NODE_RESULT_QUOTA_BLOCKED,
   NODE_SUBMIT_LOGIN,
   SIGNAL_ALREADY_REGISTERED,
+  SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
   WORKFLOW_REGISTRATION,
 } from './contract.ts';
@@ -90,6 +91,13 @@ function buildRegistrationTransitions(): FlowTransition[] {
       },
     );
   }
+  edges.push({
+    from: NODE_INITIALIZE,
+    signal: SIGNAL_PENDING_ACTIVATION,
+    intent: 'jump',
+    to: NODE_READ_ACTIVATION,
+    skipNodeIds: [NODE_OPEN_REGISTER, NODE_REGISTER],
+  });
   edges.push({
     from: NODE_INITIALIZE,
     signal: SIGNAL_ALREADY_REGISTERED,

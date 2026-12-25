@@ -33,6 +33,7 @@ import {
   ACCOUNT_REGISTRATION_FAILED,
   ACCOUNT_REGISTRATION_NO_MAIL,
   ACCOUNT_REGISTRATION_PENDING,
+  ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
   ACCOUNT_REGISTRATION_REGISTERED,
   MODULE_GROK,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
@@ -92,12 +93,14 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: true,
       valueLabels: {
         [ACCOUNT_REGISTRATION_PENDING]: '未注册',
+        [ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION]: '待授权',
         [ACCOUNT_REGISTRATION_REGISTERED]: '已注册',
         [ACCOUNT_REGISTRATION_FAILED]: '失败',
         [ACCOUNT_REGISTRATION_NO_MAIL]: '无法收件',
       },
       valueOrder: [
         ACCOUNT_REGISTRATION_PENDING,
+        ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
         ACCOUNT_REGISTRATION_REGISTERED,
         ACCOUNT_REGISTRATION_NO_MAIL,
         ACCOUNT_REGISTRATION_FAILED,
@@ -106,6 +109,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
         type: 'badge',
         valueTones: {
           [ACCOUNT_REGISTRATION_PENDING]: 'muted',
+          [ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION]: 'warning',
           [ACCOUNT_REGISTRATION_REGISTERED]: 'success',
           [ACCOUNT_REGISTRATION_NO_MAIL]: 'warning',
           [ACCOUNT_REGISTRATION_FAILED]: 'danger',
@@ -432,7 +436,10 @@ export function defaultConfig(): TaskConfig {
       [MODULE_SETTING_AUTH_PLATFORM_ADMIN_KEY]: '',
       [MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS]: DEFAULT_VERIFICATION_TIMEOUT,
       [MODULE_SETTING_STATUS_FILTER_MODE]: 'include',
-      [MODULE_SETTING_REGISTRATION_STATUS_FILTERS]: [ACCOUNT_REGISTRATION_PENDING],
+      [MODULE_SETTING_REGISTRATION_STATUS_FILTERS]: [
+        ACCOUNT_REGISTRATION_PENDING,
+        ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION,
+      ],
     },
     account: {
       source: POOL.OUTLOOK,
@@ -475,10 +482,17 @@ function normalizeModule(input: unknown): Record<string, unknown> {
     return result;
   }
   const raw = input as Record<string, unknown>;
-  let verificationTimeout = raw[MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS];
-  const normalized = moduleInt(raw, MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS);
-  if (normalized > 0) {
-    verificationTimeout = normalized;
+  const rawTimeout = raw[MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS];
+  let verificationTimeout: unknown = rawTimeout;
+  if (rawTimeout === undefined || rawTimeout === null || (typeof rawTimeout === 'string' && rawTimeout.trim() === '')) {
+    verificationTimeout = DEFAULT_VERIFICATION_TIMEOUT;
+  } else if (typeof rawTimeout === 'number' && Number.isInteger(rawTimeout) && rawTimeout > 0) {
+    verificationTimeout = rawTimeout;
+  } else if (typeof rawTimeout === 'string' && /^\d+$/.test(rawTimeout.trim())) {
+    const parsed = Number.parseInt(rawTimeout.trim(), 10);
+    if (parsed > 0) {
+      verificationTimeout = parsed;
+    }
   }
   result[MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS] = verificationTimeout;
   const authPlatform = String(raw[MODULE_SETTING_AUTH_PLATFORM] ?? PLATFORM_CODEX2API).trim().toLowerCase();
@@ -569,6 +583,7 @@ function validateGrokStatusFilterConfig(values: Record<string, unknown>): void {
     for (const value of filterValue as string[]) {
       if (
         value !== ACCOUNT_REGISTRATION_PENDING &&
+        value !== ACCOUNT_REGISTRATION_PENDING_AUTHORIZATION &&
         value !== ACCOUNT_REGISTRATION_REGISTERED &&
         value !== ACCOUNT_REGISTRATION_FAILED &&
         value !== ACCOUNT_REGISTRATION_NO_MAIL
@@ -576,6 +591,13 @@ function validateGrokStatusFilterConfig(values: Record<string, unknown>): void {
         throw new Error(`unsupported Grok registration status filter: ${value}`);
       }
     }
+  }
+}
+
+function validateGrokVerificationTimeoutConfig(mod: Record<string, unknown>): void {
+  const raw = mod[MODULE_SETTING_VERIFICATION_TIMEOUT_SECONDS];
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 600) {
+    throw new Error('Grok 验证等待秒数必须是 1 到 600 之间的整数');
   }
 }
 
@@ -613,6 +635,7 @@ export function validateConfig(rawConfig: unknown): void {
     return;
   }
   validateGrokStatusFilterConfig(mod as Record<string, unknown>);
+  validateGrokVerificationTimeoutConfig(mod as Record<string, unknown>);
   validateGrokAuthPlatformConfig(mod as Record<string, unknown>);
 }
 

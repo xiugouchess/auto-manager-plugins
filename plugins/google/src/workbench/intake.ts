@@ -211,7 +211,6 @@ function ensureIntakeSiteTask(doc: IntakeSiteAccountDoc): StoredTaskRecord {
     workflow: WORKFLOW_PROTOCOL_LOGIN,
     executionRange: 'full',
     executionMode: 'auto',
-    webSession: { persistenceMode: 'task' },
   });
   const created = tasksCreateTask({
     name: taskName,

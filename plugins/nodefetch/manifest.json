@@ -17,7 +17,8 @@
     "webSession",
     "persistentData",
     "runtime",
-    "nexbrowser"
+    "nexbrowser",
+    "crypto"
   ],
   "hooks": {
     "tickIntervalSeconds": 0,

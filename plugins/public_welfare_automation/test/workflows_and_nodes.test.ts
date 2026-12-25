@@ -1546,4 +1546,34 @@ describe('public_welfare_automation workflows and pure logic', () => {
     assert.throws(() => taskExecutionId({ executionId: 12 } as never), /missing required task identity: executionId/);
     assert.throws(() => parentTaskId({} as never), /missing required task identity: parentTaskId/);
   });
+
+  it('classifies New API refresh session rejections for 401 and HTTP 200 success=false only', async () => {
+    const { NewAPIRefreshSessionError, isNewAPIRefreshSessionRejected, newAPIRefreshSession } =
+      await import('../src/nodes/newapi_client.ts');
+    assert.equal(isNewAPIRefreshSessionRejected(new NewAPIRefreshSessionError(401, 'unauth')), true);
+    assert.equal(isNewAPIRefreshSessionRejected(new NewAPIRefreshSessionError(200, 'expired', true)), true);
+    assert.equal(isNewAPIRefreshSessionRejected(new NewAPIRefreshSessionError(0, 'timeout', false)), false);
+    assert.equal(isNewAPIRefreshSessionRejected(new NewAPIRefreshSessionError(502, 'bad gateway', false)), false);
+    assert.equal(isNewAPIRefreshSessionRejected(new NewAPIRefreshSessionError(200, 'invalid JSON', false)), false);
+
+    await withMockAm(
+      {
+        'browser.fetchJSON': () => ({
+          statusCode: 200,
+          statusText: 'OK',
+          text: JSON.stringify({ success: false, message: 'session revoked' }),
+        }),
+      },
+      () => {
+        let caught: unknown;
+        try {
+          newAPIRefreshSession({ id: 'bn-1' }, 'https://example.test/api/user/refresh');
+        } catch (err) {
+          caught = err;
+        }
+        assert.equal(isNewAPIRefreshSessionRejected(caught), true);
+        assert.match(String((caught as Error).message), /session revoked/);
+      },
+    );
+  });
 });

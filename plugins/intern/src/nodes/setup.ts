@@ -22,19 +22,23 @@ import {
   DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
 } from '../config.ts';
 import {
+  ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
   ACCOUNT_FIELD_PASSWORD,
   ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI,
+  ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI,
   ACCOUNT_FIELD_REGISTRATION_STATUS,
   ACCOUNT_FIELD_SSO_UID,
   ACCOUNT_FIELD_USERNAME,
   INTERN_REGISTRATION_FAILED,
   INTERN_REGISTRATION_PENDING,
+  INTERN_REGISTRATION_PENDING_ACTIVATION,
   INTERN_REGISTRATION_PENDING_LOGIN,
   INTERN_REGISTRATION_REGISTERED,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_STATUS_FILTER_MODE,
   NODE_RESULT_QUOTA_BLOCKED,
   SIGNAL_ALREADY_REGISTERED,
+  SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
   TASK_TYPE_INTERN,
 } from '../contract.ts';
@@ -47,7 +51,9 @@ import {
   appendProgressLog,
   clearRuntimeState,
   documentAtOrigin,
+  getBrowserState,
   getStoredAccount,
+  isDeadlineError,
   loadState,
   numField,
   openPage,
@@ -79,9 +85,28 @@ function accountPluginDataMap(account: { pluginData?: Record<string, Record<stri
   return account.pluginData?.[TASK_TYPE_INTERN] ?? {};
 }
 
+export function accountNeedsActivationOnly(data: Record<string, string> | undefined): boolean {
+  const status = String(data?.[ACCOUNT_FIELD_REGISTRATION_STATUS] ?? '').trim();
+  return status === INTERN_REGISTRATION_PENDING_ACTIVATION;
+}
+
 export function accountNeedsLoginOnly(data: Record<string, string> | undefined): boolean {
   const status = String(data?.[ACCOUNT_FIELD_REGISTRATION_STATUS] ?? '').trim();
   return status === INTERN_REGISTRATION_REGISTERED || status === INTERN_REGISTRATION_PENDING_LOGIN;
+}
+
+const PERMANENT_MAIL_ERROR_CODES = [
+  'ACCOUNT_MAIL_UNAVAILABLE',
+  'CAPABILITY_DENIED',
+  'CAPABILITY_UNAVAILABLE',
+];
+
+export function isPermanentMailError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const haystack = `${code} ${msg}`.toUpperCase();
+  return PERMANENT_MAIL_ERROR_CODES.some((marker) => haystack.includes(marker));
 }
 
 export function saveAccountPluginData(
@@ -141,6 +166,7 @@ function registrationStatusFilterValues(task: TaskDescriptor): string[] {
     if (!val) continue;
     if (
       val !== INTERN_REGISTRATION_PENDING &&
+      val !== INTERN_REGISTRATION_PENDING_ACTIVATION &&
       val !== INTERN_REGISTRATION_PENDING_LOGIN &&
       val !== INTERN_REGISTRATION_REGISTERED &&
       val !== INTERN_REGISTRATION_FAILED
@@ -271,7 +297,29 @@ export function initialize(req: NodeRequest): NodeOutcome {
 
   const pluginData = accountPluginDataMap(binding.account);
   const state: RegistrationState = { accountEmail: binding.account.email };
-  if (accountNeedsLoginOnly(pluginData)) {
+  const storedIdempotencyKey = String(pluginData[ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY] ?? '').trim();
+  if (storedIdempotencyKey) {
+    state.createKeyIdempotencyKey = storedIdempotencyKey;
+  }
+  if (accountNeedsActivationOnly(pluginData)) {
+    state.pendingActivation = true;
+    state.username = String(pluginData[ACCOUNT_FIELD_USERNAME] ?? '').trim();
+    state.password = String(pluginData[ACCOUNT_FIELD_PASSWORD] ?? '').trim();
+    state.ssoUid = String(pluginData[ACCOUNT_FIELD_SSO_UID] ?? '').trim();
+    const rawRequestedAt = String(
+      pluginData[ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI] ?? '',
+    ).trim();
+    const parsedRequestedAt = Number.parseInt(rawRequestedAt, 10);
+    if (Number.isFinite(parsedRequestedAt) && parsedRequestedAt > 0) {
+      state.registrationRequestedAtUnixMilli = parsedRequestedAt;
+    }
+    if (!state.ssoUid || !state.password) {
+      throw new Error(`账号 ${binding.account.email} 处于待激活状态，但侧载缺少 ssoUid 或密码，无法续跑激活`);
+    }
+    if (!state.registrationRequestedAtUnixMilli || state.registrationRequestedAtUnixMilli <= 0) {
+      throw new Error(`账号 ${binding.account.email} 处于待激活状态，但侧载缺少注册提交时间，无法判断激活邮件`);
+    }
+  } else if (accountNeedsLoginOnly(pluginData)) {
     state.alreadyRegistered = true;
     state.username = String(pluginData[ACCOUNT_FIELD_USERNAME] ?? '').trim();
     state.password = String(pluginData[ACCOUNT_FIELD_PASSWORD] ?? '').trim();
@@ -315,6 +363,13 @@ export function initialize(req: NodeRequest): NodeOutcome {
     (resolvedMode === 'account' && pool && id ? `account/${pool}/${id}/profile` : '');
   setStoredWebSession({ key: resolvedKey, mode: resolvedMode });
 
+  if (state.pendingActivation) {
+    appendLog(
+      'info',
+      `账号 ${binding.account.email} 已提交注册待激活，跳过打开注册页与提交注册，直接读取激活邮件。`,
+    );
+    return signalOutcome(SIGNAL_PENDING_ACTIVATION);
+  }
   if (state.alreadyRegistered) {
     appendLog(
       'info',
@@ -459,6 +514,15 @@ export function register(_req: NodeRequest): NodeOutcome {
   }
   state.ssoUid = data.ssoUid;
   saveState(state);
+  saveAccountPluginData(binding, {
+    [ACCOUNT_FIELD_REGISTRATION_STATUS]: INTERN_REGISTRATION_PENDING_ACTIVATION,
+    [ACCOUNT_FIELD_USERNAME]: username,
+    [ACCOUNT_FIELD_PASSWORD]: password,
+    [ACCOUNT_FIELD_SSO_UID]: data.ssoUid,
+    [ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI]: String(
+      state.registrationRequestedAtUnixMilli ?? 0,
+    ),
+  });
   appendLog('info', `OpenXLab 注册已提交: 用户名 ${username}，ssoUid ${data.ssoUid}，等待激活邮件。`);
   return successOutcome();
 }
@@ -591,6 +655,7 @@ export function readActivation(req: NodeRequest): NodeOutcome {
   };
 
   let attempt = 0;
+  let lastErr: unknown;
   try {
     waitFor(timeoutSec * 1000, () => {
       attempt++;
@@ -601,14 +666,23 @@ export function readActivation(req: NodeRequest): NodeOutcome {
           `等待 OpenXLab 激活邮件（${Math.floor(attempt / 2)}/${timeoutSec} 秒）。`,
         );
       }
-      const messages = mailListMessages({
-        accountRef,
-        mailbox: 'INBOX',
-        includeJunk: true,
-        search: 'openxlab',
-        limit: 20,
-        includeBody: false,
-      });
+      let messages: Record<string, unknown>[];
+      try {
+        messages = mailListMessages({
+          accountRef,
+          mailbox: 'INBOX',
+          includeJunk: true,
+          search: 'openxlab',
+          limit: 20,
+          includeBody: false,
+        });
+      } catch (err) {
+        if (isPermanentMailError(err)) {
+          throw err;
+        }
+        lastErr = err;
+        return false;
+      }
       const sorted = [...messages].sort(
         (a, b) => numField(b, 'timestamp', 'Timestamp', 'date') - numField(a, 'timestamp', 'Timestamp', 'date'),
       );
@@ -618,12 +692,21 @@ export function readActivation(req: NodeRequest): NodeOutcome {
         }
         const msgId = strField(message, 'id', 'ID');
         const mailbox = strField(message, 'mailbox', 'Mailbox') || 'INBOX';
-        const fullResp = mailGetMessage({
-          accountRef,
-          messageId: msgId,
-          mailbox,
-          includeBody: true,
-        }) as unknown as Record<string, unknown>;
+        let fullResp: Record<string, unknown>;
+        try {
+          fullResp = mailGetMessage({
+            accountRef,
+            messageId: msgId,
+            mailbox,
+            includeBody: true,
+          }) as unknown as Record<string, unknown>;
+        } catch (err) {
+          if (isPermanentMailError(err)) {
+            throw err;
+          }
+          lastErr = err;
+          continue;
+        }
         const found = Boolean(fullResp?.found ?? true);
         const fullMsg =
           (fullResp?.message as Record<string, unknown> | undefined) ?? fullResp;
@@ -640,7 +723,12 @@ export function readActivation(req: NodeRequest): NodeOutcome {
       return false;
     });
   } catch (err) {
-    throw new Error(`读取 OpenXLab 激活邮件失败: ${err instanceof Error ? err.message : String(err)}`);
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    const detail =
+      isDeadlineError(err) && lastErr
+        ? `${baseMsg}（最后错误: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}）`
+        : baseMsg;
+    throw new Error(`读取 OpenXLab 激活邮件失败: ${detail}`);
   }
 
   runtimeLog('info', '已读取本轮 OpenXLab 激活链接。');
@@ -651,6 +739,14 @@ export function activate(_req: NodeRequest): NodeOutcome {
   const binding = getStoredAccount();
   const state = loadState();
   const { token, sign } = openxlab.activationTokenSign(state.activationUrl ?? '');
+  const node = tryGetStoredBrowserNode();
+  if (!node) {
+    throw new Error('Intern 浏览器尚未初始化');
+  }
+  const currentPage = getBrowserState(node);
+  if (!openxlab.ssoOrigin(currentPage.url)) {
+    openPage(node, REGISTER_PAGE_URL, documentAtOrigin(openxlab.ssoOrigin));
+  }
   const body = openxlab.activateBody(token, sign);
   let envelope: openxlab.SSOEnvelope;
   try {

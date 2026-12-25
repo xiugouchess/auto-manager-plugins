@@ -235,8 +235,6 @@ export const OPENAI_PAYPAL_SETTING_CARD_TYPE = 'cardType';
 export const OPENAI_PAYPAL_SETTING_CAPTCHA_API_URL = 'captchaApiUrl';
 export const OPENAI_PAYPAL_SETTING_CAPTCHA_API_KEY = 'captchaApiKey';
 export const OPENAI_AT_LINK_PROXY_SCOPE = 'linkProxy';
-export const OPENAI_AT_SHORT_LINK_PAYMENT_PROXY_SCOPE = 'shortLinkPaymentProxy';
-export const OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED = 'shortLinkPaymentEnabled';
 
 export const OPENAI_STATE_PERSONAL_ACCESS_TOKEN = 'openai.access_token';
 export const OPENAI_PAYPAL_STATE_STRIPE_LINK = 'openai.paypal.stripe_link';
@@ -383,20 +381,6 @@ export function openAIPayPalPaymentEnabled(values: Record<string, unknown> | und
     return false;
   }
   const value = values[OPENAI_PAYPAL_SETTING_PAYMENT_ENABLED];
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return value.trim().toLowerCase() === 'true';
-  }
-  return false;
-}
-
-export function openAIATShortLinkPaymentEnabled(values: Record<string, unknown> | undefined | null): boolean {
-  if (!values) {
-    return false;
-  }
-  const value = values[OPENAI_AT_SHORT_LINK_SETTING_PAYMENT_ENABLED];
   if (typeof value === 'boolean') {
     return value;
   }

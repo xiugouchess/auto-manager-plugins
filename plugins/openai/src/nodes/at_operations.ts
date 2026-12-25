@@ -15,6 +15,8 @@ import {
   ACCOUNT_ZERO_PRICE_PRO_FREE,
   ACCOUNT_ZERO_PRICE_PRO_PAID,
   ACCOUNT_ZERO_PRICE_PRO_UNKNOWN,
+  OPENAI_AT_LINK_SETTING_ATTEMPTS,
+  OPENAI_AT_LINK_SETTING_COUNTRY,
   OPENAI_AT_LINK_STATE_ATTEMPT,
   OPENAI_EXECUTION_RANGE_SHORT_LINK,
   OPENAI_EXECUTION_RANGE_UPDATE_FREE_REFRESH_DAYS,
@@ -40,10 +42,12 @@ import {
   getTeamCodexToken,
   getPersonalWorkspaceId,
   mapPath,
+  moduleConfigFromTask,
   outcomeComplete,
   outcomeFailed,
   outcomeFromAccountStatusAction,
   authPlatformConfigForTask,
+  redactPaymentLogUrl,
   requirePersonalAccessToken,
   runtimeAccount,
   runtimeAccountEmail,
@@ -253,11 +257,11 @@ export function executePrepareLinkProxy(rt: OpenAIRuntimeSession): NodeOutcome {
 export function executeExtractShortLink(rt: OpenAIRuntimeSession): NodeOutcome {
   try {
     const token = requirePersonalAccessToken(rt);
-    const client = rt.getProtocolClient('default');
-    if (!client) return outcomeFailed('OpenAI 协议 Session 未初始化');
-    const country = String(rt.task.module?.linkCountry ?? '').trim().toUpperCase();
+    const client = rt.requireProtocolClient('default');
+    const mod = moduleConfigFromTask(rt.task);
+    const country = String(mod[OPENAI_AT_LINK_SETTING_COUNTRY] ?? '').trim().toUpperCase();
     const region = lookupCheckoutRegion(country);
-    const attempts = Number.parseInt(String(rt.task.module?.linkAttempts ?? '0'), 10) || 0;
+    const attempts = Number.parseInt(String(mod[OPENAI_AT_LINK_SETTING_ATTEMPTS] ?? '0'), 10) || 0;
     const attempt = linkAttemptValue(rt) + 1;
     rt.appendLog('info', `短链提取${linkAttemptLabel(attempt, attempts)}开始，Checkout 国家=${region.country}。`);
     let result: { url: string; checkoutSessionId: string };
@@ -279,7 +283,7 @@ export function executeExtractShortLink(rt: OpenAIRuntimeSession): NodeOutcome {
     }
     rt.setStateValue(STATE_SHORT_LINK_URL, result.url.trim());
     setAccountPluginData(rt, { [ACCOUNT_FIELD_PAYMENT_SHORT_LINK]: result.url });
-    rt.appendLog('info', `短链提取成功:${result.url}`);
+    rt.appendLog('info', `短链提取成功:${redactPaymentLogUrl(result.url)}`);
     return {
       status: 'complete',
       data: {

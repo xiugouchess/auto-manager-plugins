@@ -364,7 +364,9 @@ describe('umgc manifest, describe, config & pure utilities', () => {
     assert.equal(datepickerStepsBackward(8, 1), true);
     assert.equal(datepickerStepsBackward(3, 11), false);
     assert.equal(nextInterestAttempt(1, 'recaptcha').canRetry, true);
+    assert.equal(nextInterestAttempt(5, 'recaptcha').canRetry, false);
     assert.equal(nextInterestAttempt(5, 'identity').canRetry, false);
+    assert.equal(nextInterestAttempt(1, '').canRetry, false);
     assert.equal(umgcFeeWaiverFromText('Congratulations. Your application fee has been waived.'), 'waived');
     assert.equal(umgcFeeWaiverFromText('Your application fee will be processed within two to three days.'), 'charged');
     assert.equal(umgcFeeWaiverFromText('Successfully submitted!'), 'unknown');
@@ -374,6 +376,7 @@ describe('umgc manifest, describe, config & pure utilities', () => {
 
     assert.equal(umgcSenderMatches('noreply@umgc.edu'), true);
     assert.equal(umgcSenderMatches('noreply=umgc.edu__0-x@y.bnc.salesforce.com'), true);
+    assert.equal(umgcSenderMatches('x=umgc.edu@evil.test'), false);
     assert.equal(umgcSenderMatches('attacker@umgc.edu.evil.com'), false);
     assert.equal(umgcSubjectMatches('FW: Verify your identity in Admissions Portal'), true);
     assert.equal(umgcHTMLToText('<span>Email:</span><span>a@b.com</span>'), 'Email: a@b.com');

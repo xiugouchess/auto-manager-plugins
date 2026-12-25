@@ -28,6 +28,7 @@ import {
   EXECUTION_RANGE_OWN_INVITE_CODE,
   EXECUTION_RANGE_TOKEN,
   MIRASIM_AUTHORIZATION_AUTHORIZED,
+  MIRASIM_AUTHORIZATION_UNAUTHORIZED,
   MIRASIM_INVITE_FILLED,
   MIRASIM_INVITE_UNFILLED,
   MIRASIM_REGISTRATION_FAILED,
@@ -41,6 +42,7 @@ import { waitForEmailCode } from '../email.ts';
 import {
   MIRASIM_SITE_BASE_URL,
   type MirasimProtocolClient,
+  assertMirasimMeMatches,
   mirasimAppSigninCallback,
   mirasimAppSigninCode,
   mirasimAppSigninParameters,
@@ -534,14 +536,27 @@ function fillMirasimInvite(node: ControlNode, state: RegistrationRuntimeState): 
   } catch (err) {
     throw new Error(`提交 Mirasim 邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
   }
+  let matchedInviteLinked = false;
   waitMirasimPage(
     node,
-    (cur) => mirasimCallbackURL(cur.url) !== '' || !mirasimInvitePageReady(cur),
+    (cur) => {
+      if (mirasimInviteLinkedPageReady(cur)) {
+        matchedInviteLinked = true;
+        return true;
+      }
+      return (
+        mirasimCallbackURL(cur.url) !== '' ||
+        mirasimSurveyPageReady(cur) ||
+        (!mirasimInvitePageReady(cur) && mirasimLoginCompleted(cur))
+      );
+    },
     MIRASIM_PAGE_WAIT_TIMEOUT_MS,
     'Mirasim 邀请码提交之后',
   );
-  state.inviteFilled = true;
-  saveRuntimeState(state);
+  if (matchedInviteLinked) {
+    state.inviteFilled = true;
+    saveRuntimeState(state);
+  }
 }
 
 export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
@@ -722,7 +737,6 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     throw new Error('浏览器登录后未取得 Mirasim AC/RT');
   }
   saveRuntimeState(state);
-  persistMirasimTokenState(state);
 
   const task = taskOf(req);
   const executionRange = executionRangeFromConfig(task.config as Record<string, unknown>);
@@ -742,10 +756,9 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
       `${MIRASIM_SITE_BASE_URL}/`,
       mirasimSiteSessionCookies(state.accessToken!, state.refreshToken!),
     );
-    const meStatus = mirasimSiteMe(client);
-    if (meStatus !== 200) {
-      throw new Error('Mirasim 浏览器登录态无效');
-    }
+    const me = mirasimSiteMe(client);
+    assertMirasimMeMatches(me, state.accountEmail ?? '');
+    persistMirasimTokenState(state);
 
     if (executionRange === EXECUTION_RANGE_TOKEN) {
       createPermanentTokenIfNeeded(client, state, true);
@@ -769,23 +782,39 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     }
 
     if (state.inviteEnabled && !state.inviteFilled) {
+      let alreadyLinked = false;
       try {
-        mirasimBackfillInvite(client, state.accessToken!, state.inviteCode ?? '');
-        state.inviteFilled = true;
+        const status = mirasimReadInviteStatus(client, state.accessToken ?? '');
+        alreadyLinked =
+          status.invitedBy !== undefined &&
+          status.invitedBy !== null &&
+          String(status.invitedBy).trim() !== '';
       } catch (err) {
-        appendLog('warn', `绑定 Mirasim 邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
+        appendLog('warn', `查询 Mirasim 邀请绑定状态失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (alreadyLinked) {
+        state.inviteFilled = true;
+        saveRuntimeState(state);
+      } else {
+        try {
+          mirasimBackfillInvite(client, state.accessToken!, state.inviteCode ?? '');
+          state.inviteFilled = true;
+          saveRuntimeState(state);
+        } catch (err) {
+          appendLog('warn', `绑定 Mirasim 邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
-    if (state.inviteFilled && !state.inviterCountUpdated && state.inviter) {
-      try {
-        incrementInviterCount({
-          account: state.inviter,
-          limit: state.inviterLimit ?? 1,
-        });
-        state.inviterCountUpdated = true;
-      } catch (err) {
-        appendLog('warn', `更新 Mirasim 邀请人已邀请人数失败: ${err instanceof Error ? err.message : String(err)}`);
+    if (state.inviteFilled && !state.inviterCountUpdated) {
+      if (!state.inviter) {
+        throw new Error('Mirasim 邀请人账号未初始化，无法更新已邀请人数');
       }
+      incrementInviterCount({
+        account: state.inviter,
+        limit: state.inviterLimit ?? 1,
+      });
+      state.inviterCountUpdated = true;
+      saveRuntimeState(state);
     }
 
     if (!state.rewardDevice) {
@@ -898,10 +927,16 @@ export function persistAccount(req: NodeRequest): NodeOutcome {
     return successOutcome();
   }
 
+  const isAuthorizedRange = executionRange === EXECUTION_RANGE_AUTHORIZATION;
+  if (isAuthorizedRange && !String(state.gatewayAccountId ?? '').trim()) {
+    throw new Error('Mirasim 授权账号ID为空，无法标记已授权');
+  }
   const values: Record<string, string> = {
     [ACCOUNT_FIELD_REGISTRATION_STATUS]: MIRASIM_REGISTRATION_REGISTERED,
     [ACCOUNT_FIELD_INVITE_STATUS]: state.inviteFilled ? MIRASIM_INVITE_FILLED : MIRASIM_INVITE_UNFILLED,
-    [ACCOUNT_FIELD_AUTHORIZATION_STATUS]: MIRASIM_AUTHORIZATION_AUTHORIZED,
+    [ACCOUNT_FIELD_AUTHORIZATION_STATUS]: isAuthorizedRange
+      ? MIRASIM_AUTHORIZATION_AUTHORIZED
+      : MIRASIM_AUTHORIZATION_UNAUTHORIZED,
     [ACCOUNT_FIELD_INVITED_COUNT]: String(state.ownInvitedCount ?? 0),
     [ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI]: String(runtimeNow().unixMs),
   };

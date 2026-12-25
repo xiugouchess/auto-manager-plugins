@@ -280,11 +280,41 @@ export function mirasimSiteSessionCookies(
   ];
 }
 
-export function mirasimSiteMe(client: MirasimProtocolClient): number {
+export interface MirasimMeResult {
+  status: number;
+  email: string;
+}
+
+export function mirasimSiteMe(client: MirasimProtocolClient): MirasimMeResult {
   const resp = client.api('GET', `${MIRASIM_SITE_BASE_URL}/api/auth/me`, {
     Accept: 'application/json',
   });
-  return resp.statusCode;
+  let email = '';
+  if (resp.statusCode === 200) {
+    try {
+      const parsed = JSON.parse(String(resp.body ?? '').trim()) as {
+        email?: unknown;
+        user?: { email?: unknown };
+      };
+      email = String(parsed?.email ?? parsed?.user?.email ?? '').trim();
+    } catch {
+      email = '';
+    }
+  }
+  return { status: resp.statusCode, email };
+}
+
+export function assertMirasimMeMatches(me: MirasimMeResult, expectedEmail: string): void {
+  if (me.status !== 200) {
+    throw new Error(`Mirasim 登录态无效: HTTP ${me.status}`);
+  }
+  const actual = String(me.email ?? '').trim().toLowerCase();
+  const expected = String(expectedEmail ?? '').trim().toLowerCase();
+  if (!actual || !expected || actual !== expected) {
+    throw new Error(
+      `Mirasim 登录态邮箱与当前账号不一致: actual=${actual || '<empty>'}, expected=${expected || '<empty>'}`,
+    );
+  }
 }
 
 export function decodeMirasimJSON<T>(status: number, body: string): { status: number; data: T | null } {
