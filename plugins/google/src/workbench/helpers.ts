@@ -48,6 +48,7 @@ export const STATE_KEY_INTAKE_COOLDOWN_KEYS = 'intake:cooldown_keys';
 export const STATE_KEY_INTAKE_RUN_LOCK = 'intake:run';
 export const STATE_PREFIX_INTAKE_COOLDOWN = 'intake:cooldown:';
 export const STATE_PREFIX_INTAKE_SITE_LOCK = 'intake:site:';
+export const STATE_PREFIX_INTAKE_SITE_CHECK_AT = 'intake:site_check_at:';
 export const STATE_PREFIX_FAMILY_DOC_LOCK = 'doc:family_group:';
 
 export const BUSY_ACCOUNT_LOCK_TTL_MS = 10 * 60 * 1000;

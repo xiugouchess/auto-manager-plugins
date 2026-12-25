@@ -85,6 +85,7 @@ import {
   STATE_KEY_INTAKE_RUN_LOCK,
   STATE_KEY_INTAKE_STATUS,
   STATE_PREFIX_INTAKE_COOLDOWN,
+  STATE_PREFIX_INTAKE_SITE_CHECK_AT,
   STATE_PREFIX_INTAKE_SITE_LOCK,
   taskConfigWithSections,
   TASK_STATUS_RUNNING,
@@ -149,6 +150,16 @@ class IntakeAuthError extends Error {
   constructor(status: number) {
     super(status === 0 ? 'site intake session is missing' : `site intake options requires login (HTTP ${status})`);
     this.status = status;
+  }
+}
+
+class IntakeCooldownError extends Error {
+  readonly baseMessage: string;
+  readonly remainingMs: number;
+  constructor(baseMessage: string, remainingMs: number) {
+    super(`${baseMessage}（自动弹窗刷新冷却中，剩余 ${Math.floor(remainingMs / 1000) + 1}s）`);
+    this.baseMessage = baseMessage;
+    this.remainingMs = remainingMs;
   }
 }
 
@@ -880,43 +891,113 @@ function clearAllIntakeRefreshCooldowns(): void {
   stateDelete(STATE_KEY_INTAKE_COOLDOWN_KEYS);
 }
 
+function recordIntakeSiteCheckAt(siteId: string, ts: number): void {
+  const key = siteId.trim();
+  if (!key) return;
+  try {
+    stateSet(STATE_PREFIX_INTAKE_SITE_CHECK_AT + key, ts, INTAKE_STATUS_TTL_MS);
+  } catch {
+    // ignore
+  }
+}
+
+function readIntakeSiteCheckAt(siteId: string): number {
+  const key = siteId.trim();
+  if (!key) return 0;
+  try {
+    const cur = stateGet<number>(STATE_PREFIX_INTAKE_SITE_CHECK_AT + key);
+    if (cur.exists && typeof cur.value === 'number' && cur.value > 0) {
+      return cur.value;
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
+function intakePersistedErrorMessage(err: unknown): string {
+  if (err instanceof IntakeCooldownError) {
+    return `${err.baseMessage}（自动弹窗刷新冷却中）`;
+  }
+  return errorMessage(err);
+}
+
 function intakeSetCookieExpired(siteId: string, err: unknown): void {
   const doc = loadIntakeSiteDoc(siteId);
   if (!doc) return;
-  doc.status = INTAKE_SITE_STATUS_COOKIE_EXPIRED;
-  if (err) doc.lastError = errorMessage(err);
-  doc.lastCheckAt = nowUnixMs();
+  const checkAt = nowUnixMs();
+  recordIntakeSiteCheckAt(doc.id, checkAt);
+  const nextStatus = INTAKE_SITE_STATUS_COOKIE_EXPIRED;
+  const nextLastError = err ? errorMessage(err) : doc.lastError;
+  if (doc.status === nextStatus && doc.lastError === nextLastError) {
+    return;
+  }
+  doc.status = nextStatus;
+  if (err) doc.lastError = nextLastError;
+  doc.lastCheckAt = checkAt;
   saveIntakeSiteDoc(doc);
 }
 
 function intakeSetSiteError(siteId: string, err: unknown): void {
   const doc = loadIntakeSiteDoc(siteId);
   if (!doc) return;
-  doc.status = INTAKE_SITE_STATUS_ERROR;
-  if (err) doc.lastError = errorMessage(err);
-  doc.lastCheckAt = nowUnixMs();
+  const checkAt = nowUnixMs();
+  recordIntakeSiteCheckAt(doc.id, checkAt);
+  const nextStatus = INTAKE_SITE_STATUS_ERROR;
+  const nextLastError = err ? intakePersistedErrorMessage(err) : doc.lastError;
+  if (doc.status === nextStatus && doc.lastError === nextLastError) {
+    return;
+  }
+  doc.status = nextStatus;
+  if (err) doc.lastError = nextLastError;
+  doc.lastCheckAt = checkAt;
   saveIntakeSiteDoc(doc);
 }
 
 function intakeSetSiteUnchecked(siteId: string): void {
   const doc = loadIntakeSiteDoc(siteId);
   if (!doc) return;
-  doc.status = INTAKE_SITE_STATUS_UNCHECKED;
-  doc.lastError = '';
-  doc.lastCheckAt = nowUnixMs();
+  const checkAt = nowUnixMs();
+  recordIntakeSiteCheckAt(doc.id, checkAt);
+  const nextStatus = INTAKE_SITE_STATUS_UNCHECKED;
+  const nextLastError = '';
+  if (doc.status === nextStatus && doc.lastError === nextLastError) {
+    return;
+  }
+  doc.status = nextStatus;
+  doc.lastError = nextLastError;
+  doc.lastCheckAt = checkAt;
   saveIntakeSiteDoc(doc);
 }
 
 function intakeSetSiteReady(siteId: string, channel: IntakeChannelOption | null, summary: string): void {
   const doc = loadIntakeSiteDoc(siteId);
   if (!doc) return;
-  doc.status = INTAKE_SITE_STATUS_READY;
-  doc.lastSummary = summary.trim();
-  doc.lastError = '';
-  doc.lastGap = channel?.gap ?? 0;
-  doc.lastInflightUsed = channel?.inflight.used ?? 0;
-  doc.lastInflightLimit = channel?.inflight.limit ?? 0;
-  doc.lastCheckAt = nowUnixMs();
+  const checkAt = nowUnixMs();
+  recordIntakeSiteCheckAt(doc.id, checkAt);
+  const nextStatus = INTAKE_SITE_STATUS_READY;
+  const nextSummary = summary.trim();
+  const nextLastError = '';
+  const nextGap = channel?.gap ?? 0;
+  const nextInflightUsed = channel?.inflight.used ?? 0;
+  const nextInflightLimit = channel?.inflight.limit ?? 0;
+  if (
+    doc.status === nextStatus &&
+    (doc.lastSummary ?? '') === nextSummary &&
+    (doc.lastError ?? '') === nextLastError &&
+    (doc.lastGap ?? 0) === nextGap &&
+    (doc.lastInflightUsed ?? 0) === nextInflightUsed &&
+    (doc.lastInflightLimit ?? 0) === nextInflightLimit
+  ) {
+    return;
+  }
+  doc.status = nextStatus;
+  doc.lastSummary = nextSummary;
+  doc.lastError = nextLastError;
+  doc.lastGap = nextGap;
+  doc.lastInflightUsed = nextInflightUsed;
+  doc.lastInflightLimit = nextInflightLimit;
+  doc.lastCheckAt = checkAt;
   saveIntakeSiteDoc(doc);
 }
 
@@ -962,7 +1043,7 @@ function intakeLoadSiteOptionsWithClient(site: IntakeSiteAccountDoc): {
     if (!isIntakeAuthError(err)) throw err;
     const rem = intakeRefreshCooldownRemaining(site.id);
     if (rem > 0) {
-      throw new Error(`${errorMessage(err)}（自动弹窗刷新冷却中，剩余 ${Math.floor(rem / 1000) + 1}s）`);
+      throw new IntakeCooldownError(errorMessage(err), rem);
     }
     try {
       intakeRefreshSiteSession(site, err);
@@ -2025,6 +2106,22 @@ export function intakeStateView(): Record<string, unknown> {
 }
 
 function safeIntakeSiteView(doc: IntakeSiteAccountDoc): Record<string, unknown> {
+  let viewLastError = doc.lastError ?? '';
+  if (doc.status === INTAKE_SITE_STATUS_ERROR) {
+    const rem = intakeRefreshCooldownRemaining(doc.id);
+    if (rem > 0) {
+      const countdown = `剩余 ${Math.floor(rem / 1000) + 1}s`;
+      if (viewLastError.includes('（自动弹窗刷新冷却中）')) {
+        viewLastError = viewLastError.replace(
+          '（自动弹窗刷新冷却中）',
+          `（自动弹窗刷新冷却中，${countdown}）`,
+        );
+      } else if (!viewLastError.includes('自动弹窗刷新冷却中')) {
+        viewLastError = `${viewLastError}（自动弹窗刷新冷却中，${countdown}）`;
+      }
+    }
+  }
+  const lastCheckAt = Math.max(Number(doc.lastCheckAt ?? 0), readIntakeSiteCheckAt(doc.id));
   const view: Record<string, unknown> = {
     id: doc.id,
     name: doc.name,
@@ -2033,8 +2130,8 @@ function safeIntakeSiteView(doc: IntakeSiteAccountDoc): Record<string, unknown> 
     targetChannelName: String(doc.targetChannelName ?? '').trim() || INTAKE_TARGET_CHANNEL_NAME,
     status: doc.status,
     lastSummary: doc.lastSummary ?? '',
-    lastError: doc.lastError ?? '',
-    lastCheckAt: doc.lastCheckAt ?? 0,
+    lastError: viewLastError,
+    lastCheckAt,
     lastGap: doc.lastGap ?? 0,
     lastInflightUsed: doc.lastInflightUsed ?? 0,
     lastInflightLimit: doc.lastInflightLimit ?? 0,
@@ -2247,6 +2344,8 @@ export function handleIntakeSitesDelete(payload: unknown): Record<string, unknow
       }
     }
     const deleted = docDelete(id, COLLECTION_INTAKE_SITES);
+    stateDelete(STATE_PREFIX_INTAKE_SITE_CHECK_AT + id);
+    clearIntakeRefreshCooldown(id);
     recordOperationLog(
       'account-intake/sites/delete',
       existing?.name || id,

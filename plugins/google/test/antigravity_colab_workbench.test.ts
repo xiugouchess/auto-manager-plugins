@@ -1121,4 +1121,220 @@ describe('antigravity, colabauth & workbench actions', () => {
       assert.equal(famJob.tasks[0]?.config?.proxy?.source, 'none');
     });
   });
+
+  it('S4-GoogleIntake: skips redundant intake_site_accounts writes on unchanged ready ticks and advances lastCheckAt', async () => {
+    let nowMs = 1_700_000_000_000;
+    let sitePutCount = 0;
+    let gap = 2;
+    let inflightUsed = 1;
+    let inflightLimit = 5;
+    const savedSnap = {
+      identity: { seed: 's', deviceId: 'd', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://agy.bykey.ai': [{ name: 'sid', value: 'cookie-1' }] },
+      complete: true,
+    };
+
+    const base = createStatefulMockHandlers();
+    const handlers: MockHandlers = {
+      ...base,
+      'runtime.now': () => ({ unixMs: nowMs }),
+      'documents.put': (params, cap) => {
+        const p = params as { collection?: string };
+        if (p.collection === 'intake_site_accounts') sitePutCount += 1;
+        return base['documents.put']!(params, cap);
+      },
+      'webSession.acquire': () => ({ acquired: true, leaseId: 'l-intake', released: true }),
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'l-intake' }),
+      'webSession.load': () => ({ found: true, snapshot: savedSnap }),
+      'webSession.save': () => ({}),
+      'webSession.delete': () => ({ deleted: true }),
+      'protocol.open': () => ({ handle: 'proto_intake' }),
+      'protocol.snapshot': () => savedSnap,
+      'protocol.close': () => ({ closed: true }),
+      'protocol.request': (params) => {
+        const p = params as { url?: string };
+        const body = JSON.stringify({
+          channels: [
+            {
+              channelKey: 'ch-1',
+              channelName: '量序·氢',
+              accepting: true,
+              canCreate: true,
+              gap,
+              pauseReason: '',
+              gapNote: '',
+              credentialFormat: 'refresh_token',
+              methods: ['json'],
+              batch: { maxRows: 10, methods: ['json'] },
+              inflight: { limit: inflightLimit, used: inflightUsed, remaining: inflightLimit - inflightUsed },
+              plans: [{ key: 'p1', label: 'P1', available: true, methods: ['json'] }],
+              fields: [],
+            },
+          ],
+          selectedChannelKey: 'ch-1',
+        });
+        return {
+          status: 200,
+          finalUrl: p.url,
+          headers: { 'content-type': ['application/json'] },
+          bodyBase64: Buffer.from(body, 'utf8').toString('base64'),
+          cookies: [],
+        };
+      },
+    };
+
+    await withMockAm(handlers, () => {
+      const saved = googlePlugin.action?.({
+        action: 'account-intake/sites/save',
+        payload: { name: 'SiteA', username: 'u1', password: 'p1', enabled: false },
+      }) as { item: { id: string } };
+      const siteId = saved.item.id;
+      googlePlugin.action?.({ action: 'account-intake/auto-poll/save', payload: { enabled: true } });
+
+      // Enable site directly in doc store so we test onTick transition without browser login.
+      const docRes = am.documents.get({ collection: 'intake_site_accounts', key: siteId }) as { value: Record<string, unknown> };
+      am.documents.put({ collection: 'intake_site_accounts', key: siteId, value: { ...docRes.value, enabled: true } });
+      sitePutCount = 0;
+
+      // First tick transitions unchecked -> ready: writes exactly once.
+      nowMs = 1_700_000_010_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      assert.equal(sitePutCount, 1);
+
+      let list = googlePlugin.action?.({ action: 'account-intake/sites/list', payload: {} }) as {
+        items: Array<{ id: string; status: string; lastCheckAt: number; lastGap: number; lastInflightUsed: number; lastInflightLimit: number }>;
+      };
+      let item = list.items.find((x) => x.id === siteId)!;
+      assert.equal(item.status, 'ready');
+      assert.equal(item.lastCheckAt, 1_700_000_010_000);
+      assert.equal(item.lastGap, 2);
+      assert.equal(item.lastInflightUsed, 1);
+      assert.equal(item.lastInflightLimit, 5);
+
+      // Subsequent ticks with unchanged options: 0 writes, lastCheckAt advances.
+      nowMs = 1_700_000_015_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      nowMs = 1_700_000_020_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      assert.equal(sitePutCount, 1);
+
+      list = googlePlugin.action?.({ action: 'account-intake/sites/list', payload: {} }) as typeof list;
+      item = list.items.find((x) => x.id === siteId)!;
+      assert.equal(item.lastCheckAt, 1_700_000_020_000);
+
+      // Real gap/inflight change triggers an immediate write with the new values.
+      gap = 3;
+      inflightUsed = 2;
+      nowMs = 1_700_000_025_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      assert.equal(sitePutCount, 2);
+
+      list = googlePlugin.action?.({ action: 'account-intake/sites/list', payload: {} }) as typeof list;
+      item = list.items.find((x) => x.id === siteId)!;
+      assert.equal(item.lastGap, 3);
+      assert.equal(item.lastInflightUsed, 2);
+      assert.equal(item.lastCheckAt, 1_700_000_025_000);
+    });
+  });
+
+  it('S4-GoogleIntake: persists stable cooldown lastError once, projects live countdown in view, and cleans state on delete', async () => {
+    let nowMs = 1_700_000_100_000;
+    let sitePutCount = 0;
+    const savedSnap = {
+      identity: { seed: 's', deviceId: 'd', createdAt: 1, generatorVersion: 1, hardware: {} },
+      cookies: { 'https://agy.bykey.ai': [{ name: 'sid', value: 'cookie-expired' }] },
+      complete: true,
+    };
+
+    const base = createStatefulMockHandlers();
+    const handlers: MockHandlers = {
+      ...base,
+      'runtime.now': () => ({ unixMs: nowMs }),
+      'documents.put': (params, cap) => {
+        const p = params as { collection?: string };
+        if (p.collection === 'intake_site_accounts') sitePutCount += 1;
+        return base['documents.put']!(params, cap);
+      },
+      'webSession.acquire': () => ({ acquired: true, leaseId: 'l-intake', released: true }),
+      'webSession.tryAcquire': () => ({ acquired: true, leaseId: 'l-intake' }),
+      'webSession.load': () => ({ found: true, snapshot: savedSnap }),
+      'webSession.save': () => ({}),
+      'webSession.delete': () => ({ deleted: true }),
+      'protocol.open': () => ({ handle: 'proto_intake' }),
+      'protocol.snapshot': () => savedSnap,
+      'protocol.close': () => ({ closed: true }),
+      'protocol.request': (params) => ({
+        status: 401,
+        finalUrl: (params as { url?: string }).url,
+        headers: { 'content-type': ['application/json'] },
+        bodyBase64: Buffer.from('{}', 'utf8').toString('base64'),
+        cookies: [],
+      }),
+    };
+
+    await withMockAm(handlers, () => {
+      const saved = googlePlugin.action?.({
+        action: 'account-intake/sites/save',
+        payload: { name: 'SiteCool', username: 'u2', password: 'p2', enabled: false },
+      }) as { item: { id: string } };
+      const siteId = saved.item.id;
+      googlePlugin.action?.({ action: 'account-intake/auto-poll/save', payload: { enabled: true } });
+
+      const docRes = am.documents.get({ collection: 'intake_site_accounts', key: siteId }) as { value: Record<string, unknown> };
+      am.documents.put({ collection: 'intake_site_accounts', key: siteId, value: { ...docRes.value, enabled: true } });
+
+      // Pre-seed active cooldown window (60s remaining) so onTick throws IntakeCooldownError.
+      am.state.set({ key: `intake:cooldown:${siteId}`, value: nowMs + 60_000, ttlMs: 60_000 });
+      am.state.set({ key: 'intake:cooldown_keys', value: [siteId], ttlMs: 0 });
+      sitePutCount = 0;
+
+      // First cooldown tick writes stable error (without 剩余 Ns).
+      nowMs = 1_700_000_105_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      assert.equal(sitePutCount, 1);
+
+      const persistedAfterFirst = am.documents.get({ collection: 'intake_site_accounts', key: siteId }) as {
+        value: { status: string; lastError: string };
+      };
+      assert.equal(persistedAfterFirst.value.status, 'error');
+      assert.ok(persistedAfterFirst.value.lastError.includes('（自动弹窗刷新冷却中）'));
+      assert.ok(!persistedAfterFirst.value.lastError.includes('剩余'));
+
+      // Next cooldown ticks do 0 writes, while view still projects live countdown and latest lastCheckAt.
+      nowMs = 1_700_000_115_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      nowMs = 1_700_000_125_000;
+      googlePlugin.onTick?.({ action: 'onTick' });
+      assert.equal(sitePutCount, 1);
+
+      let list = googlePlugin.action?.({ action: 'account-intake/sites/list', payload: {} }) as {
+        items: Array<{ id: string; lastError: string; lastCheckAt: number }>;
+      };
+      let item = list.items.find((x) => x.id === siteId)!;
+      assert.equal(item.lastCheckAt, 1_700_000_125_000);
+      assert.ok(item.lastError.includes('（自动弹窗刷新冷却中，剩余 36s）'), `unexpected lastError: ${item.lastError}`);
+
+      // Error message containing "剩余" without cooldown marker still gets countdown suffix appended.
+      const docForAppend = am.documents.get({ collection: 'intake_site_accounts', key: siteId }) as { value: Record<string, unknown> };
+      am.documents.put({
+        collection: 'intake_site_accounts',
+        key: siteId,
+        value: { ...docForAppend.value, status: 'error', lastError: '剩余配额不足' },
+      });
+      list = googlePlugin.action?.({ action: 'account-intake/sites/list', payload: {} }) as typeof list;
+      item = list.items.find((x) => x.id === siteId)!;
+      assert.equal(item.lastError, '剩余配额不足（自动弹窗刷新冷却中，剩余 36s）');
+
+      // Deleting the site clears both intake:site_check_at:<id> and cooldown state.
+      assert.equal((am.state.get({ key: `intake:site_check_at:${siteId}` }) as { exists: boolean }).exists, true);
+      assert.equal((am.state.get({ key: `intake:cooldown:${siteId}` }) as { exists: boolean }).exists, true);
+
+      googlePlugin.action?.({ action: 'account-intake/sites/delete', payload: { id: siteId } });
+
+      assert.equal((am.state.get({ key: `intake:site_check_at:${siteId}` }) as { exists: boolean }).exists, false);
+      assert.equal((am.state.get({ key: `intake:cooldown:${siteId}` }) as { exists: boolean }).exists, false);
+      const keysState = am.state.get({ key: 'intake:cooldown_keys' }) as { exists: boolean; value: string[] | null };
+      assert.ok(!keysState.exists || !keysState.value?.includes(siteId));
+    });
+  });
 });
