@@ -33,7 +33,7 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 ### 账号侧载字段（`pluginId = "intern"`）
 支持邮箱池：`outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud`。
 - `internRegistrationStatus`（默认显示，`badge`）：`pending`（未注册）、`pending_activation`（待激活）、`pending_login`（待登录）、`registered`（已注册）、`failed`（注册失败）
-- `internApiKey`（默认显示，`password`）：Discovery 平台创建的明文 API Key
+- `internApiKey`（默认隐藏，`password`）：Discovery 平台创建的明文 API Key
 - `internUsername`：OpenXLab 用户名（截取邮箱 `@` 前缀最多 10 个字符）
 - `internPassword`（`password`）：随机生成的 12 位高强度登录密码
 - `internSsoUid`：OpenXLab SSO 唯一用户 ID

@@ -8,7 +8,6 @@ import {
   httpRequest,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   runtimeLog,
   runtimeLogEvent,
@@ -308,13 +307,6 @@ export function executeCompleteNode(req: NodeRequest): NodeOutcome {
     const workerId = taskWorkerID(req);
     const pTaskId = parentTaskID(req);
     try {
-      proxyReportResult({
-        taskId: workerId,
-        parentTaskId: pTaskId,
-        workerId,
-        key: proxyBinding.key ?? '',
-        success: !prev.failed,
-      });
       proxyReleaseLease(workerId);
       appendLog('info', '代理租约已释放。');
       if (taskExecutionID(req) === pTaskId) {
@@ -329,7 +321,8 @@ export function executeCompleteNode(req: NodeRequest): NodeOutcome {
   clearRuntimeState();
 
   if (cleanupErrors.length > 0) {
-    return failedOutcome(new Error(cleanupErrors.join('; ')));
+    const cleanupMessage = cleanupErrors.join('; ');
+    return failedOutcome(new Error(prev.failed ? `${prev.message}; ${cleanupMessage}` : cleanupMessage));
   }
   if (prev.failed) {
     return {

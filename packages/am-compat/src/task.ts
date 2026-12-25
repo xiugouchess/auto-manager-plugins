@@ -304,6 +304,41 @@ export interface TaskRuntimeAction {
   nodeId?: string;
 }
 
+export function isUnsafeKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function cloneConfigValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    const out: unknown[] = new Array(value.length);
+    for (let i = 0; i < value.length; i++) {
+      if (i in value) {
+        out[i] = cloneConfigValue(value[i]);
+      }
+    }
+    return out as unknown as T;
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (isUnsafeKey(key)) {
+        continue;
+      }
+      out[key] = cloneConfigValue(value[key]);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Construct a canonical `source`/`states` observation entry for taskTypes or nodes.
  */
@@ -328,13 +363,13 @@ export function settingsSection(input: {
   const section: TaskSettingSection = {
     id: input.id,
     label: input.label,
-    items: input.items ? [...input.items] : [],
+    items: input.items ? cloneConfigValue(input.items) : [],
   };
   if (input.description !== undefined) section.description = input.description;
   if (input.block !== undefined) section.block = input.block;
   if (input.configScope !== undefined) section.configScope = input.configScope;
   if (input.proxySettingsMode !== undefined) section.proxySettingsMode = input.proxySettingsMode;
-  if (input.visibility !== undefined) section.visibility = input.visibility;
+  if (input.visibility !== undefined) section.visibility = cloneConfigValue(input.visibility);
   if (input.layout !== undefined) section.layout = input.layout;
   return section;
 }
@@ -350,14 +385,14 @@ export function settingsField(input: TaskSettingItem): TaskSettingItem {
   };
   if (input.flowLabel !== undefined) item.flowLabel = input.flowLabel;
   if (input.optionsSource !== undefined) item.optionsSource = input.optionsSource;
-  if (input.options !== undefined) item.options = [...input.options];
+  if (input.options !== undefined) item.options = cloneConfigValue(input.options);
   if (input.capability !== undefined) item.capability = input.capability;
-  if (input.visibility !== undefined) item.visibility = input.visibility;
-  if (input.validation !== undefined) item.validation = input.validation;
+  if (input.visibility !== undefined) item.visibility = cloneConfigValue(input.visibility);
+  if (input.validation !== undefined) item.validation = cloneConfigValue(input.validation);
   if (input.layout !== undefined) item.layout = input.layout;
   if (input.width !== undefined) item.width = input.width;
   if (input.placeholder !== undefined) item.placeholder = input.placeholder;
-  if (input.meta !== undefined) item.meta = { ...input.meta };
+  if (input.meta !== undefined) item.meta = cloneConfigValue(input.meta);
   return item;
 }
 
@@ -397,9 +432,9 @@ export function accountField(input: AccountFieldDefinition): AccountFieldDefinit
   if (input.type !== undefined) out.type = input.type;
   if (input.defaultValue !== undefined) out.defaultValue = input.defaultValue;
   if (input.defaultVisible !== undefined) out.defaultVisible = input.defaultVisible;
-  if (input.valueLabels !== undefined) out.valueLabels = { ...input.valueLabels };
+  if (input.valueLabels !== undefined) out.valueLabels = cloneConfigValue(input.valueLabels);
   if (input.valueOrder !== undefined) out.valueOrder = [...input.valueOrder];
-  if (input.display !== undefined) out.display = input.display;
+  if (input.display !== undefined) out.display = cloneConfigValue(input.display);
   if (input.hasMerge !== undefined) out.hasMerge = input.hasMerge;
   return out;
 }
@@ -422,18 +457,14 @@ export function nodeDefinition(
   if (input.group !== undefined) out.group = input.group;
   if (input.handler !== undefined) out.handler = input.handler;
   if (input.capabilities !== undefined) out.capabilities = [...input.capabilities];
-  if (input.observations !== undefined) out.observations = input.observations.map((o) => ({ ...o }));
-  if (input.dataContract !== undefined) out.dataContract = input.dataContract;
+  if (input.observations !== undefined) out.observations = cloneConfigValue(input.observations);
+  if (input.dataContract !== undefined) out.dataContract = cloneConfigValue(input.dataContract);
   if (input.exported !== undefined) out.exported = input.exported;
   if (input.publicId !== undefined) out.publicId = input.publicId;
   if (input.description !== undefined) out.description = input.description;
   if (input.inputFields !== undefined) out.inputFields = [...input.inputFields];
-  if (input.outcomes !== undefined) out.outcomes = input.outcomes.map((o) => ({ ...o }));
+  if (input.outcomes !== undefined) out.outcomes = cloneConfigValue(input.outcomes);
   return out;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /**
@@ -479,7 +510,7 @@ export function getBool(
     if (norm === 'false' || norm === '0' || norm === 'no') return false;
   }
   if (typeof raw === 'number') {
-    return raw !== 0;
+    return Number.isFinite(raw) ? raw !== 0 : fallback;
   }
   return fallback;
 }
@@ -496,17 +527,24 @@ export function getInt(
     return fallback;
   }
   const raw = obj[key];
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return Math.trunc(raw);
+  if (typeof raw === 'number') {
+    if (Number.isFinite(raw)) {
+      const truncated = Math.trunc(raw);
+      if (Number.isSafeInteger(truncated)) {
+        return truncated;
+      }
+    }
+    return fallback;
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed !== '') {
-      const parsed = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(parsed)) {
+    if (/^[+-]?\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed)) {
         return parsed;
       }
     }
+    return fallback;
   }
   return fallback;
 }
@@ -520,7 +558,11 @@ export function normalizeStringList(
 ): string[] {
   let items: string[];
   if (Array.isArray(value)) {
-    items = value.map((item) => String(item ?? '').trim());
+    items = [];
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) continue;
+      items.push(String(value[i] ?? '').trim());
+    }
   } else if (typeof value === 'string') {
     items = value.split(/[\r\n,]+/).map((item) => item.trim());
   } else {
@@ -564,17 +606,18 @@ export function mergeDefaults<T extends Record<string, unknown>>(
 ): T & Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(defaults)) {
-    const defVal = defaults[key];
-    result[key] = isPlainRecord(defVal)
-      ? mergeDefaults(defVal, undefined)
-      : Array.isArray(defVal)
-        ? [...defVal]
-        : defVal;
+    if (isUnsafeKey(key)) {
+      continue;
+    }
+    result[key] = cloneConfigValue(defaults[key]);
   }
   if (!incoming) {
     return result as T & Record<string, unknown>;
   }
   for (const key of Object.keys(incoming)) {
+    if (isUnsafeKey(key)) {
+      continue;
+    }
     const inVal = incoming[key];
     if (inVal === undefined) {
       continue;
@@ -582,12 +625,8 @@ export function mergeDefaults<T extends Record<string, unknown>>(
     const baseVal = result[key];
     if (isPlainRecord(baseVal) && isPlainRecord(inVal)) {
       result[key] = mergeDefaults(baseVal, inVal);
-    } else if (Array.isArray(inVal)) {
-      result[key] = [...inVal];
-    } else if (isPlainRecord(inVal)) {
-      result[key] = mergeDefaults({}, inVal);
     } else {
-      result[key] = inVal;
+      result[key] = cloneConfigValue(inVal);
     }
   }
   return result as T & Record<string, unknown>;

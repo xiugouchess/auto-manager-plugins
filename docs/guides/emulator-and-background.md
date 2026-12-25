@@ -76,6 +76,8 @@ try {
 }
 ```
 
+> **自动回收边界**：宿主机在单次迭代/运行代际回收时调用 `Emulator.ReleaseScope(taskID)`，**仅匹配 `scopeId === taskID`**。像上方 `emu_${taskId}_w${workerId}` 这类自定义 `scopeId` 实例不会被宿主机自动回收，必须由插件在 `finally` 或收尾节点显式调用 `emulator.releaseScope` 释放。完整三层自动回收说明见 [工作流、节点编排与多线程并发](../workflow-and-concurrency.md)。
+
 ---
 
 ## 2. 大体积二进制流式下载、转码解压与分片推送

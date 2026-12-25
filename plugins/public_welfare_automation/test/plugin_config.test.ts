@@ -477,4 +477,21 @@ describe('public_welfare_automation manifest, describe & config', () => {
       },
     );
   });
+
+  it('marks sensitive Keyruo account fields hidden and password-masked', async () => {
+    const { accountPluginFieldDefinitions } = await import('../src/config.ts');
+    const fields = accountPluginFieldDefinitions();
+    const byKey = new Map(fields.map((f) => [f.key, f]));
+    for (const key of [
+      KEYRUO_ACCOUNT_FIELD_PASSWORD,
+      KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
+      KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
+    ]) {
+      assert.equal(byKey.get(key)?.defaultVisible, false, `${key} should default hidden`);
+      assert.equal((byKey.get(key)?.display as { type?: string } | undefined)?.type, 'password', `${key} should use password display`);
+    }
+    for (const key of [ACCOUNT_FIELD_PROXY_SOURCE, ACCOUNT_FIELD_PROXY_IDENTITY]) {
+      assert.equal(byKey.get(key)?.defaultVisible, false, `${key} should default hidden`);
+    }
+  });
 });

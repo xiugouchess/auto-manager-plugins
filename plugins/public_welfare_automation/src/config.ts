@@ -168,7 +168,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: '密码',
       qualifiedLabel: 'Keyruo密码',
       group: 'Keyruo',
-      defaultVisible: true,
+      defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: KEYRUO_ACCOUNT_PLUGIN_ID,
@@ -177,7 +178,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'OpenAI Key',
       qualifiedLabel: 'Keyruo OpenAI Key',
       group: 'Keyruo',
-      defaultVisible: true,
+      defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: KEYRUO_ACCOUNT_PLUGIN_ID,
@@ -186,7 +188,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'Claude Key',
       qualifiedLabel: 'Keyruo Claude Key',
       group: 'Keyruo',
-      defaultVisible: true,
+      defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: KEYRUO_ACCOUNT_PLUGIN_ID,
@@ -195,6 +198,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: '最后代理来源',
       qualifiedLabel: 'Keyruo最后代理来源',
       group: 'Keyruo',
+      defaultVisible: false,
       valueLabels: {
         none: '不使用代理',
         manual: '手动代理',
@@ -210,6 +214,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: '最后代理标识',
       qualifiedLabel: 'Keyruo最后代理标识',
       group: 'Keyruo',
+      defaultVisible: false,
     }),
   ];
 }

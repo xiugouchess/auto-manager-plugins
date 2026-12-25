@@ -26,12 +26,12 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
     - `"api"`：纯 API/HTTP/第三方接口工作流，不占用浏览器或协议会话槽位
     - `"emulator"`：Android 模拟器工作流，使用 `emulator` 控制实例
   - `adminOnly?: boolean`：设为 `true` 时标记为管理员专属工作流，仅管理员可见、创建与启动（适用于需要 `fs.*` 写盘采集数据等管理员专用流程）；必须与 `modules[].workflows` 摘要中的对应项保持一致
-  - `webSessionPersistenceModes?: string[]` 与 `defaultWebSessionPersistenceMode?: string`：声明工作流支持的 WebSession 持久化策略（`"temporary"` / `"task"` / `"account"` / `"bound_account"`）
+  - `webSessionPersistenceModes?: string[]` 与 `defaultWebSessionPersistenceMode?: string`：声明工作流支持的持久化 WebSession 策略（仅允许 `"task"`、`"account"`、`"bound_account"`）。`"temporary"` 为 `"browser"` / `"protocol"` 工作流的隐式内置模式，不可写入 `webSessionPersistenceModes`（写入会导致加载期校验失败）；`"api"` 与 `"emulator"` 工作流不可声明 `webSessionPersistenceModes` 或 `defaultWebSessionPersistenceMode`。此外，核心拥有 `workflow` / `boundAccount` 设置区、`runtime` / `webSession` 作用域、`runtime.*` / `webSession.*` 设置项及静态 `runtimeRequirements.webSession`，插件声明会被拒绝，且核心会在 `normalizeConfig` 前后对 `runtime` / `webSession` 执行快照保护。
   - `nodes: TaskFlowNodeRef[]`：工作流步骤引用列表
   - `lifecycle: { initializeNodeId: string; finalizeNodeId: string }`：**必填**的起止生命周期节点。构建器（`flow_build.go`）强制要求 `initializeNodeId === workflow.nodes[0].id`、`finalizeNodeId === workflow.nodes[workflow.nodes.length - 1].id`，且 `finalizeNodeId` 必须具备显式 `endFlow: true` 出边（宿主不做隐式首尾推断，也不为无出边节点补 `endFlow: true`）
   - `transitions: FlowTransition[] | Record<string, Record<string, FlowTransition>>`：节点退出信号转移表（推荐使用 `@am/compat` 的 `workflowTransitions([...])` 构造）
   - `executionRanges?: FlowExecutionRange[]`：预设执行子区间
-  - `runtimeActions?: TaskRuntimeAction[]`、`runStatistics`、`runSummary`、`runInfo`、`runPolicy`、`runtimeRequirements`、`settingsSchema`
+  - `runtimeActions?: TaskRuntimeAction[]`、`runStatistics`、`runSummary`、`runPolicy`、`runtimeRequirements`、`settingsSchema`（`runInfo` 由宿主机按 `runStatistics` 与固定 `completed` / `threads` / `average` 指标自动派生，忽略插件自定义 `workflow.runInfo`）
 
 ---
 
@@ -202,10 +202,19 @@ executionRanges: [
 要使任务支持并发，需在 `TaskTypeDefinition.runtimePolicy`（或工作流 `runtimePolicy`）中设置 `supportsConcurrency: true`，用户在启动任务或配置定时任务时即可指定 `concurrency > 1`。
 
 1. **线程隔离字段**：每个工作线程拥有独立的 `workerId` 与每轮独立的 `executionId`。插件应将临时状态、控制节点作用域、代理租约绑定到当前执行上下文或 `task.id` + `workerId` / `executionId`，避免多线程共享固定硬编码键互相覆盖。
-2. **资源租约（Leases）**：
-   - **账号**：通过 `accountPool.claimAccount` 在线程内原子取号，同一账号在同一任务并发下不会被重复认领；结束或中断时通过 `accountPool.releaseTaskAccounts` 释放。
-   - **代理**：使用 `proxy.resolveBrowser`、`proxy.releaseLease`、`proxy.releaseTask` 管理代理租约，异常/限流时调用 `proxy.cooldownExit` 与 `proxy.reportResult`。
-   - **浏览器与模拟器**：通过 `controlNodes.initBrowser` / `emulator.acquire` 获取独占实例，收尾时通过 `controlNodes.releaseScope` 或 `emulator.releaseScope` 释放。
+2. **资源租约与三层自动回收边界**：
+   宿主机按以下三个层级自动回收运行资源：
+
+   | 回收层级 | 触发时机 | 宿主自动执行的回收动作 |
+   |----------|----------|------------------------|
+   | **单次 JS 钩子调用级** | 每次钩子（`executeNode`、`action` 等）返回或异常退出时 | 释放当次 `webSession.acquire` / `tryAcquire` 租约、关闭当次 `protocol.open` 句柄、清理当次 `blob` 池 |
+   | **单次迭代 / 运行代际级** | 单轮执行完成或异常中止时（`releaseExecutionResources`） | 按序执行：`FinalizeRuntimeProfile` → `ReleaseBrowserControlNode`（幂等 claim、归还借用浏览器会话、保存非临时档案、截屏、清管理员代理、释放控制节点）→ 关闭执行级 `ProtocolClient` → `Emulator.ReleaseScope(taskID)`（**仅匹配 `scopeId === taskID`**）→ 父任务级 `ControlNodes.ReleaseScope(taskID)`（仅当 `taskID` 不含 `"/run/"`）→ `DeleteTaskTree` |
+   | **任务树级** | 非运行态 `ForceStop` / `Delete` / `failTask` 及并发受管任务整体退出时（`releaseTaskTreeResources`） | 在执行上述单次迭代回收之外，叠加调用 `ReleaseTaskProxy` 清理父任务级代理内存态 |
+
+   以下 **3 类资源宿主机不会自动回收**，必须由插件主动释放：
+   - **`accountPool.claimAccount` 认领的账号租约**：必须在收尾/异常路径显式调用 `accountPool.releaseTaskAccounts({ taskId })`；
+   - **逐迭代代理租约（`proxy.releaseLease`）**：串行模式与每轮迭代结束时宿主机不会自动调用 `releaseLease`（仅在任务树级退出时清除内存态且不触发冷却/计数），插件需按轮次显式调用 `proxy.releaseLease({ taskId: workerId })`；
+   - **自定义 `scopeId` 的模拟器实例**：宿主机自动回收仅匹配 `scopeId === taskID`，如 `emu_${taskId}_w${workerId}` 等自定义作用域需由插件在 `finally` 或收尾节点调用 `emulator.releaseScope({ scopeId, release })` 释放。
 3. **批次钩子与失败收尾**：
    - `preflightBatchAccounts(req)`：在批量任务启动或预览前校验输入行格式与合法性，返回 `{ result, handled }`。
    - `classifyBatchResume(req)`：当任务开启 `account.batchResumeEnabled` 时，在认领前判定当前迭代是否应跳过，返回 `{ skip }`。

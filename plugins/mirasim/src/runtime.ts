@@ -10,7 +10,6 @@ import {
   listAccounts,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   runtimeLog,
   runtimeLogEvent,
@@ -637,16 +636,6 @@ export function releaseMirasimProxy(task: TaskDescriptor): void {
   }
   const workerId = taskWorkerId(task);
   const errors: string[] = [];
-  try {
-    proxyReportResult({
-      taskId: workerId,
-      parentTaskId: parentTaskId(task),
-      workerId,
-      key: strField(binding, 'key', 'Key'),
-    });
-  } catch (err) {
-    errors.push(err instanceof Error ? err.message : String(err));
-  }
   try {
     proxyReleaseLease(workerId);
   } catch (err) {

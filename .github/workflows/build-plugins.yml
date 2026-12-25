@@ -144,7 +144,18 @@ jobs:
               throw new Error(`Invalid bundle size for ${file}: ${buf.length} bytes`);
             }
             const id = file.slice(0, -'.amplugin'.length);
-            const meta = manifestsById.get(id) || {};
+            const meta = manifestsById.get(id);
+            if (!meta) {
+              throw new Error(`Missing manifest.json for plugin bundle ${file} (id=${id})`);
+            }
+            const name = typeof meta.name === 'string' ? meta.name.trim() : '';
+            const version = typeof meta.version === 'string' ? meta.version.trim() : '';
+            if (!name) {
+              throw new Error(`Missing or empty manifest.name for plugin ${id}`);
+            }
+            if (!version) {
+              throw new Error(`Missing or empty manifest.version for plugin ${id}`);
+            }
             const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
             const immutableFile = `${id}-${sha256.slice(0, 12)}.amplugin`;
             const immutablePath = path.join(distDir, immutableFile);
@@ -153,8 +164,8 @@ jobs:
             checksumLines.push(`${sha256}  ${immutableFile}`);
             records.push({
               id,
-              name: meta.name || id,
-              version: meta.version || '1.0.0',
+              name,
+              version,
               channel,
               description: meta.description || '',
               file: immutableFile,

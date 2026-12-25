@@ -13,7 +13,6 @@ import {
   persistentDataUpdate,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeNow,
@@ -977,13 +976,6 @@ export function executeNexComplete(req: NodeRequest): NodeOutcome {
     const workerId = taskWorkerID(req);
     const pTaskId = parentTaskID(req);
     try {
-      proxyReportResult({
-        taskId: workerId,
-        parentTaskId: pTaskId,
-        workerId,
-        key: proxyBinding.key ?? '',
-        success: successful,
-      });
       proxyReleaseLease(workerId);
       appendLog('info', '出站代理租约已释放。');
       if (taskExecutionID(req) === pTaskId) {

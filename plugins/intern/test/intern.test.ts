@@ -879,3 +879,11 @@ test('createKey reuses persisted idempotency key from pluginData', async () => {
     },
   );
 });
+
+test('marks internApiKey account field hidden by default with password display', () => {
+  const fields = internPlugin.describe().accountFields ?? [];
+  const apiKeyField = fields.find((f) => f.key === 'internApiKey');
+  assert.ok(apiKeyField);
+  assert.equal(apiKeyField.defaultVisible, false);
+  assert.equal((apiKeyField.display as { type?: string } | undefined)?.type, 'password');
+});

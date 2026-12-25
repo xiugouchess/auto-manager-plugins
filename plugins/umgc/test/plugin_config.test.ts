@@ -481,7 +481,6 @@ describe('umgc manifest, describe, config & pure utilities', () => {
         'runtime.stateGet': () => ({ exists: false, value: '' }),
         'runtime.stateSet': () => ({}),
         'runtime.setLastProxy': () => ({}),
-        'proxy.reportResult': () => ({}),
         'proxy.releaseLease': () => ({}),
         'accountPool.releaseTaskAccounts': () => ({}),
         'proxy.releaseTask': (p) => {

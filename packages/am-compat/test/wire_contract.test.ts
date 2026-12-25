@@ -49,8 +49,15 @@ import {
   accountPoolOutlookAliasCount,
   accountPoolMarkOutlookAliasRoundCompleted,
   accountPoolOutlookRecoveryEmail,
+  browserGetHTML,
+  browserGetHTMLResult,
   fsMkdir,
   fsWriteFile,
+  proxyReportResult,
+  runtimeReadAssetBytes,
+  runtimeStepOutputGet,
+  type BrowserState,
+  type ProxyResultRequest,
 } from '../src/index.ts';
 
 test('browserQueryElements unwraps host BrowserElementSnapshot { url, title, elements }', () => {
@@ -208,7 +215,118 @@ test('WebSession keys use canonical key formats and snapshotHasCookies handles m
     snapshotHasSessionData({ complete: false, cookies: { 'https://google.com': [{ name: 'A', value: '1' }] } }),
     true,
   );
+  assert.equal(snapshotHasSessionData({ complete: true, cookies: {} }), false);
   assert.equal(snapshotHasSessionData({ complete: false, cookies: {} }), false);
+  assert.equal(snapshotHasSessionData({ complete: true, passkeys: [{ id: 'pk_1' }] }), true);
+  assert.equal(
+    snapshotHasSessionData({ complete: true, localStorage: { 'https://google.com': { k: 'v' } } }),
+    true,
+  );
+  assert.equal(
+    snapshotHasSessionData({ complete: true, sessionStorage: { 'https://google.com': { k: 'v' } } }),
+    true,
+  );
+});
+
+test('browserGetHTMLResult, BrowserState, buildProxyRequest, proxyReportResult, runtimeStepOutputGet, and runtimeReadAssetBytes', () => {
+  const sampleState: BrowserState = {
+    url: 'https://example.com',
+    pendingUrl: '',
+    title: 'Example',
+    readyState: 'complete',
+    text: 'hello',
+    lastNavigationError: '',
+    lastNavigationErrorUrl: '',
+    navigationHistory: ['https://example.com'],
+  };
+  assert.equal(sampleState.readyState, 'complete');
+  assert.equal('ready' in sampleState, false);
+
+  const req: ProxyResultRequest = { taskId: 't1', blacklist: true, skipUsage: false };
+  const chunks = [Buffer.from('hel').toString('base64'), Buffer.from('lo!').toString('base64')];
+  const seenOffsets: number[] = [];
+
+  const mock = createMockAm({
+    'browser.getHTML': () => ({
+      html: '<html>ok</html>',
+      url: 'https://example.com',
+      title: 'Example',
+      readyState: 'complete',
+      htmlLength: 100,
+      truncated: true,
+    }),
+    'proxy.reportResult': () => null,
+    'runtime.stepOutputGet': () => null,
+    'runtime.readAsset': (params) => {
+      const { offset = 0 } = params as { offset?: number };
+      seenOffsets.push(offset);
+      const idx = offset === 0 ? 0 : 1;
+      return {
+        path: 'a.bin',
+        data: chunks[idx],
+        size: 3,
+        totalSize: 6,
+        sha256: '',
+        offset,
+        eof: idx === 1,
+      };
+    },
+  });
+  const restore = mock.install();
+  try {
+    const htmlRes = browserGetHTMLResult(15);
+    assert.deepEqual(htmlRes, {
+      html: '<html>ok</html>',
+      url: 'https://example.com',
+      title: 'Example',
+      readyState: 'complete',
+      htmlLength: 100,
+      truncated: true,
+    });
+    assert.equal(browserGetHTML(15), '<html>ok</html>');
+
+    proxyReportResult(req);
+    assert.equal(runtimeStepOutputGet<{ a: number }>('step_1'), null);
+
+    const assetBytes = runtimeReadAssetBytes('a.bin');
+    assert.equal(Buffer.from(assetBytes).toString('utf8'), 'hello!');
+    assert.deepEqual(seenOffsets, [0, 3]);
+  } finally {
+    restore();
+  }
+
+  // Fractional cooldownMinutes / rotationInterval / warmTargetSize
+  const proxyReq = buildProxyRequest({
+    taskId: 't1',
+    proxyConfig: { source: 'resin', cooldownMinutes: 0.5, rotationInterval: 0.5 },
+    warmTargetSize: 0.2,
+  });
+  assert.equal(proxyReq.cooldownMillis, 30_000);
+  assert.equal(proxyReq.rotationInterval, 1);
+  assert.equal(proxyReq.warmTargetSize, 1);
+
+  // Tiny positive cooldownMinutes clamps up to 1ms.
+  const tinyProxyReq = buildProxyRequest({
+    taskId: 't1',
+    proxyConfig: { source: 'resin', cooldownMinutes: 0.000001 },
+  });
+  assert.equal(tinyProxyReq.cooldownMillis, 1);
+
+  // runtimeReadAssetBytes error cases: no progress before EOF, invalid data, totalSize mismatch.
+  const badMocks: Array<{ name: string; handler: () => unknown }> = [
+    { name: 'invalid data', handler: () => ({ path: 'a.bin', eof: true }) },
+    { name: 'no progress', handler: () => ({ path: 'a.bin', data: '', totalSize: 4, eof: false }) },
+    { name: 'size mismatch', handler: () => ({ path: 'a.bin', data: Buffer.from('ab').toString('base64'), totalSize: 5, eof: true }) },
+  ];
+  for (const tc of badMocks) {
+    const m = createMockAm({ 'runtime.readAsset': tc.handler });
+    const r = m.install();
+    try {
+      assert.throws(() => runtimeReadAssetBytes('a.bin'), `expected throw for ${tc.name}`);
+    } finally {
+      r();
+    }
+  }
 });
 
 test('openProtocolClient forwards config.snapshot to protocol.open', () => {

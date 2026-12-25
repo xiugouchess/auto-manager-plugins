@@ -200,10 +200,12 @@ try {
 ### `proxy.releaseTask`
 - **能力名**：`proxy.releaseTask`
 - **签名**：`am.proxy.releaseTask(params: { taskId: string }): null`
+- **说明**：经 `proxyParentTaskID` 剥离 `/worker/` 后清除**整个父任务所有并发 worker** 的内存租约、inflight 状态、管理池、分配记录与计数，**不执行出口冷却与轮换计数 `usage+1`**。DB 级持久化冷却、黑名单与搜索游标保留至任务删除（`CleanupTaskProxyRuntime`）。并发子 worker 不应调用 `releaseTask`（仅用于任务整体退出或清理）。
 
 ### `proxy.releaseLease`
 - **能力名**：`proxy.releaseLease`
 - **签名**：`am.proxy.releaseLease(params: { taskId: string }): null`
+- **说明**：传入当前 worker 标识（如 `req.workerId`），仅释放当前 worker 的租约，并在此刻执行出口冷却（`cooldownTaskIP`）与轮换计数 `usage+1`（`markProxyResult`），除非租约已标记 `BypassCooldown` 或 `SkipUsage`。串行模式与每轮迭代结束时宿主机不会自动调用 `releaseLease`，需由插件显式调用。
 
 ### `proxy.reportResult`
 - **能力名**：`proxy.reportResult`
@@ -221,6 +223,7 @@ try {
     };
   }): null
   ```
+- **说明**：仅接受 `taskId`、`parentTaskId`、`workerId`、`allocationScope`、`key`、`skipUsage`、`blacklist` 字段（**无 `success` 字段**，未知字段会被宿主机静默忽略）。该调用仅在匹配活跃租约上标记 `blacklist` 或 `skipUsage`，**不推进轮换计数**（轮换计数与冷却在 `proxy.releaseLease` 时执行）。
 
 ### `proxy.cooldownExit`
 - **能力名**：`proxy.cooldownExit`
@@ -450,12 +453,12 @@ am.browser.frames.click({
 - `controlNodes.acquire`：`am.controlNodes.acquire({ request: { ownerScope?: string; requireUpstreamProxy?: boolean; allowPrivateUpstreamProxy?: boolean; nodeId?: string; name?: string; scopeId: string; ownerId?: string; workerIndex?: number; runIndex?: number; image?: string; serverUrl?: string; startUrl?: string; runtimeMode?: string; blockResources?: boolean; places?: Record<string, unknown>; proxy?: Record<string, unknown>; session?: Record<string, unknown> } })` -> `ControlNode`
 - `controlNodes.release`：`am.controlNodes.release({ node: ControlNode })` -> `null`
 - `controlNodes.releaseScope`：`am.controlNodes.releaseScope({ scopeId: string })` -> `{ released: number }`
-- `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext }`
-- `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext; webSessionKey: string; persistenceMode: string; snapshot: WebSessionSnapshot }`
-- `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: WebSessionSnapshot }`
-- `controlNodes.borrowBrowserForProtocol`：`am.controlNodes.borrowBrowserForProtocol({})` -> `ControlNode`
-- `controlNodes.finalizeProtocol`：`am.controlNodes.finalizeProtocol({})` -> `null`
-- `controlNodes.releaseBrowser`：`am.controlNodes.releaseBrowser({ node?: ControlNode })` -> `{ released: boolean }`
+- `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext }`
+- `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext; webSessionKey: string; persistenceMode: string; snapshot: WebSessionSnapshot }`
+- `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: WebSessionSnapshot }`
+- `controlNodes.borrowBrowserForProtocol`：`am.controlNodes.borrowBrowserForProtocol({})` -> `ControlNode`（依赖当前登录所有权为 `LoginStateProtocol`；按需懒获取最多 1 个执行级 `BrowserNode` 并挂载到 `TaskRuntimeResources.Browser`，重复调用复用同一节点。异常退出时由 Runner `releaseExecutionResources` 兜底回收）
+- `controlNodes.finalizeProtocol`：`am.controlNodes.finalizeProtocol({})` -> `null`（自动将借用浏览器的 WebSession 回写至**宿主执行级 `TaskRuntimeResources.ProtocolClient`** 用于持久化落盘并释放资源；若同次 `executeNode` 调用内仍需继续复用 `am.protocol.open` 打开的独立 `handle` 发请求，仍须显式调用 `am.browser.exportWebSession` + `am.protocol.replaceWebSession({ handle, snapshot })`）
+- `controlNodes.releaseBrowser`：`am.controlNodes.releaseBrowser({ node?: ControlNode })` -> `{ released: boolean }`（释放借用浏览器时同样自动回写 WebSession 至宿主执行级 `TaskRuntimeResources.ProtocolClient`；对独立 `am.protocol.open` 句柄不自动同步）
 
 ### reCAPTCHA 图像网格识别（3 项）
 - `controlNodes.recaptchaReady`：`am.controlNodes.recaptchaReady(params?: { profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ ready: boolean }`

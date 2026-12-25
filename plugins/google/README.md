@@ -49,7 +49,7 @@
 挂载于 `pool: "google"`（`pluginId: "google"`）的主要侧载字段包括：
 
 - 风控与安全：`status`、`security_status`、`security_risk_status`、`gmail_status`
-- 服务状态与凭证：`antigravity_status`、`antigravity_verification_status`、`gcp_verification_status`、`antigravity_rt`、`colab_rt`、`antigravity_ban_count`、`antigravity_banned_at`、`antigravity_appeal_submitted_at`、`appeal_submitted_at`
+- 服务状态与凭证：`antigravity_status`、`antigravity_verification_status`、`gcp_verification_status`、`antigravity_rt`（默认隐藏，`password`）、`colab_rt`（默认隐藏，`password`）、`antigravity_ban_count`、`antigravity_banned_at`、`antigravity_appeal_submitted_at`、`appeal_submitted_at`
 - 家庭组与区域：`family_role`、`family_group`、`family_plan`、`account_plan`、`family_joined_at`、`family_history`、`play_region`、`account_region`、`contact_email`
 - 代理记忆：`proxySource`、`proxyIdentity`
 

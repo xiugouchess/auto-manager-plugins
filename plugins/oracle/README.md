@@ -39,7 +39,7 @@ Oracle 插件实现 Oracle Cloud（`signup.cloud.oracle.com`）云账号注册�
 14. `submit-registration`（`oracle.registration.submit_registration`）：校验支付已完成且尚未提交试用，勾选协议后持久化 `oracle.trial_submitted="true"` 并点击 `#startMyTrialBtn`。
 15. `check-result`（`oracle.registration.check_result`）：检查邮箱验证失败与 ABC 拒注错误（`We're unable to complete your sign up` 等）；若无错误且连续 3 秒稳定停留在无加载/报错阻塞元素的 `*.oracle.com` 页面，发射 `possible_success`。
 16. `wait-for-inspection`（`oracle.registration.wait_for_inspection`）：保留现场持续监控页面（每 2 秒轮询一次），直到发现延迟错误或由用户手动停止任务。
-17. `complete`（`oracle.registration.complete`）：统一清理现场、保存脱敏清理后的 WebSession、释放浏览器、账号池与代理租约，并将失败信息汇总为 `failure` 统计结果。
+17. `complete`（`oracle.registration.complete`）：统一清理现场、保存脱敏清理后的 WebSession、释放浏览器、账号池与代理租约并无条件清空运行时状态键；若同时存在前置失败与清理错误，合并返回主失败原因与清理错误；否则将前置失败汇总为 `failure` 统计结果。
 
 ### 1.3 信号流转
 

@@ -152,6 +152,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'SSO',
       pools,
       defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: TASK_TYPE_GROK,
@@ -159,6 +160,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'Grok密码',
       pools,
       defaultVisible: false,
+      display: { type: 'password' },
     }),
   ];
 }

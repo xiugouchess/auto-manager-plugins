@@ -10,9 +10,23 @@ export interface ControlNode {
 
 export interface BrowserState {
   url: string;
+  pendingUrl?: string;
   title: string;
-  ready?: boolean;
+  readyState?: string;
+  text?: string;
+  lastNavigationError?: string;
+  lastNavigationErrorUrl?: string;
+  navigationHistory?: string[];
   [key: string]: unknown;
+}
+
+export interface BrowserHTMLResult {
+  html: string;
+  url: string;
+  title: string;
+  readyState: string;
+  htmlLength: number;
+  truncated: boolean;
 }
 
 export interface BrowserActionResult {
@@ -162,13 +176,47 @@ export function browserGetNetworkRequests(
   return am.browser.getNetworkRequests({ ...nodePayload(node), idleMs, limit }) as Record<string, unknown>;
 }
 
-export function browserGetHTML(maxLength = 0, node?: ControlNode): string {
-  const res = am.browser.getHTML({ ...nodePayload(node), maxLength });
-  if (typeof res === 'string') return res;
-  if (res && typeof res === 'object' && typeof (res as { html?: unknown }).html === 'string') {
-    return (res as { html: string }).html;
+export function browserGetHTMLResult(maxLength = 0, node?: ControlNode): BrowserHTMLResult {
+  const res: unknown = am.browser.getHTML({ ...nodePayload(node), maxLength });
+  if (typeof res === 'string') {
+    return {
+      html: res,
+      url: '',
+      title: '',
+      readyState: '',
+      htmlLength: res.length,
+      truncated: false,
+    };
   }
-  return String(res ?? '');
+  if (res && typeof res === 'object') {
+    const obj = res as Partial<BrowserHTMLResult>;
+    const html = typeof obj.html === 'string' ? obj.html : '';
+    const htmlLength =
+      typeof obj.htmlLength === 'number' && Number.isFinite(obj.htmlLength)
+        ? obj.htmlLength
+        : html.length;
+    return {
+      html,
+      url: typeof obj.url === 'string' ? obj.url : '',
+      title: typeof obj.title === 'string' ? obj.title : '',
+      readyState: typeof obj.readyState === 'string' ? obj.readyState : '',
+      htmlLength,
+      truncated: Boolean(obj.truncated),
+    };
+  }
+  const html = String(res ?? '');
+  return {
+    html,
+    url: '',
+    title: '',
+    readyState: '',
+    htmlLength: html.length,
+    truncated: false,
+  };
+}
+
+export function browserGetHTML(maxLength = 0, node?: ControlNode): string {
+  return browserGetHTMLResult(maxLength, node).html;
 }
 
 export function browserScreenshot(node?: ControlNode): {

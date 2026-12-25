@@ -47,6 +47,9 @@ export function base64ToBytes(base64: string): Uint8Array {
   if (cleaned === '') {
     return new Uint8Array(0);
   }
+  if (cleaned.length % 4 === 1) {
+    throw new AmError('INVALID_ARGUMENT', 'Invalid Base64 string length');
+  }
   const padded = cleaned.length % 4 === 0 ? cleaned : cleaned + '='.repeat(4 - (cleaned.length % 4));
   const binary = atob(padded);
   const out = new Uint8Array(binary.length);
@@ -76,13 +79,12 @@ export function hexToBytes(hex: string): Uint8Array {
   if (clean.length % 2 !== 0) {
     throw new AmError('INVALID_ARGUMENT', 'Hex string must have an even length');
   }
+  if (!/^[0-9a-fA-F]*$/.test(clean)) {
+    throw new AmError('INVALID_ARGUMENT', 'Hex string contains invalid characters');
+  }
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
-    const byte = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) {
-      throw new AmError('INVALID_ARGUMENT', `Invalid hex byte at offset ${i * 2}`);
-    }
-    out[i] = byte;
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
 }

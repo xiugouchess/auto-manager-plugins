@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -94,8 +95,16 @@ export function validateUIPath(rawName) {
   return clean;
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStringArray(value) {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
 export function validateManifest(manifest, expectedId) {
-  if (!manifest || typeof manifest !== 'object') {
+  if (!isPlainObject(manifest)) {
     throw new Error('manifest.json must be a JSON object');
   }
   if (manifest.schemaVersion !== 1) {
@@ -107,14 +116,74 @@ export function validateManifest(manifest, expectedId) {
   if (expectedId && manifest.id !== expectedId) {
     throw new Error(`Manifest id ${JSON.stringify(manifest.id)} does not match expected ${JSON.stringify(expectedId)}`);
   }
+  if (typeof manifest.name !== 'string' || manifest.name.trim() === '') {
+    throw new Error(`Invalid plugin name in manifest.json: ${JSON.stringify(manifest.name)}`);
+  }
+  if (typeof manifest.version !== 'string' || manifest.version.trim() === '') {
+    throw new Error(`Invalid plugin version in manifest.json: ${JSON.stringify(manifest.version)}`);
+  }
+  if (manifest.description !== undefined && typeof manifest.description !== 'string') {
+    throw new Error(`Invalid description in manifest.json: expected string`);
+  }
   if (manifest.runtime !== 'js') {
     throw new Error(`Unsupported runtime ${JSON.stringify(manifest.runtime)}: only "js" is supported`);
   }
   if (manifest.entry !== 'plugin.js') {
     throw new Error(`Unsupported entry ${JSON.stringify(manifest.entry)}: expected "plugin.js"`);
   }
-  if (manifest.audience !== undefined && manifest.audience !== 'all' && manifest.audience !== 'admin_only') {
+  const audience = manifest.audience === undefined || manifest.audience === '' ? 'all' : manifest.audience;
+  if (audience !== 'all' && audience !== 'admin_only') {
     throw new Error(`Invalid audience ${JSON.stringify(manifest.audience)}`);
+  }
+  if (manifest.capabilities !== undefined && !isStringArray(manifest.capabilities)) {
+    throw new Error('Invalid capabilities in manifest.json: expected string[]');
+  }
+  if (manifest.assets !== undefined && !isStringArray(manifest.assets)) {
+    throw new Error('Invalid assets in manifest.json: expected string[]');
+  }
+  if (manifest.workbench !== undefined) {
+    if (!isPlainObject(manifest.workbench)) {
+      throw new Error('Invalid workbench in manifest.json: expected object');
+    }
+    if (!Array.isArray(manifest.workbench.pages) || manifest.workbench.pages.length === 0) {
+      throw new Error('Invalid workbench.pages in manifest.json: expected non-empty array');
+    }
+    const seenPageIds = new Set();
+    for (const page of manifest.workbench.pages) {
+      if (!isPlainObject(page)) {
+        throw new Error('Invalid workbench page entry in manifest.json: expected object');
+      }
+      if (typeof page.id !== 'string' || page.id.trim() === '') {
+        throw new Error(`Invalid workbench page id: ${JSON.stringify(page.id)}`);
+      }
+      const pageId = page.id.trim();
+      if (seenPageIds.has(pageId)) {
+        throw new Error(`Duplicate workbench page id: ${JSON.stringify(pageId)}`);
+      }
+      seenPageIds.add(pageId);
+      if (typeof page.label !== 'string' || page.label.trim() === '') {
+        throw new Error(`Invalid workbench page label for ${JSON.stringify(pageId)}: ${JSON.stringify(page.label)}`);
+      }
+      if (typeof page.entry !== 'string' || page.entry.trim() === '') {
+        throw new Error(`Invalid workbench page entry for ${JSON.stringify(pageId)}: ${JSON.stringify(page.entry)}`);
+      }
+    }
+  }
+  if (manifest.hooks !== undefined) {
+    if (!isPlainObject(manifest.hooks)) {
+      throw new Error('Invalid hooks in manifest.json: expected object');
+    }
+    if (
+      manifest.hooks.tickIntervalSeconds !== undefined &&
+      (typeof manifest.hooks.tickIntervalSeconds !== 'number' ||
+        !Number.isInteger(manifest.hooks.tickIntervalSeconds) ||
+        manifest.hooks.tickIntervalSeconds < 0)
+    ) {
+      throw new Error(`Invalid hooks.tickIntervalSeconds: ${JSON.stringify(manifest.hooks.tickIntervalSeconds)}`);
+    }
+    if (manifest.hooks.onTaskFinished !== undefined && typeof manifest.hooks.onTaskFinished !== 'boolean') {
+      throw new Error(`Invalid hooks.onTaskFinished: ${JSON.stringify(manifest.hooks.onTaskFinished)}`);
+    }
   }
 }
 
@@ -266,35 +335,149 @@ function walkRegularFiles(dirPath, baseDir = dirPath) {
   return out;
 }
 
-function ensureUiBuilt(uiDirAbs, rebuildUi) {
-  const uiDistIndex = path.join(uiDirAbs, 'dist', 'index.html');
-  if (!rebuildUi && fs.existsSync(uiDistIndex)) {
-    return;
+function walkUiSourceFiles(dirPath, baseDir = dirPath, depth = 0) {
+  const out = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (depth === 0 && (entry.name === 'node_modules' || entry.name === 'dist')) {
+      continue;
+    }
+    const full = path.join(dirPath, entry.name);
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Symbolic link in UI directory: ${full}`);
+    }
+    if (stat.isDirectory()) {
+      out.push(...walkUiSourceFiles(full, baseDir, depth + 1));
+    } else if (stat.isFile()) {
+      const rel = path.relative(baseDir, full).split(path.sep).join('/');
+      out.push({ full, rel });
+    } else {
+      throw new Error(`Non-regular file in UI directory: ${full}`);
+    }
   }
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return out;
+}
+
+function computeUiFingerprint(uiDirAbs) {
+  const lockFile = path.join(uiDirAbs, 'package-lock.json');
+  const lockSha256 = fs.existsSync(lockFile)
+    ? crypto.createHash('sha256').update(fs.readFileSync(lockFile)).digest('hex')
+    : '';
+  const files = walkUiSourceFiles(uiDirAbs);
+  const hash = crypto.createHash('sha256');
+  hash.update(`node:${process.version}\0`);
+  hash.update(`lock:${lockSha256}\0`);
+  for (const file of files) {
+    hash.update(file.rel);
+    hash.update('\0');
+    hash.update(fs.readFileSync(file.full));
+    hash.update('\0');
+  }
+  return { fingerprint: hash.digest('hex'), lockSha256 };
+}
+
+function invokeSyncRunner(runner, cmd, args, options) {
+  const ret = runner(cmd, args, options);
+  if (ret && (typeof ret === 'object' || typeof ret === 'function') && typeof ret.then === 'function') {
+    ret.then(() => {}, () => {});
+    throw new Error('Async UI build command runner is not supported');
+  }
+}
+
+export function ensureUiBuilt(uiDirAbs, rebuildUi = false, runCommand = undefined) {
+  const uiDistDir = path.join(uiDirAbs, 'dist');
+  const uiDistIndex = path.join(uiDistDir, 'index.html');
+  const stampPath = path.join(uiDistDir, '.build-stamp.json');
   const nodeModules = path.join(uiDirAbs, 'node_modules');
   const lockFile = path.join(uiDirAbs, 'package-lock.json');
-  console.log(`[ui] Building workbench UI in ${path.relative(REPO_ROOT, uiDirAbs)}...`);
-  if (!fs.existsSync(nodeModules)) {
-    execFileSync(npmCmd, [fs.existsSync(lockFile) ? 'ci' : 'install'], {
-      cwd: uiDirAbs,
-      stdio: 'inherit',
-      shell: process.platform === 'win32',
-    });
+  const lockStampPath = path.join(nodeModules, '.am-lock-sha256');
+
+  const { fingerprint, lockSha256 } = computeUiFingerprint(uiDirAbs);
+
+  if (!rebuildUi && fs.existsSync(uiDistIndex) && fs.existsSync(stampPath)) {
+    try {
+      const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+      if (
+        stamp &&
+        stamp.fingerprint === fingerprint &&
+        stamp.lockSha256 === lockSha256 &&
+        stamp.nodeVersion === process.version
+      ) {
+        return;
+      }
+    } catch {
+      // Invalid stamp triggers clean rebuild
+    }
   }
-  execFileSync(npmCmd, ['run', 'build'], {
+
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const runner =
+    runCommand ??
+    ((cmd, args, opts) => {
+      execFileSync(cmd, args, opts);
+    });
+  const runnerOpts = {
     cwd: uiDirAbs,
     stdio: 'inherit',
     shell: process.platform === 'win32',
-  });
-  if (!fs.existsSync(uiDistIndex)) {
-    throw new Error(`UI build did not produce ${uiDistIndex}`);
+  };
+
+  const relDisplay = path.relative(REPO_ROOT, uiDirAbs) || uiDirAbs;
+  console.log(`[ui] Building workbench UI in ${relDisplay}...`);
+
+  let existingLockStamp = '';
+  if (fs.existsSync(lockStampPath)) {
+    try {
+      existingLockStamp = fs.readFileSync(lockStampPath, 'utf8').trim();
+    } catch {
+      existingLockStamp = '';
+    }
+  }
+  const hasLockFile = fs.existsSync(lockFile);
+  const needInstall = !fs.existsSync(nodeModules) || (hasLockFile && existingLockStamp !== lockSha256);
+  if (needInstall) {
+    invokeSyncRunner(runner, npmCmd, [hasLockFile ? 'ci' : 'install'], runnerOpts);
+    if (fs.existsSync(nodeModules) && hasLockFile) {
+      fs.writeFileSync(lockStampPath, lockSha256 + '\n', 'utf8');
+    }
+  }
+
+  let backupDir = '';
+  if (fs.existsSync(uiDistDir)) {
+    backupDir = path.join(uiDirAbs, `.dist-backup-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+    fs.renameSync(uiDistDir, backupDir);
+  }
+  try {
+    invokeSyncRunner(runner, npmCmd, ['run', 'build'], runnerOpts);
+    if (!fs.existsSync(uiDistIndex)) {
+      throw new Error(`UI build did not produce ${uiDistIndex}`);
+    }
+    fs.writeFileSync(
+      stampPath,
+      JSON.stringify({ fingerprint, lockSha256, nodeVersion: process.version }, null, 2) + '\n',
+      'utf8',
+    );
+    if (backupDir && fs.existsSync(backupDir)) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    if (fs.existsSync(uiDistDir)) {
+      fs.rmSync(uiDistDir, { recursive: true, force: true });
+    }
+    if (backupDir && fs.existsSync(backupDir)) {
+      fs.renameSync(backupDir, uiDistDir);
+    }
+    throw err;
   }
 }
 
 export async function compilePluginEntry(entryPath, repoRoot = REPO_ROOT) {
+  const resolvedRoot = path.resolve(repoRoot);
+  const resolvedEntry = path.resolve(resolvedRoot, entryPath);
   const result = await esbuild.build({
-    entryPoints: [entryPath],
+    absWorkingDir: resolvedRoot,
+    entryPoints: [resolvedEntry],
     bundle: true,
     format: 'iife',
     target: 'es2020',
@@ -303,8 +486,8 @@ export async function compilePluginEntry(entryPath, repoRoot = REPO_ROOT) {
     write: false,
     minifySyntax: true,
     alias: {
-      '@am/sdk': path.join(repoRoot, 'packages', 'am-sdk', 'src', 'index.ts'),
-      '@am/compat': path.join(repoRoot, 'packages', 'am-compat', 'src', 'index.ts'),
+      '@am/sdk': path.join(resolvedRoot, 'packages', 'am-sdk', 'src', 'index.ts'),
+      '@am/compat': path.join(resolvedRoot, 'packages', 'am-compat', 'src', 'index.ts'),
     },
   });
   if (!result.outputFiles || result.outputFiles.length === 0) {
@@ -361,10 +544,18 @@ export async function bundlePlugin(spec, options = {}) {
   }
 
   // Collect workbench UI files if declared
-  if (manifest.workbench && Array.isArray(manifest.workbench.pages) && manifest.workbench.pages.length > 0) {
-    const uiDirRel = spec.uiDir ?? path.posix.join('plugins', spec.dir, 'ui');
-    const uiDirAbs = path.resolve(repoRoot, uiDirRel);
-    ensureUiBuilt(uiDirAbs, rebuildUi);
+  const uiDirRel = spec.uiDir ?? path.posix.join('plugins', spec.dir, 'ui');
+  const uiDirAbs = path.resolve(repoRoot, uiDirRel);
+  const hasWorkbenchPages = Boolean(
+    manifest.workbench && Array.isArray(manifest.workbench.pages) && manifest.workbench.pages.length > 0,
+  );
+  if (fs.existsSync(uiDirAbs) && !hasWorkbenchPages) {
+    throw new Error(
+      `Plugin ${JSON.stringify(spec.id)} has UI directory ${uiDirRel} but manifest.workbench.pages is missing or empty; declare workbench.pages in manifest.json`,
+    );
+  }
+  if (hasWorkbenchPages) {
+    ensureUiBuilt(uiDirAbs, rebuildUi, options.runCommand);
     const uiDistDir = path.join(uiDirAbs, 'dist');
     const uiStat = fs.lstatSync(uiDistDir);
     if (uiStat.isSymbolicLink() || !uiStat.isDirectory()) {
@@ -373,6 +564,7 @@ export async function bundlePlugin(spec, options = {}) {
     const uiFiles = walkRegularFiles(uiDistDir);
     const packedUiPaths = new Set();
     for (const file of uiFiles) {
+      if (file.rel === '.build-stamp.json') continue;
       const zipRel = validateBundlePath(`ui/${file.rel}`);
       packedUiPaths.add(zipRel);
       entries.push({ name: zipRel, data: fs.readFileSync(file.full) });

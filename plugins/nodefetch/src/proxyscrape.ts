@@ -9,7 +9,6 @@ import {
   mailListMessages,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeNow,
@@ -754,13 +753,6 @@ export function executeProxyScrapeComplete(req: NodeRequest): NodeOutcome {
     const workerId = taskWorkerID(req);
     const pTaskId = parentTaskID(req);
     try {
-      proxyReportResult({
-        taskId: workerId,
-        parentTaskId: pTaskId,
-        workerId,
-        key: proxyBinding.key ?? '',
-        success: !failed,
-      });
       proxyReleaseLease(workerId);
       if (taskExecutionID(req) === pTaskId) {
         proxyReleaseTask(workerId);

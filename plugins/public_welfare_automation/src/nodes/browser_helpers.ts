@@ -31,7 +31,6 @@ export interface BrowserState {
   url: string;
   title: string;
   text: string;
-  ready: boolean;
   readyState: string;
   loading: boolean;
   pendingUrl: string;
@@ -190,7 +189,6 @@ export function browserNodeState(node: ControlNodeRef): BrowserState {
     url: String(raw?.url ?? ''),
     title: String(raw?.title ?? ''),
     text: String(raw?.text ?? ''),
-    ready: Boolean(raw?.ready),
     readyState: String(raw?.readyState ?? ''),
     loading: Boolean(raw?.loading),
     pendingUrl: String(raw?.pendingUrl ?? ''),
@@ -527,7 +525,6 @@ export function clickAndFollowBrowserTransition(
           url: actionResult.url,
           title: '',
           text: '',
-          ready: true,
           readyState: 'complete',
           loading: false,
           pendingUrl: '',

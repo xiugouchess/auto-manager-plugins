@@ -27,8 +27,8 @@ Grok / xAI 插件提供三条工作流：`protocol_registration`（注册，混�
 - `registrationCountry`：注册出口代理国家代码
 - `registrationIpSource`（枚举映射：`none` / `manual` / `resin` / `nex`）：注册代理来源
 - `registrationTime`：注册完成时间戳（本地 `YYYY-MM-DD HH:MM:SS`）
-- `sso`：从 `.grok.com` Cookie 提取的有效 `sso` 凭证
-- `grokPassword`：随机生成的注册密码（前缀 `Gk1!` + 20 字节 Base64URL 随机串）
+- `sso`（默认隐藏，`password`）：从 `.grok.com` Cookie 提取的有效 `sso` 凭证
+- `grokPassword`（默认隐藏，`password`）：随机生成的注册密码（前缀 `Gk1!` + 20 字节 Base64URL 随机串）
 - `lastProxySource` / `lastProxyIdentity`：粘性代理回溯字段
 
 ---

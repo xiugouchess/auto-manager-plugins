@@ -76,22 +76,44 @@ function normalizeHeadersMap(raw: unknown): Record<string, string[]> {
   return out;
 }
 
+function normalizeRequestBody(
+  options: {
+    body?: string;
+    bodyBytes?: Uint8Array;
+    bodyBase64?: string;
+    json?: unknown;
+  },
+  headers: Record<string, string | string[]>,
+): { body?: string; bodyBase64?: string } {
+  const provided =
+    (options.body !== undefined ? 1 : 0) +
+    (options.bodyBytes !== undefined ? 1 : 0) +
+    (options.bodyBase64 !== undefined ? 1 : 0) +
+    (options.json !== undefined ? 1 : 0);
+  if (provided > 1) {
+    throw new AmError(
+      'INVALID_ARGUMENT',
+      'Specify at most one of body, bodyBytes, bodyBase64, or json',
+    );
+  }
+  if (options.json !== undefined) {
+    if (!hasHeaderIgnoreCase(headers, 'content-type')) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return { body: JSON.stringify(options.json) };
+  }
+  if (options.bodyBytes !== undefined) {
+    return { bodyBase64: bytesToBase64(options.bodyBytes) };
+  }
+  return { body: options.body, bodyBase64: options.bodyBase64 };
+}
+
 /**
  * Perform an HTTP request via `am.http.request`, supporting JSON/bytes bodies and `base64`/`blob` response modes.
  */
 export function httpRequest(options: HttpRequestOptions): HttpResponse {
   const headers: Record<string, string | string[]> = options.headers ? { ...options.headers } : {};
-  let body = options.body;
-  let bodyBase64 = options.bodyBase64;
-
-  if (options.json !== undefined) {
-    body = JSON.stringify(options.json);
-    if (!hasHeaderIgnoreCase(headers, 'content-type')) {
-      headers['Content-Type'] = 'application/json';
-    }
-  } else if (options.bodyBytes !== undefined) {
-    bodyBase64 = bytesToBase64(options.bodyBytes);
-  }
+  const { body, bodyBase64 } = normalizeRequestBody(options, headers);
 
   const rawResp = am.http.request({
     method: options.method,
@@ -288,16 +310,7 @@ export function openProtocolClient(config: ProtocolClientConfig = {}): ProtocolC
     handle,
     request(options: ProtocolRequestOptions): ProtocolResponse {
       const headers: Record<string, string | string[]> = options.headers ? { ...options.headers } : {};
-      let body = options.body;
-      let bodyBase64 = options.bodyBase64;
-      if (options.json !== undefined) {
-        body = JSON.stringify(options.json);
-        if (!hasHeaderIgnoreCase(headers, 'content-type')) {
-          headers['Content-Type'] = 'application/json';
-        }
-      } else if (options.bodyBytes !== undefined) {
-        bodyBase64 = bytesToBase64(options.bodyBytes);
-      }
+      const { body, bodyBase64 } = normalizeRequestBody(options, headers);
 
       const raw = am.protocol.request({
         handle,

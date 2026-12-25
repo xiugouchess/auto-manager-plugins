@@ -19,7 +19,6 @@ import {
   NODE_SIGNAL,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   runtimeLog,
   runtimeLogEvent,
@@ -124,7 +123,6 @@ export interface BrowserState {
   text: string;
   pendingUrl?: string;
   readyState?: string;
-  ready?: boolean;
 }
 
 export interface UMGCApplyRuntimeState {
@@ -730,7 +728,6 @@ export class UMGCBrowserRuntime {
       text: String(raw?.text ?? ''),
       pendingUrl: String(raw?.pendingUrl ?? ''),
       readyState: String(raw?.readyState ?? ''),
-      ready: raw?.ready,
     };
   }
 
@@ -1005,16 +1002,6 @@ export function completeCleanup(
   }
   if (binding?.enabled) {
     const workerId = taskWorkerId(req);
-    try {
-      proxyReportResult({
-        taskId: workerId,
-        parentTaskId: parentTaskId(req),
-        workerId,
-        key: binding.key,
-      });
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
-    }
     try {
       proxyReleaseLease(workerId);
     } catch (err) {

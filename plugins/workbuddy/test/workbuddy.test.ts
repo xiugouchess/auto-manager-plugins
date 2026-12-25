@@ -520,3 +520,37 @@ test('waitForAuthCompletion retries transient poll errors and surfaces lastErr o
     },
   );
 });
+
+test('complete treats failed upstream node with empty or non-string resultMessage as failure', async () => {
+  for (const resultMessage of ['', '   ', 123]) {
+    await withMockAm(
+      {
+        'controlNodes.releaseBrowser': () => ({}),
+        'accountPool.releaseTaskAccounts': () => ({}),
+        'runtime.stateGet': () => ({ exists: false, value: '' }),
+        'runtime.stateSet': () => ({}),
+      },
+      () => {
+        const res = workbuddyPlugin.executeNode!({
+          nodeId: NODE_COMPLETE,
+          handler: HANDLER_COMPLETE,
+          workerId: 'w-wb-fail',
+          executionId: 'e-wb-fail',
+          parentTaskId: 'p-wb-fail',
+          task: {
+            id: 'p-wb-fail',
+            nodes: [
+              { id: 'workbuddy-authorize', order: 1, status: 'failed', resultCode: 'failure', resultMessage },
+              { id: NODE_COMPLETE, order: 2, status: 'pending' },
+            ],
+          },
+          input: {},
+        });
+        assert.equal(res.status, 'complete');
+        assert.equal(res.signal, 'failed');
+        assert.equal(res.resultCode, 'failure');
+        assert.equal(res.resultMessage, 'WorkBuddy 授权失败');
+      },
+    );
+  }
+});

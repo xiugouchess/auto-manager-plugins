@@ -857,8 +857,8 @@ export function registrationNewPersist(req: NodeRequest): NodeOutcome {
       appendLog('info', `Mirasim ${state.creditsSummary}。`);
     } catch (err) {
       creditsErr = err;
-      state.creditsSummary = `额度查询失败: ${err instanceof Error ? err.message : String(err)}`;
-      appendWarning(state, state.creditsSummary);
+      state.creditsSummary = '';
+      appendWarning(state, `额度查询失败: ${err instanceof Error ? err.message : String(err)}`);
     }
     saveRegistrationNewRuntimeState(state);
     if (!creditsErr && isRegistrationRange(state)) {

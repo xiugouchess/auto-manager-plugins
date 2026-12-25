@@ -100,7 +100,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'API Key',
       qualifiedLabel: 'Intern API Key',
       pools,
-      defaultVisible: true,
+      defaultVisible: false,
       display: secret,
     }),
     accountField({

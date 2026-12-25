@@ -8,7 +8,13 @@
 
 ### `withMockAm` 与 `loadPluginForTest` 用法
 
-`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与异步/同步回调，并在回调执行期间向 `globalThis.am` 安装冻结的模拟运行时（覆盖全部 26 个能力命名空间与 244 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
+`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与回调，并在回调执行期间通过 `AsyncLocalStorage` 与共享属性访问器安装冻结的模拟运行时（覆盖全部 26 个能力命名空间与 244 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
+
+> **测试运行时契约要点**：
+> - **同步契约**：Mock 处理器与 `loadPluginForTest` 的注册/返回均要求同步执行；返回 Promise/thenable 时分别抛出 `ASYNC_MOCK_UNSUPPORTED` 与 `ASYNC_PLUGIN_UNSUPPORTED`。
+> - **并发作用域隔离**：`withMockAm` 基于 Node `AsyncLocalStorage`（仅测试库使用，不进入插件产物）维护活动控制器栈，支持并发重叠调用与幂等 `uninstall()`。
+> - **深拷贝隔离与 `undefined` 归一化**：每次 `am.call` 对参数 JSON 仅序列化一次，并向 `ctrl.calls`、`ctrl.logs` 及处理器/回退函数分别传入独立克隆体；按 JSON 序列化规则，`undefined` 返回值会被归一化为 `null`。
+> - **自定义 `runtime.log` 覆盖默认收集**：未提供 `runtime.log` handler 时，`am.log.*` 自动收集到 `ctrl.logs`；若显式传入了自定义 `runtime.log` handler，则替代默认 `ctrl.logs` 收集行为。
 
 ```ts
 import test from 'node:test';

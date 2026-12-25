@@ -1,5 +1,6 @@
 /// <reference path="../amplugin.d.ts" />
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AMCapabilities, PluginDefinition } from '../amplugin.d.ts';
 
 export type MockHandler = (params: unknown, cap: string) => unknown;
@@ -284,6 +285,154 @@ function roundTripJson(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value));
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function swallowThenableRejection(value: PromiseLike<unknown>): void {
+  try {
+    value.then(undefined, () => {});
+  } catch {
+    // Ignore synchronous throws from hostile thenables.
+  }
+}
+
+function assertSyncReturn(value: unknown, label: string): unknown {
+  if (isThenable(value)) {
+    swallowThenableRejection(value);
+    throw makeCodedError(
+      'ASYNC_MOCK_UNSUPPORTED',
+      `${label} returned a Promise/thenable; mock host handlers must be synchronous`,
+    );
+  }
+  return value;
+}
+
+interface MockInstallFrame {
+  am: Readonly<AMCapabilities> & { register(def: PluginDefinition): void };
+  getPlugin: () => PluginDefinition | undefined;
+  setPlugin: (def: PluginDefinition | undefined) => void;
+  active: boolean;
+  parentAsyncFrame?: MockInstallFrame;
+}
+
+const asyncScopeStorage = new AsyncLocalStorage<MockInstallFrame>();
+const syncInstallStack: MockInstallFrame[] = [];
+const controllerFrameFactories = new WeakMap<MockAmController, () => MockInstallFrame>();
+let activeRefCount = 0;
+let originalAmDesc: PropertyDescriptor | undefined;
+let originalPluginDesc: PropertyDescriptor | undefined;
+let fallbackPluginValue: PluginDefinition | undefined;
+let accessorsInstalled = false;
+
+function readOriginalProperty(desc: PropertyDescriptor | undefined): unknown {
+  if (!desc) {
+    return undefined;
+  }
+  if ('get' in desc && typeof desc.get === 'function') {
+    return desc.get.call(globalThis);
+  }
+  return desc.value;
+}
+
+function getActiveFrame(): MockInstallFrame | undefined {
+  const asyncFrame = asyncScopeStorage.getStore();
+  for (let i = syncInstallStack.length - 1; i >= 0; i--) {
+    const syncFrame = syncInstallStack[i];
+    if (!syncFrame.active) {
+      continue;
+    }
+    if (asyncFrame && syncFrame.parentAsyncFrame === asyncFrame) {
+      return syncFrame;
+    }
+    if (!asyncFrame && !syncFrame.parentAsyncFrame) {
+      return syncFrame;
+    }
+  }
+  return asyncFrame && asyncFrame.active ? asyncFrame : undefined;
+}
+
+function acquireGlobalAccessors(): void {
+  if (activeRefCount === 0 && !accessorsInstalled) {
+    originalAmDesc = Object.getOwnPropertyDescriptor(globalThis, 'am');
+    originalPluginDesc = Object.getOwnPropertyDescriptor(globalThis, 'plugin');
+    fallbackPluginValue = readOriginalProperty(originalPluginDesc) as PluginDefinition | undefined;
+
+    Object.defineProperty(globalThis, 'am', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const active = getActiveFrame();
+        if (active) {
+          return active.am;
+        }
+        return readOriginalProperty(originalAmDesc);
+      },
+    });
+
+    Object.defineProperty(globalThis, 'plugin', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const active = getActiveFrame();
+        if (active) {
+          return active.getPlugin();
+        }
+        return fallbackPluginValue;
+      },
+      set(val: PluginDefinition | undefined) {
+        const active = getActiveFrame();
+        if (active) {
+          active.setPlugin(val);
+        } else {
+          fallbackPluginValue = val;
+        }
+      },
+    });
+
+    accessorsInstalled = true;
+  }
+  activeRefCount += 1;
+}
+
+function releaseGlobalAccessors(): void {
+  if (activeRefCount <= 0) {
+    return;
+  }
+  activeRefCount -= 1;
+  if (activeRefCount === 0 && accessorsInstalled) {
+    const amDesc = originalAmDesc;
+    const pluginDesc = originalPluginDesc;
+    originalAmDesc = undefined;
+    originalPluginDesc = undefined;
+    fallbackPluginValue = undefined;
+    accessorsInstalled = false;
+
+    if (amDesc) {
+      Object.defineProperty(globalThis, 'am', amDesc);
+    } else {
+      delete (globalThis as { am?: unknown }).am;
+    }
+    if (pluginDesc) {
+      Object.defineProperty(globalThis, 'plugin', pluginDesc);
+    } else {
+      delete (globalThis as { plugin?: unknown }).plugin;
+    }
+  }
+}
+
 /**
  * Create a frozen mock `am` runtime matching host capability semantics for Node unit tests.
  */
@@ -303,13 +452,26 @@ export function createMockAm(handlers: MockHandlers = {}, options: MockAmOptions
       if (!ALL_CAPABILITY_NAMES.has(cap)) {
         throw makeCodedError('UNKNOWN_CAPABILITY', `unknown capability: ${cap}`);
       }
-      const serializedParams = JSON.parse(JSON.stringify(params === undefined ? {} : params));
-      calls.push({ cap, params: serializedParams });
+      let rawParamsJson: string;
+      try {
+        rawParamsJson = JSON.stringify(params === undefined ? {} : params);
+      } catch (err) {
+        throw makeCodedError(
+          'INVALID_PARAMS',
+          `failed to serialize params for ${cap}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (rawParamsJson === undefined) {
+        rawParamsJson = '{}';
+      }
+      const parseParams = (): unknown => JSON.parse(rawParamsJson);
+      calls.push({ cap, params: parseParams() });
 
       const handler = handlers[cap];
       if (handler) {
         try {
-          return roundTripJson(handler(serializedParams, cap));
+          const result = assertSyncReturn(handler(parseParams(), cap), `mock handler for ${cap}`);
+          return roundTripJson(result);
         } catch (err) {
           const code =
             err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
@@ -321,7 +483,7 @@ export function createMockAm(handlers: MockHandlers = {}, options: MockAmOptions
       }
 
       if (cap === 'runtime.log') {
-        const logParams = serializedParams as { level?: string; message?: string; fields?: unknown };
+        const logParams = parseParams() as { level?: string; message?: string; fields?: unknown };
         const level =
           logParams.level === 'warn' || logParams.level === 'error' ? logParams.level : 'info';
         logs.push({
@@ -334,7 +496,8 @@ export function createMockAm(handlers: MockHandlers = {}, options: MockAmOptions
 
       if (options.fallback) {
         try {
-          return roundTripJson(options.fallback(serializedParams, cap));
+          const result = assertSyncReturn(options.fallback(parseParams(), cap), `mock fallback for ${cap}`);
+          return roundTripJson(result);
         } catch (err) {
           const code =
             err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
@@ -349,7 +512,6 @@ export function createMockAm(handlers: MockHandlers = {}, options: MockAmOptions
     },
     register(def: PluginDefinition): void {
       registeredPlugin = def;
-      (globalThis as { plugin?: PluginDefinition }).plugin = def;
     },
   };
 
@@ -397,38 +559,45 @@ export function createMockAm(handlers: MockHandlers = {}, options: MockAmOptions
     register(def: PluginDefinition): void;
   };
 
-  function install(): () => void {
-    const prevAmDesc = Object.getOwnPropertyDescriptor(globalThis, 'am');
-    const prevPluginDesc = Object.getOwnPropertyDescriptor(globalThis, 'plugin');
+  const createFrame = (): MockInstallFrame => ({
+    am: frozenAm,
+    getPlugin: () => registeredPlugin,
+    setPlugin: (def) => {
+      registeredPlugin = def;
+    },
+    active: true,
+    parentAsyncFrame: asyncScopeStorage.getStore(),
+  });
 
-    Object.defineProperty(globalThis, 'am', {
-      value: frozenAm,
-      writable: false,
-      configurable: true,
-      enumerable: true,
-    });
+  function install(): () => void {
+    const frame = createFrame();
+    acquireGlobalAccessors();
+    syncInstallStack.push(frame);
+    let uninstalled = false;
 
     return () => {
-      if (prevAmDesc) {
-        Object.defineProperty(globalThis, 'am', prevAmDesc);
-      } else {
-        delete (globalThis as { am?: unknown }).am;
+      if (uninstalled) {
+        return;
       }
-      if (prevPluginDesc) {
-        Object.defineProperty(globalThis, 'plugin', prevPluginDesc);
-      } else {
-        delete (globalThis as { plugin?: unknown }).plugin;
+      uninstalled = true;
+      frame.active = false;
+      const idx = syncInstallStack.lastIndexOf(frame);
+      if (idx >= 0) {
+        syncInstallStack.splice(idx, 1);
       }
+      releaseGlobalAccessors();
     };
   }
 
-  return {
+  const controller: MockAmController = {
     am: frozenAm,
     calls,
     logs,
-    getPlugin: () => registeredPlugin ?? (globalThis as { plugin?: PluginDefinition }).plugin,
+    getPlugin: () => registeredPlugin,
     install,
   };
+  controllerFrameFactories.set(controller, createFrame);
+  return controller;
 }
 
 /**
@@ -440,11 +609,14 @@ export async function withMockAm<T>(
   options?: MockAmOptions,
 ): Promise<T> {
   const ctrl = createMockAm(handlers, options);
-  const uninstall = ctrl.install();
+  const frameFactory = controllerFrameFactories.get(ctrl)!;
+  const frame = frameFactory();
+  acquireGlobalAccessors();
   try {
-    return await fn(ctrl);
+    return await asyncScopeStorage.run(frame, () => fn(ctrl));
   } finally {
-    uninstall();
+    frame.active = false;
+    releaseGlobalAccessors();
   }
 }
 
@@ -458,20 +630,49 @@ export function loadPluginForTest(
   options?: MockAmOptions,
 ): { plugin: PluginDefinition; mock: MockAmController } {
   const ctrl = createMockAm(handlers, options);
-  const uninstall = ctrl.install();
+  const frameFactory = controllerFrameFactories.get(ctrl)!;
+  const frame = frameFactory();
+  acquireGlobalAccessors();
   try {
-    delete (globalThis as { plugin?: unknown }).plugin;
-    if (typeof registerFn === 'function') {
-      const returned = registerFn();
-      const resolved = ctrl.getPlugin() ?? returned;
-      if (!resolved) {
-        throw new Error('Plugin registration did not set globalThis.plugin or return a PluginDefinition');
+    return asyncScopeStorage.run(frame, () => {
+      if (typeof registerFn === 'function') {
+        const returned = registerFn();
+        if (isThenable(returned)) {
+          swallowThenableRejection(returned);
+          throw makeCodedError(
+            'ASYNC_PLUGIN_UNSUPPORTED',
+            'Plugin registration callback returned a Promise/thenable; registration must be synchronous',
+          );
+        }
+        const resolved = ctrl.getPlugin() ?? returned;
+        if (!isPlainObject(resolved) || typeof (resolved as PluginDefinition).describe !== 'function') {
+          throw new Error(
+            'Plugin registration must yield a plain PluginDefinition object with a describe() method',
+          );
+        }
+        const def = resolved as PluginDefinition;
+        if (!ctrl.getPlugin()) {
+          ctrl.am.register(def);
+        }
+        return { plugin: def, mock: ctrl };
       }
-      return { plugin: resolved, mock: ctrl };
-    }
-    ctrl.am.register(registerFn);
-    return { plugin: registerFn, mock: ctrl };
+      if (isThenable(registerFn)) {
+        swallowThenableRejection(registerFn);
+        throw makeCodedError(
+          'ASYNC_PLUGIN_UNSUPPORTED',
+          'Plugin definition cannot be a Promise/thenable',
+        );
+      }
+      if (!isPlainObject(registerFn) || typeof (registerFn as PluginDefinition).describe !== 'function') {
+        throw new Error(
+          'Plugin definition must be a plain object with a describe() method',
+        );
+      }
+      ctrl.am.register(registerFn);
+      return { plugin: registerFn, mock: ctrl };
+    });
   } finally {
-    uninstall();
+    frame.active = false;
+    releaseGlobalAccessors();
   }
 }

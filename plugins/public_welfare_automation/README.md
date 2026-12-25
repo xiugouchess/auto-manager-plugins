@@ -66,12 +66,12 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 
 | 字段 Key | 显示名称 | 分组 | 默认可见 | 取值集合 / 说明 |
 |---|---|---|---|---|
-| `registrationStatus` | Keyruo注册 | `Keyruo` | 是 | `pending`（待注册）、`registered`（已注册）、`failed`（失败） |
-| `password` | Keyruo密码 | `Keyruo` | 否 | 注册使用的登录密码 |
-| `openaiKey` | Keyruo OpenAI Key | `Keyruo` | 否 | 自动创建的 OpenAI 分组 API Key |
-| `claudeKey` | Keyruo Claude Key | `Keyruo` | 否 | 自动创建的 Anthropic/Claude 分组 API Key |
-| `lastProxySource` | 上次代理来源 | `代理` | 否 | 最近成功执行绑定的代理来源标识 |
-| `lastProxyIdentity` | 上次代理标识 | `代理` | 否 | 最近成功执行绑定的代理节点标识 |
+| `registrationStatus` | 注册状态（`Keyruo注册状态`） | `Keyruo` | 是 | `pending`（未注册）、`registered`（已注册）、`failed`（失败） |
+| `password` | 密码（`Keyruo密码`） | `Keyruo` | 否 | `password` 遮罩展示，注册使用的登录密码 |
+| `openaiKey` | OpenAI Key（`Keyruo OpenAI Key`） | `Keyruo` | 否 | `password` 遮罩展示，自动创建的 OpenAI 分组 API Key |
+| `claudeKey` | Claude Key（`Keyruo Claude Key`） | `Keyruo` | 否 | `password` 遮罩展示，自动创建的 Anthropic/Claude 分组 API Key |
+| `lastProxySource` | 最后代理来源（`Keyruo最后代理来源`） | `Keyruo` | 否 | 最近成功执行绑定的代理来源标识（`none` / `manual` / `resin` / `nex`） |
+| `lastProxyIdentity` | 最后代理标识（`Keyruo最后代理标识`） | `Keyruo` | 否 | 最近成功执行绑定的代理节点标识 |
 
 ---
 

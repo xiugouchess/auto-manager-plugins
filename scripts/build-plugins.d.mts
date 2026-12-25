@@ -18,10 +18,27 @@ export function validateManifest(manifest: unknown, expectedId?: string): void;
 export function packAmpluginZip(
   rawEntries: Array<{ name: string; data: Uint8Array | Buffer | string }>,
 ): Buffer;
+export interface BundlePluginOptions {
+  repoRoot?: string;
+  distDir?: string;
+  rebuildUi?: boolean;
+  channel?: 'latest' | 'beta' | '';
+  runCommand?: (
+    command: string,
+    args: string[],
+    options: { cwd: string; stdio: 'inherit'; shell: boolean },
+  ) => void;
+}
+
+export function ensureUiBuilt(
+  uiDirAbs: string,
+  rebuildUi?: boolean,
+  runCommand?: BundlePluginOptions['runCommand'],
+): void;
 export function compilePluginEntry(entryPath: string, repoRoot?: string): Promise<Buffer>;
 export function bundlePlugin(
   spec: OfficialPluginSpec,
-  options?: { repoRoot?: string; distDir?: string; rebuildUi?: boolean },
+  options?: BundlePluginOptions,
 ): Promise<{
   id: string;
   dir: string;

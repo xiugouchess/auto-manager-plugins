@@ -691,4 +691,50 @@ describe('recaptcha_queue via controlNodes.recognizeRecaptchaGridBatch & diagnos
       },
     );
   });
+
+  it('preserves upstream failure message alongside cleanup errors in executeCompleteNode', async () => {
+    const state = new Map<string, string>([
+      ['general_automation.runtime.browser_node', JSON.stringify({ id: 'bn-1' })],
+      ['general_automation.runtime.proxy_binding', JSON.stringify({ enabled: true, key: 'p-1' })],
+    ]);
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = String((p as { key?: string }).key ?? '');
+          return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (p) => {
+          const { key, value } = p as { key: string; value: string };
+          state.set(key, value);
+          return {};
+        },
+        'controlNodes.releaseBrowser': () => {
+          throw new Error('browser release boom');
+        },
+        'proxy.releaseLease': () => ({}),
+        'proxy.releaseTask': () => ({}),
+        'runtime.log': () => ({}),
+      },
+      () => {
+        const out = generalAutomationPlugin.executeNode!({
+          task: {
+            id: 't-ga-1',
+            moduleId: MODULE_BROWSER_PROBE,
+            nodes: [
+              { id: 'prev-node', order: 1, status: 'failed', resultCode: 'failure', resultMessage: 'upstream failed' },
+              { id: 'browser-probe-complete', order: 2, status: 'pending' },
+            ],
+          },
+          nodeId: 'browser-probe-complete',
+          handler: 'general_automation.browser_probe.complete',
+          workerId: 'w-ga-1',
+          executionId: 't-ga-1',
+          parentTaskId: 't-ga-1',
+        });
+        assert.equal(out.status, 'failed');
+        assert.match(String(out.resultMessage ?? ''), /upstream failed/);
+        assert.match(String(out.resultMessage ?? ''), /browser release boom/);
+      },
+    );
+  });
 });

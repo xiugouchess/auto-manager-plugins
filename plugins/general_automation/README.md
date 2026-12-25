@@ -39,10 +39,10 @@
 | --- | --- | --- | --- | --- |
 | `resin_ipinfo-collection-initialize` | `general_automation.resin_ipinfo.initialize` | `proxy` 配置 | 初始化代理与 `blockResources: true` 浏览器控制节点 | `default` / `failed` |
 | `resin_ipinfo-collection-run` | `general_automation.resin_ipinfo.run` | Resin URL/Token、`executionRange` | 向 Resin 领取 IP、采集 `ippure`/`ping0` 并回传结果，最终释放租约 | `default` / `failed` |
-| `resin_ipinfo-collection-complete` | `general_automation.resin_ipinfo.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
+| `resin_ipinfo-collection-complete` | `general_automation.resin_ipinfo.complete` | 浏览器与代理租约 | 释放控制节点与代理租约并清理运行态；若清理失败且前置存在失败，合并返回主失败原因与清理错误；结果码 `success`/`failure` | `default` / `failed` |
 | `hcaptcha-dataset-collection-initialize` | `general_automation.hcaptcha_dataset.initialize` | `proxy` 配置 | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
 | `hcaptcha-dataset-collection-run` | `general_automation.hcaptcha_dataset.run` | `hcaptchaDataset*` 配置、`fs` 能力 | 抓包并以 32 KiB 分块读取，通过 `am.fs.writeFile`（`createParents: true, atomic: true`）直接写入宿主机 `saveDir`（`meta.json`、`tasks/<NN>/...`、`examples[]`） | `default` / `failed` |
-| `hcaptcha-dataset-collection-complete` | `general_automation.hcaptcha_dataset.complete` | 浏览器与代理租约 | 释放控制节点与代理租约；结果码 `success`/`failure` | `default` / `failed` |
+| `hcaptcha-dataset-collection-complete` | `general_automation.hcaptcha_dataset.complete` | 浏览器与代理租约 | 释放控制节点与代理租约并清理运行态；若清理失败且前置存在失败，合并返回主失败原因与清理错误；结果码 `success`/`failure` | `default` / `failed` |
 | `browser-probe-initialize` | `general_automation.browser_probe.initialize` | `proxy`、`webSession` | 初始化代理与常规浏览器控制节点 | `default` / `failed` |
 | `browser-probe-open-url` | `general_automation.browser_probe.open_url` | `browserProbeUrls`、`browserProbeWaitSeconds` | 打开目标 URL、摘录页面文本并等待指定秒数 | `default` / `failed` |
 | `resource-probe` | `general_automation.browser_probe.resource_probe` | 控制节点与代理状态 | 输出资源耗时；`gpu_control_node_probe` 额外调用 GPU 空白网格探针 | `default` / `failed` |
@@ -55,4 +55,4 @@
 | `browser-capability-check` | `general_automation.browser_probe.capability_check` | 宿主夹具服务与控制节点 | 顺序执行全量浏览器行为自检并写入 `browser-capability.json` | `default` / `failed` |
 | `protocol-session-initialize` | `general_automation.browser_probe.protocol_session_initialize` | `proxy`、`webSession` | 通过 `initBrowserProtocol` 初始化混合会话运行时 | `default` / `failed` |
 | `protocol-session-check` | `general_automation.browser_probe.protocol_session_check` | 协议会话与借用浏览器 | 验证 `protocol -> browser -> protocol` 状态往返并保存 `protocol-session.json` | `default` / `failed` |
-| `browser-probe-complete` | `general_automation.browser_probe.complete` | 浏览器、协议、代理租约 | 保存持久会话（如需要）并释放资源；结果码 `success`/`failure` | `default` / `failed` |
+| `browser-probe-complete` | `general_automation.browser_probe.complete` | 浏览器、协议、代理租约 | 保存持久会话（如需要）、释放资源并清理运行态；若清理失败且前置存在失败，合并返回主失败原因与清理错误；结果码 `success`/`failure` | `default` / `failed` |

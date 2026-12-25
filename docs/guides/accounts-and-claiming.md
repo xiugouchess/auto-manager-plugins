@@ -66,9 +66,11 @@ am.accountPool.setPluginData({
   values: { geminiStatus: 'subscribed', studentStatus: 'verified' },
 });
 
-// 6. 任务结束或失败时释放该任务持有的全部账号租约
+// 6. 任务结束或失败时释放该任务持有的全部账号租约（宿主不会自动回收 claimAccount 租约）
 am.accountPool.releaseTaskAccounts({ taskId });
 ```
+
+> **资源回收边界**：`accountPool.claimAccount` 认领的账号租约不属于宿主自动回收范围，必须在收尾或异常路径显式调用 `accountPool.releaseTaskAccounts({ taskId })` 释放。完整三层自动回收表见 [工作流、节点编排与多线程并发](../workflow-and-concurrency.md)。
 
 ### `pluginDataFilters` 查询算子
 
@@ -90,6 +92,7 @@ am.accountPool.releaseTaskAccounts({ taskId });
 除通用的取号租约与侧载字段读写外，专用账号池还提供以下常用能力（完整签名见 [业务资源与自动化设备 API](../api-reference/resources.md)）：
 
 - **Google OAuth 与 Outlook / Cloudflare 专用池能力**：`accountPool.incrementOAuthClientAuthorizedCount`（记录 OAuth 客户端授权次数用于均衡选型）、`accountPool.listCloudflareDomains`、`accountPool.outlookAliasParentCandidates`、`accountPool.outlookAliasCount`、`accountPool.markOutlookAliasRoundCompleted`、`accountPool.outlookRecoveryEmail`、`accountPool.deleteOutlookWithAliases`。
+- **时间戳单位与 Outlook 别名轮次语义**：所有 `accountPool` 时间戳字段均为 **UTC Unix 毫秒（`int64`）**。`createOutlookAlias` 通过 SQLite 触发器自动重算母账号 `aliasCount`，但**不更新 `lastAliasGeneratedAt`**；`markOutlookAliasRoundCompleted` 是 `lastAliasGeneratedAt` 的唯一写入口（要求 `generatedAt > 0` 并按原值写入，避免未完成轮次提前触发 24h 节流）；`outlookAliasParentCandidates` 对 `alias_count < maxAliasCount` 与 `last_alias_generated_at < generatedBefore` 均采用严格 `<` 比较。
 
 ---
 
@@ -145,12 +148,12 @@ export function buildAccountFields() {
       label: '已加入空间',
       group: 'OpenAI 工作空间',
       pool: 'openai',
-      type: 'multi_badge',
+      type: 'workspace_map',
       defaultValue: '',
       defaultVisible: false,
       hasMerge: true,
       display: {
-        type: 'multi_badge',
+        type: 'workspace_map',
       },
     }),
   ];
@@ -167,12 +170,12 @@ export function buildAccountFields() {
 | `qualifiedLabel` | `string` | 可选：多插件同名列共存时用于区分的限定名称 |
 | `group` | `string` | 可选：字段所属分组名称（用于账号导出与详情分组折叠） |
 | `pool` / `pools` | `string` / `string[]` | 挂载目标池 ID（单个池用 `pool`，跨多个池声明时用数组 `pools`） |
-| `type` / `display.type` | `string` | 渲染类型：`"text"`（纯文本）、`"badge"`（单标签徽章）、`"multi_badge"`（JSON 数组或映射多徽章） |
+| `display.type` | `string` | 宿主前端**仅读取 `display.type`**（忽略顶层 `type`）。具专门渲染分支的类型共 **5 种**：<br>• `"text"`：纯文本<br>• `"password"`：列表为空显示 `-`，非空默认遮罩显示 `••••••••` 且 `title` 仅为 `点击复制<字段标签>`（不暴露明文），通过 `copyText` 支持点击复制原值；编辑弹窗渲染密码框并支持显隐切换<br>• `"badge"`：单标签徽章<br>• `"multi_badge"`：逗号分隔 token 列表（**非 JSON**）渲染多个徽章<br>• `"workspace_map"`：JSON `{ id: name }` 映射（渲染为 `name (id)`，非法 JSON 时去首尾空白按原值展示，空对象显示 `-`）<br>未声明或其他值（如 `"url"`）统一按普通文本（`valueLabels[rawValue] \|\| rawValue \|\| "-"`）回退展示 |
 | `defaultValue` | `string` | 字段缺省时的默认值（注意：业务查询逻辑不得假定所有历史记录都已补齐该值，写入侧应在入库或更新时显式设置） |
 | `defaultVisible` | `boolean` | 是否在账号池表格默认列中展示（辅助诊断字段通常设 `false`） |
 | `valueLabels` | `Record<string, string>` | 枚举值到可读中文标签的映射（用于下拉筛选和徽章显示） |
 | `valueOrder` | `string[]` | 枚举值在筛选器与导出统计中的排序优先级 |
-| `display.valueTones` | `Record<string, "muted" \| "success" \| "warning" \| "danger" \| "info">` | 枚举值对应的视觉语义色调 |
+| `display.valueTones` | `Record<string, "neutral" \| "muted" \| "info" \| "success" \| "warning" \| "danger">` | 枚举值对应的视觉语义色调（共 6 项） |
 | `hasMerge` | `boolean` | 为 `true` 时支持宿主机在导入或批量合并时调用插件 `mergeAccountField` 钩子进行增量合并 |
 
 ### 增量合并钩子 `mergeAccountField`

@@ -12,7 +12,6 @@ import {
   mailListMessages,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   runtimeLog,
   runtimeLogEvent,
@@ -996,20 +995,13 @@ export function recordProxyUsageOnAccount(
   appendLog('info', `出口 IP 已记录:${address}。`);
 }
 
-export function finalizeTaskProxy(req: NodeRequest, successful: boolean): void {
+export function finalizeTaskProxy(req: NodeRequest): void {
   const binding = getStoredProxyBinding();
   if (!binding || !binding.enabled) {
     return;
   }
   const workerId = taskWorkerID(req);
   const pTaskId = parentTaskID(req);
-  proxyReportResult({
-    taskId: workerId,
-    parentTaskId: pTaskId,
-    workerId,
-    key: binding.key ?? '',
-    success: successful,
-  });
   proxyReleaseLease(workerId);
   appendLog('info', '代理租约已释放。');
   if (taskExecutionID(req) === pTaskId) {

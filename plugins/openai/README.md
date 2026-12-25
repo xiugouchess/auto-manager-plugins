@@ -69,7 +69,7 @@ OpenAI 插件提供 7 条工作流（`registration_authorization`、`registratio
   - 主代理 `proxy` 服务于注册、授权与常规 AT 操作（记录粘性 `proxySource` / `proxyIdentity`）；
   - `linkProxy` 服务于短链与 PayPal 提链（`proxyMode` 支持 `fixed` 固定首个候选与 `rotate` 按尝试次数轮换候选；`attempts` 须为非负整数，`0` 表示不限制，默认按工作流配置归一化）。
 - **授权平台 (`module.authPlatform*`)**：支持 `codex2api` 与 `sub2api`。10 项设置包括 `module.authPlatform`、`module.authPlatformUrl`、`module.authPlatformAdminKey`、`module.authPlatformAccountFilterMode`、`module.authPlatformAccountStatusFilters`、`module.authPlatformAccountGroupIds`、`module.authPlatformBannedActions`、`module.authPlatformBannedGroupIds`、`module.authPlatformAuthSuccessActions`、`module.authPlatformAuthSuccessGroupIds`。三个分组下拉使用 `settingOptions` 的 `openaiAuthPlatformAccountGroup`，并通过 `meta.optionsDependsOn` 依赖平台类型、地址和管理员密钥。
-- **PayPal 开户与卡信息 (`module.payPalPaymentEnabled`, `cardNumber`, `cardExpiration`, `cardSecurityCode`, `cardType`, `captchaApiUrl`, `captchaApiKey`)**：`at_operations` 执行范围为 `paypal_full` 且开启 `payPalPaymentEnabled` 时触发完整手机号验证、PayPal 开户、绑卡与 Billing Agreement 回跳验证。
+- **PayPal 开户与卡信息 (`module.payPalPaymentEnabled`, `cardNumber`, `cardExpiration`, `cardSecurityCode`, `cardType`, `captchaApiUrl`, `captchaApiKey`)**：`at_operations` 执行范围为 `paypal_full` 且开启 `payPalPaymentEnabled` 时触发完整手机号验证、PayPal 开户、绑卡与 Billing Agreement 回跳验证。`cardNumber`、`cardExpiration`、`cardSecurityCode`、`captchaApiKey` 使用标准 `secret` 控件，前端默认以密码框遮罩并支持显隐切换，配置仍按原值落库。
 - **短信与运行时环境**：手机号验证及 PayPal 手机 OTP 依赖系统 SMS 能力（`sms`）；本地通过 `am.totp.generate` 处理 TOTP 密钥；远程 Sentinel JS 与 Session Observer 通过 `am.sandbox.eval` 在隔离沙箱中求值；时区偏移与命名通过 `am.runtime.now({ timezone })` 查询。
 
 ### 依赖能力 (`manifest.json`)

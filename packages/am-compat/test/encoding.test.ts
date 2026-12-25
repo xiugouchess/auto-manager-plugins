@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isErrorCode } from '@am/sdk';
 import { withMockAm } from '@am/sdk/testing';
 import {
   base64ToBytes,
@@ -55,12 +56,34 @@ test('Base64URL round-trip avoids +, /, = and preserves payload', () => {
   assert.equal(bytesToUtf8(base64UrlDecode(base64UrlEncode(text))), text);
 });
 
-test('Hex round-trip works and rejects odd-length input', () => {
+test('Hex round-trip works and rejects odd-length or non-hex input', () => {
   const bytes = new Uint8Array([0x00, 0x0f, 0xab, 0xff]);
   assert.equal(bytesToHex(bytes), '000fabff');
   assert.deepEqual(hexToBytes('000FABff'), bytes);
   assert.deepEqual(hexToBytes('0x000fabff'), bytes);
-  assert.throws(() => hexToBytes('abc'));
+  assert.throws(
+    () => hexToBytes('abc'),
+    (err: unknown) => isErrorCode(err, 'INVALID_ARGUMENT'),
+  );
+  assert.throws(
+    () => hexToBytes('1g'),
+    (err: unknown) => isErrorCode(err, 'INVALID_ARGUMENT'),
+  );
+  assert.throws(
+    () => hexToBytes('0x12zz'),
+    (err: unknown) => isErrorCode(err, 'INVALID_ARGUMENT'),
+  );
+});
+
+test('base64ToBytes rejects strings whose unpadded length mod 4 equals 1', () => {
+  assert.throws(
+    () => base64ToBytes('a'),
+    (err: unknown) => isErrorCode(err, 'INVALID_ARGUMENT'),
+  );
+  assert.throws(
+    () => base64ToBytes('abcde'),
+    (err: unknown) => isErrorCode(err, 'INVALID_ARGUMENT'),
+  );
 });
 
 test('randomHex and randomInt call am.crypto.randomBytes cleanly', async () => {

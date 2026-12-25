@@ -4,7 +4,7 @@
 
 ## 1. 在 `manifest.json` 注册工作台页面
 
-通过 `manifest.workbench` 声明工作台标题、图标与所有页面（若 `manifest.json` 未声明，也可在 `describe().workbench` 中返回同构对象）：
+通过 `manifest.workbench` 声明工作台标题、图标与所有页面（若插件目录存在 `ui/`，打包器要求必须在 `manifest.workbench.pages` 中静态声明页面，否则构建会直接报错；若无 `ui/` 目录的动态工作台仍可通过 `describe().workbench` 返回同构对象）：
 
 ```json
 "workbench": {
@@ -43,7 +43,13 @@
 
 ### 前端沙箱与通信约定
 
-工作台页面运行在受限隔离 iframe 中，页面内不具备直接发起外部网络或宿主机 `fetch` / `XMLHttpRequest` 请求的能力（`connect-src 'none'`）。**页面与宿主机、后端动作的所有数据通信必须通过 `am-plugin` postMessage 桥接协议完成。**
+宿主机拉取 `/api/plugins/{pluginId}/ui/{entry}` 的 HTML 文本后，通过 `<iframe srcDoc={...} sandbox="allow-scripts allow-forms allow-downloads">`（不含 `allow-same-origin`）渲染；响应头 CSP 同时包含 `sandbox allow-scripts allow-forms allow-downloads; default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'`。因此工作台页面具有以下运行约束：
+
+- 运行在 opaque `"null"` origin（`about:srcdoc`）：`location.hash` 为空，无 `localStorage` 与 cookie 访问能力；
+- 不能直接发起宿主机或外部网络的 `fetch` / `XMLHttpRequest` 请求（`connect-src 'none'`）；
+- 宿主机在接收消息时校验 `event.source === iframe.contentWindow` 且 `bridge === 'am-plugin'`。
+
+页面与宿主机、后端动作的所有数据通信必须通过 `am-plugin` postMessage 桥接协议完成。
 
 ---
 
@@ -80,6 +86,8 @@ window.parent.postMessage(
   ok: false,
   error: string,
   status?: number,
+  code?: string,
+  details?: unknown,
 }
 ```
 
@@ -88,22 +96,24 @@ window.parent.postMessage(
 | 方法名 | 参数 `params` | 行为与返回值（`data`） |
 |--------|---------------|------------------------|
 | `host.getContext` | 无 | 返回 `{ role, ownerScope, username, defaultOutboundProxy, resinAvailable, pageId, pluginId, moduleId, themeTokens }` |
-| `host.notify` | `{ message: string; type?: 'success' \| 'warning' \| 'error' }` | 在宿主机全局顶部弹出 Toast 通知，返回 `{ ok: true }` |
+| `host.notify` | `{ message: string; type?: 'success' \| 'info' \| 'warning' \| 'error' }` | 在宿主机全局顶部弹出 Toast 通知（未匹配类型回退 `'success'`），返回 `{ ok: true }` |
 | `host.openTaskLog` | `{ taskId: string; workerIndex?: number }` | 通知宿主机打开指定任务的运行日志弹窗（`taskId` 为非空字符串），返回 `{ ok: true }` |
 | `host.openAccountInbox` | `{ pool: string; accountId?: string; email?: string }` | 打开宿主机对应支持邮件的账号收件箱窗口，返回 `{ ok: true }` |
 | `host.refreshAccountPool` | 无 | 通知嵌入式 `hostSlot` 所在的账号池父视图刷新列表数据，返回 `{ ok: true }` |
-| `plugin.action` | `{ action: string; payload?: unknown }` | 由宿主机代为请求 `POST /api/module-actions/<moduleId>/<action>` 并将响应 JSON 原样放入 `data` 返回给 iframe（`action` 不可包含 `..`、前导 `/`、`?`、`#`、`\` 或编码斜杠/点） |
+| `plugin.action` | `{ action: string; payload?: unknown }` | 由宿主机代为请求 `POST /api/module-actions/<moduleId>/<action>`（`action` 不可包含 `..`、前导 `/`、`?`、`#`、`\` 或编码斜杠/点）。动作返回 `null`/`undefined` 时响应 `{ ok: true }`；失败时桥接层转发 `error`、`status`、`code`（字符串时）及 `details`（非 `undefined` 时）。其中能力错误码 `CONFLICT`、`AUTH_REQUIRED`、`CREDENTIALS_REQUIRED`、`ADMIN_AUTH_REQUIRED` 映射为 HTTP `409`；父窗口仅在无 `code` 的 HTTP `401` 响应时（以及拉取 `/ui/...` 返回 `401` 时）触发 `auth:expired` |
 
 ### Host -> Iframe 主动推送事件
 
 | `event` | `data` 结构 | 触发时机 |
 |---------|-------------|----------|
-| `pageChanged` | `{ pageId: string; hash: string }` | iframe 加载完成及切换工作台页面时 |
-| `contextChanged` | `HostContext`（与 `host.getContext` 返回同构） | iframe 加载完成及宿主上下文变化时 |
+| `pageChanged` | `{ pageId: string; hash: string }` | iframe `load` 事件触发时推送（`srcDoc` 下页面 `location.hash` 为空，路由依赖此处 `hash`） |
+| `contextChanged` | `HostContext`（与 `host.getContext` 返回同构） | iframe `load` 事件触发时推送 |
+
+> `pageChanged` 与 `contextChanged` 均在 iframe `load` 时推送。页面初始化时建议主动调用 `host.getContext` 获取初始上下文，并对主动拉取结果与 `pageChanged`/`contextChanged` 推送事件做好序次协调，避免乱序覆盖。
 
 ### `hostSlot` 自动高度撑开（`frameHeight`）
 
-对于配置了 `hostSlot` 的嵌入式面板，页面内容高度变化会自动同步给父窗口（也可通过 `postMessage` 主动上报）：
+对于配置了 `hostSlot` 的嵌入式面板，宿主机注入尺寸监听脚本，内容高度变化时自动上报（也可通过 `postMessage` 主动上报）：
 
 ```json
 {
@@ -113,7 +123,7 @@ window.parent.postMessage(
 }
 ```
 
-父页面会据此自动将嵌入式 iframe 高度调整在 `120px ~ 4000px` 范围内，避免内部出现双滚动条。
+首次收到有效 `frameHeight` 前，嵌入式 iframe 初始高度为 **`360px`**；收到上报后自动钳制并调整在 **`120px ~ 4000px`** 范围内，避免内部出现双滚动条。
 
 ---
 
@@ -123,22 +133,23 @@ window.parent.postMessage(
 
 ### 1. 自动继承的设计令牌（CSS Variables & `themeTokens`）
 
-以下 CSS 自定义变量在 `:root` 中自动可用（同时通过 `host.getContext().themeTokens` 可读取 `bg`、`white`、`ink`、`muted`、`soft`、`line`、`brand`、`brand-2`、`good`、`warn`、`danger` 的计算值）：
+以下 CSS 自定义变量在 `:root` 中自动可用；`host.getContext().themeTokens` 导出全部 **11 项**计算值（`bg`、`white`、`ink`、`muted`、`soft`、`line`、`brand`、`brand-2`、`good`、`warn`、`danger`）：
 
-| CSS 变量 | 基准色值 | `themeTokens` 键 | 用途 |
-|----------|----------|------------------|------|
+| CSS 变量 | 生效基准值 | `themeTokens` 键 | 用途 |
+|----------|------------|------------------|------|
 | `--bg` | `#f4f7fe` | `bg` | 页面画布浅灰蓝背景 |
 | `--white` | `#ffffff` | `white` | 卡片与面板纯白表面 |
 | `--ink` | `#1b2559` | `ink` | 主标题与正文深靛文字 |
-| `--muted` | `#a3aed0` | `muted` | 次要辅助说明文字 |
-| `--soft` | `#e9edf7` | `soft` | 浅色分隔线与柔和底色 |
+| `--muted` | `#8f9cbc` | `muted` | 次要辅助说明文字（生效 `:root` 覆盖值） |
+| `--soft` | `#e9edf7` | `soft` | 柔和底色与浅色背景 |
+| `--line` | `#e7edfb` | `line` | 边框与细分隔线颜色 |
 | `--brand` | `#4318ff` | `brand` | 主品牌强调色与主按钮背景 |
 | `--brand-2` | `#7551ff` | `brand-2` | 品牌渐变副色 |
 | `--cyan` | `#39b8ff` | — | 辅助高亮信息色 |
 | `--good` | `#05cd99` | `good` | 成功状态色 |
 | `--warn` | `#ffb547` | `warn` | 警告/限流状态色 |
 | `--danger` | `#ff4b55` | `danger` | 错误/封禁状态色 |
-| `--shadow` | `0 18px 40px rgba(112, 144, 176, 0.12)` | — | 标准卡片投影 |
+| `--shadow` | `0 14px 34px rgba(112, 144, 176, 0.12)` | — | 标准卡片投影（生效 `:root` 覆盖值） |
 
 ### 2. 可直接复用的宿主公共类名
 

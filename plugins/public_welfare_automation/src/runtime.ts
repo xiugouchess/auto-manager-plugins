@@ -14,7 +14,6 @@ import {
   NODE_RESULT,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   runtimeLog,
   runtimeLogEvent,
@@ -279,17 +278,6 @@ export function cleanupRuntimeResources(
   if (proxyBinding?.enabled) {
     const workerId = taskWorkerId(req);
     const parentId = parentTaskId(req);
-    try {
-      proxyReportResult({
-        taskId: workerId,
-        parentTaskId: parentId,
-        workerId,
-        key: proxyBinding.key,
-        success: !failed,
-      });
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
-    }
     try {
       proxyReleaseLease(workerId);
     } catch (err) {

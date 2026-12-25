@@ -422,3 +422,15 @@ test('settingOptions validates and sorts authorization platform groups', async (
     assert.throws(() => openaiPlugin.settingOptions!({ item: { optionsSource: 'openaiAuthPlatformAccountGroup' }, config: { module: { authPlatform: 'codex2api', authPlatformUrl: '' , authPlatformAdminKey: '' } } }));
   });
 });
+
+test('PayPal card and captcha secret settings use standard secret controlType', () => {
+  const workflows = openaiPlugin.describe().modules![0].workflows as any[];
+  const items = workflows.flatMap((w: any) => (w.settingsSchema ?? []).flatMap((s: any) => s.items ?? [])) as any[];
+  for (const key of ['module.cardNumber', 'module.cardExpiration', 'module.cardSecurityCode', 'module.captchaApiKey']) {
+    const matches = items.filter((item) => item.key === key);
+    assert.ok(matches.length > 0, `expected setting ${key}`);
+    for (const item of matches) {
+      assert.equal(item.controlType, 'secret', `${key} should use secret controlType`);
+    }
+  }
+});

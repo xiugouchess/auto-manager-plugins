@@ -66,6 +66,8 @@
 - **`workflow.moduleId`**：必填且必须命中本插件已声明的 `modules[].id`（宿主不再回退 `modules[0]`，也不再捏造 `"default"` 模块）。
 - **`workflow.executionKind`**：必填，仅限 `"browser" | "protocol" | "api" | "emulator"`（不再默认填 `"api"`）。
 - **`workflow.adminOnly`**：必须与 `modules[].workflows` 摘要中的对应项保持一致。
+- **`workflow.webSessionPersistenceModes`**：`"temporary"` 为 `"browser"` 与 `"protocol"` 的隐式内置模式，不可写入该数组（写入会导致加载校验失败）；`"api"` 与 `"emulator"` 工作流不可声明该数组或 `defaultWebSessionPersistenceMode`。
+- **`workflow.runInfo`**：由宿主机按 `runStatistics` 加固定指标（`completed`、`threads`、`average`）自动派生，忽略插件自定义 `workflow.runInfo`。
 - **`workbench`**：工作台页面与槽位归属唯一。
 - **`accountFields` 归属与三元组唯一**：
   - `field.pluginId` 必须是本插件的 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`；
@@ -158,15 +160,17 @@
    - 若返回非 `UNSUPPORTED_OPERATION` 错误或非法 JSON，插件直接拒载；
    - 预热验证通过后的默认配置会被缓存在适配器的 `defaultConfigCache` 中。
 2. **保存期规范化与覆盖**：
-   - 任务保存走 `DefaultConfig + MergeCommonTaskConfig + Normalize + Prune` 整份覆盖；
-   - 保存阶段不做业务阻断校验，且不会清空已存在的 `persistentData`、`webSession` 或未变更筛选条件下的代理状态。
+   - 任务保存走 `DefaultConfig + MergeCommonTaskConfig + Normalize + Prune` 全量模板覆盖，不与数据库中旧配置合并；
+   - 保存阶段不做业务阻断校验，且不会清空已存在的 `persistentData`、`webSession` 或未变更筛选条件下的代理状态；
+   - 不支持的 `webSession.persistenceMode` 在保存时归一化回 `defaultWebSessionPersistenceMode`；核心在 `normalizeConfig` 前后对 `runtime` 与 `webSession` 执行快照保护。
 3. **运行期 `normalizeConfig` 异常容错**：
    - 若运行期触发 `normalizeConfig` 异常，宿主机记录错误并回退到已通过预热验证的默认配置。
 4. **`settingsSchema` 键对齐约束**：
    - `settingsSchema` 中所有 `module.<key>` 必须存在于 `defaultConfig().module` 中，或能被 `normalizeConfig()` 显式保留；
    - 不包含未展开的 `${...}` 模板键名（出现未展开占位符会在加载期报错）。
 5. **启动校验（`validateConfig`）**：
-   - 仅校验工作流结构与启动必要项；业务录入内容的细粒度校验交由初始化节点在执行时完成。
+   - 启动链路依次校验静态选项（不调用远端 `settingOptions`）、`bound_account` 非空、`validateConfig` 及 `normalizeConfig` 幂等性（不一致时返回 `task config is not in the current format`）；
+   - `validateConfig` 的返回值被宿主机丢弃，仅在抛出错误（`Error` / `AmError`）时拒绝启动；业务录入内容的细粒度校验交由初始化节点在执行时完成。
 
 ---
 

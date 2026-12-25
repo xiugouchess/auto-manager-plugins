@@ -6,7 +6,15 @@ import test from 'node:test';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import * as esbuild from 'esbuild';
-import { REPO_ROOT, crc32, packAmpluginZip } from '../../../scripts/build-plugins.mjs';
+import {
+  REPO_ROOT,
+  bundlePlugin,
+  compilePluginEntry,
+  crc32,
+  ensureUiBuilt,
+  packAmpluginZip,
+  validateManifest,
+} from '../../../scripts/build-plugins.mjs';
 
 function parseZipEntries(zipBuf: Buffer): Array<{
   name: string;
@@ -251,5 +259,194 @@ registerPlugin({
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('validateManifest enforces required fields, types, workbench pages, hooks, and audience normalization', () => {
+  const valid = {
+    schemaVersion: 1,
+    id: 'sample',
+    name: 'Sample Plugin',
+    version: '1.0.0',
+    description: 'desc',
+    runtime: 'js',
+    entry: 'plugin.js',
+    audience: 'all',
+    capabilities: ['runtime'],
+    assets: ['assets/data.txt'],
+    hooks: { tickIntervalSeconds: 0, onTaskFinished: false },
+    workbench: {
+      title: 'Sample',
+      pages: [{ id: 'home', label: 'Home', entry: 'ui/index.html#home' }],
+    },
+  };
+  assert.doesNotThrow(() => validateManifest(valid, 'sample'));
+  assert.doesNotThrow(() => validateManifest({ ...valid, audience: '' }, 'sample'));
+  assert.doesNotThrow(() => validateManifest({ ...valid, audience: 'admin_only' }, 'sample'));
+  assert.doesNotThrow(() => validateManifest({ ...valid, audience: undefined }, 'sample'));
+
+  // name / version
+  assert.throws(() => validateManifest({ ...valid, name: '' }), /name/);
+  assert.throws(() => validateManifest({ ...valid, name: '   ' }), /name/);
+  assert.throws(() => validateManifest({ ...valid, name: undefined }), /name/);
+  assert.throws(() => validateManifest({ ...valid, version: '' }), /version/);
+  assert.throws(() => validateManifest({ ...valid, version: '  ' }), /version/);
+  assert.throws(() => validateManifest({ ...valid, version: 123 }), /version/);
+
+  // description / capabilities / assets
+  assert.throws(() => validateManifest({ ...valid, description: 123 }), /description/);
+  assert.throws(() => validateManifest({ ...valid, capabilities: ['ok', 42] }), /capabilities/);
+  assert.throws(() => validateManifest({ ...valid, assets: 'assets/a.txt' }), /assets/);
+  assert.throws(() => validateManifest({ ...valid, assets: [1] }), /assets/);
+
+  // audience
+  assert.throws(() => validateManifest({ ...valid, audience: 'public' }), /audience/);
+
+  // workbench
+  assert.throws(() => validateManifest({ ...valid, workbench: null }), /workbench/);
+  assert.throws(() => validateManifest({ ...valid, workbench: { pages: [] } }), /workbench\.pages/);
+  assert.throws(
+    () =>
+      validateManifest({
+        ...valid,
+        workbench: {
+          pages: [
+            { id: 'dup', label: 'A', entry: 'ui/index.html' },
+            { id: 'dup', label: 'B', entry: 'ui/index.html' },
+          ],
+        },
+      }),
+    /Duplicate workbench page id/,
+  );
+  assert.throws(
+    () =>
+      validateManifest({
+        ...valid,
+        workbench: { pages: [{ id: 'p1', label: '', entry: 'ui/index.html' }] },
+      }),
+    /label/,
+  );
+  assert.throws(
+    () =>
+      validateManifest({
+        ...valid,
+        workbench: { pages: [{ id: 'p1', label: 'P1', entry: '' }] },
+      }),
+    /entry/,
+  );
+
+  // hooks
+  assert.throws(() => validateManifest({ ...valid, hooks: 'bad' }), /hooks/);
+  assert.throws(() => validateManifest({ ...valid, hooks: { tickIntervalSeconds: -1 } }), /tickIntervalSeconds/);
+  assert.throws(() => validateManifest({ ...valid, hooks: { onTaskFinished: 'true' } }), /onTaskFinished/);
+});
+
+test('compilePluginEntry resolves entry relative to repoRoot even when cwd differs', async () => {
+  const prevCwd = process.cwd();
+  const otherCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'am-other-cwd-'));
+  try {
+    process.chdir(otherCwd);
+    const compiled = await compilePluginEntry('plugins/workbuddy/src/index.ts', REPO_ROOT);
+    assert.ok(compiled.length > 0);
+  } finally {
+    process.chdir(prevCwd);
+    fs.rmSync(otherCwd, { recursive: true, force: true });
+  }
+});
+
+test('ensureUiBuilt tracks fingerprints including nested src/dist and rejects stale dist on no-op build', () => {
+  const uiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-ui-build-test-'));
+  try {
+    fs.mkdirSync(path.join(uiDir, 'src', 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(uiDir, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(uiDir, 'package-lock.json'), '{"name":"ui","lockfileVersion":3}\n', 'utf8');
+    fs.writeFileSync(path.join(uiDir, 'src', 'main.ts'), 'export const v = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(uiDir, 'src', 'dist', 'helper.txt'), 'v1\n', 'utf8');
+
+    const calls: string[][] = [];
+    const buildRunner = (_cmd: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'run' && args[1] === 'build') {
+        fs.mkdirSync(path.join(uiDir, 'dist'), { recursive: true });
+        fs.writeFileSync(path.join(uiDir, 'dist', 'index.html'), '<html>ok</html>\n', 'utf8');
+      }
+    };
+
+    // Initial build runs install + build
+    ensureUiBuilt(uiDir, false, buildRunner);
+    assert.deepEqual(calls, [['ci'], ['run', 'build']]);
+    assert.ok(fs.existsSync(path.join(uiDir, 'dist', '.build-stamp.json')));
+    assert.ok(fs.existsSync(path.join(uiDir, 'node_modules', '.am-lock-sha256')));
+
+    // Unchanged sources skip build
+    calls.length = 0;
+    ensureUiBuilt(uiDir, false, buildRunner);
+    assert.deepEqual(calls, []);
+
+    // Nested src/dist change triggers rebuild (B21)
+    fs.writeFileSync(path.join(uiDir, 'src', 'dist', 'helper.txt'), 'v2\n', 'utf8');
+    calls.length = 0;
+    ensureUiBuilt(uiDir, false, buildRunner);
+    assert.deepEqual(calls, [['run', 'build']]);
+
+    // No-op build must NOT reuse stale dist/index.html and must restore old dist (B22)
+    fs.writeFileSync(path.join(uiDir, 'src', 'main.ts'), 'export const v = 2;\n', 'utf8');
+    assert.throws(
+      () =>
+        ensureUiBuilt(uiDir, false, () => {
+          // intentional no-op build
+        }),
+      /UI build did not produce/,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(uiDir, 'dist', 'index.html'), 'utf8'),
+      '<html>ok</html>\n',
+      'failed build should restore previous dist directory',
+    );
+
+    // Lockfile change triggers npm ci again
+    fs.writeFileSync(path.join(uiDir, 'package-lock.json'), '{"name":"ui","lockfileVersion":3,"rev":2}\n', 'utf8');
+    calls.length = 0;
+    ensureUiBuilt(uiDir, false, buildRunner);
+    assert.deepEqual(calls, [['ci'], ['run', 'build']]);
+
+    // Thenable runner is rejected
+    assert.throws(
+      () =>
+        ensureUiBuilt(uiDir, true, () => Promise.resolve() as unknown as void),
+      /Async UI build command runner is not supported/,
+    );
+  } finally {
+    fs.rmSync(uiDir, { recursive: true, force: true });
+  }
+});
+
+test('bundlePlugin rejects plugin with ui/ directory but missing manifest.workbench.pages', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'am-ui-manifest-test-'));
+  try {
+    const pluginDir = path.join(tmpRoot, 'plugins', 'demo');
+    fs.mkdirSync(path.join(pluginDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'ui'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginDir, 'manifest.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'demo',
+        name: 'Demo',
+        version: '1.0.0',
+        description: 'Demo plugin',
+        runtime: 'js',
+        entry: 'plugin.js',
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(pluginDir, 'src', 'index.ts'), 'am.register({ describe() { return {}; } });\n', 'utf8');
+
+    await assert.rejects(
+      () => bundlePlugin({ dir: 'demo', id: 'demo' }, { repoRoot: tmpRoot }),
+      /manifest\.workbench\.pages/,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

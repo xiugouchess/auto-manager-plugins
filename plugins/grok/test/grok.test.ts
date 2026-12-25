@@ -734,3 +734,12 @@ test('waitForGrokEmailCode retries transient errors and fails fast on permanent 
     },
   );
 });
+
+test('marks sso and grokPassword account fields as password-masked', () => {
+  const fields = grokPlugin.describe().accountFields ?? [];
+  const byKey = new Map(fields.map((f) => [f.key, f]));
+  assert.equal(byKey.get(ACCOUNT_FIELD_SSO)?.defaultVisible, false);
+  assert.equal((byKey.get(ACCOUNT_FIELD_SSO)?.display as { type?: string } | undefined)?.type, 'password');
+  assert.equal(byKey.get(ACCOUNT_FIELD_PASSWORD)?.defaultVisible, false);
+  assert.equal((byKey.get(ACCOUNT_FIELD_PASSWORD)?.display as { type?: string } | undefined)?.type, 'password');
+});

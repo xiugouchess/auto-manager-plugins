@@ -370,6 +370,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: '反重力 RT',
       defaultValue: '',
       defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: TASK_TYPE_GOOGLE,
@@ -378,6 +379,7 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       label: 'Colab RT',
       defaultValue: '',
       defaultVisible: false,
+      display: { type: 'password' },
     }),
     accountField({
       pluginId: TASK_TYPE_GOOGLE,

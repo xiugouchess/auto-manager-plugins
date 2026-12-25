@@ -703,3 +703,62 @@ test('registration_new authorize rejects empty accountId from platform', async (
     },
   );
 });
+
+test('registration_new persist clears creditsSummary and records warning once on credits query failure', async () => {
+  const state = new Map<string, string>();
+  await withMockAm(
+    baseRuntimeHandlers({
+      'runtime.stateGet': (p) => {
+        const key = String((p as { key?: string }).key ?? '');
+        return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (p) => {
+        const { key, value } = p as { key: string; value: string };
+        state.set(key, value);
+        return {};
+      },
+      'runtime.sleep': () => ({ sleptMs: 0 }),
+      'protocol.open': () => ({ handle: 'ph_credits' }),
+      'protocol.close': () => ({}),
+      'protocol.request': () => ({
+        url: 'https://mirasim.ai/api/invite/status',
+        statusCode: 500,
+        headers: {},
+        body: JSON.stringify({ error: 'credits boom' }),
+      }),
+    }),
+    () => {
+      state.set(
+        'mirasim.registration_new.runtime',
+        JSON.stringify({
+          accountEmail: 'c@outlook.com',
+          accessToken: 'at_c',
+          refreshToken: 'rt_c',
+          loggedIn: true,
+          executionRange: 'full',
+          creditsSummary: 'stale',
+          warnings: [],
+        }),
+      );
+      const out = mirasimPlugin.executeNode!({
+        task: {
+          id: 't_credits',
+          executionId: 'e_credits',
+          workerId: 'w_credits',
+          parentTaskId: 't_credits',
+          moduleId: 'mirasim',
+          config: { runtime: { workflow: WORKFLOW_REGISTRATION_NEW, executionRange: 'full' } },
+        },
+        nodeId: NODE_REGISTRATION_NEW_PERSIST,
+        handler: HANDLER_REGISTRATION_NEW_PERSIST,
+      });
+      assert.equal(out.status, 'complete');
+      const saved = JSON.parse(state.get('mirasim.registration_new.runtime') ?? '{}') as {
+        creditsSummary?: string;
+        warningSummary?: string;
+      };
+      assert.equal(saved.creditsSummary, '');
+      assert.equal((String(saved.warningSummary ?? '').match(/额度查询失败/g) ?? []).length, 1);
+    },
+  );
+});

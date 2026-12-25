@@ -6,7 +6,7 @@
 
 ## 1. `accountPool` 命名空间（27 项）
 
-需在 `manifest.capabilities` 声明 `"accountPool"`。
+需在 `manifest.capabilities` 声明 `"accountPool"`。所有 `accountPool` 时间戳字段均为 **UTC Unix 毫秒（`int64`）**。
 
 ### 通用池查询、认领与状态管理（9 项）
 - `accountPool.resolvePool`：
@@ -82,10 +82,10 @@
 - `accountPool.findOAuthClient`：`am.accountPool.findOAuthClient({ id: string })` -> `{ client: OAuthClient; found: boolean }`
 - `accountPool.incrementOAuthClientAuthorizedCount`：`am.accountPool.incrementOAuthClientAuthorizedCount({ clientId: string })` -> `null`
 - `accountPool.listICloudReceivers`：`am.accountPool.listICloudReceivers({})` -> `Array<{ ownerScope: string; id: string; mailAccount: string; mailAppPassword: string; status: string; createdAt: number; updatedAt: number }>`
-- `accountPool.createOutlookAlias`：`am.accountPool.createOutlookAlias({ input: { email: string; parentAccountId: string; generatedAt?: number; status?: string } })` -> `OutlookAliasAccount`
-- `accountPool.outlookAliasParentCandidates`：`am.accountPool.outlookAliasParentCandidates({ maxAliasCount: number; generatedBefore: number })` -> `{ ids: string[] }`
+- `accountPool.createOutlookAlias`：`am.accountPool.createOutlookAlias({ input: { email: string; parentAccountId: string; generatedAt?: number; status?: string } })` -> `OutlookAliasAccount`（`generatedAt` 缺省取 `nowUnixMilli()`；SQLite 触发器自动重算母账号 `aliasCount`，**不写入 `lastAliasGeneratedAt`**）
+- `accountPool.outlookAliasParentCandidates`：`am.accountPool.outlookAliasParentCandidates({ maxAliasCount: number; generatedBefore: number })` -> `{ ids: string[] }`（使用严格 `<` 比较：`alias_count < maxAliasCount AND last_alias_generated_at < generatedBefore`）
 - `accountPool.outlookAliasCount`：`am.accountPool.outlookAliasCount({ accountId: string })` -> `{ count: number }`
-- `accountPool.markOutlookAliasRoundCompleted`：`am.accountPool.markOutlookAliasRoundCompleted({ accountId: string; generatedAt: number })` -> `null`
+- `accountPool.markOutlookAliasRoundCompleted`：`am.accountPool.markOutlookAliasRoundCompleted({ accountId: string; generatedAt: number })` -> `null`（`lastAliasGeneratedAt` 的唯一写入口；要求 `generatedAt > 0` 并按原值写入 UTC Unix 毫秒，用于避免未完成轮次提前触发 24h 节流）
 - `accountPool.outlookRecoveryEmail`：`am.accountPool.outlookRecoveryEmail({ accountId: string })` -> `{ recoveryEmail: string }`
 - `accountPool.updateOutlookRecovery`：`am.accountPool.updateOutlookRecovery({ accountId: string; recoveryEmail: string })` -> `null`
 - `accountPool.updateOutlookToken`：
@@ -104,7 +104,7 @@
 
 ## 2. `mail` 命名空间（2 项）
 
-需声明 `"mail"`。
+需声明 `"mail"`。`MailMessage.Timestamp` 为 **UTC Unix 毫秒（`int64`）**；无时区的邮件日期头按 UTC 解析；`0` 表示缺失或无法解析。`mail.listMessages` 按 `timestamp` 降序排列，`0` 排在末尾。
 
 - `mail.listMessages`：
   ```ts

@@ -13,8 +13,12 @@ const OPEN_AM_NAMESPACES = new Set([
   'html',
   'domain',
   'sandbox',
-  'runtime',
-  'log',
+]);
+
+const OPEN_AM_CAPABILITIES = new Set([
+  'runtime.now',
+  'runtime.sleep',
+  'runtime.readAsset',
 ]);
 
 const DEFAULT_BROWSER_ACTIONS = new Set([
@@ -72,10 +76,20 @@ const DEFAULT_BROWSER_ACTIONS = new Set([
 ]);
 
 function loadBrowserActionWhitelist() {
-  const candidates = [
+  const candidates = [];
+  if (process.env.AM_MAIN_REPO) {
+    const envRoot = path.resolve(process.env.AM_MAIN_REPO);
+    candidates.push(
+      path.join(envRoot, 'agent', 'firefox_runtime.go'),
+      path.join(envRoot, 'optimization', 'agent', 'firefox_runtime.go'),
+    );
+  }
+  candidates.push(
     path.resolve(REPO_ROOT, '../auto-manager/optimization/agent/firefox_runtime.go'),
-    'E:\\Developer\\code\\workspaces\\auto-manager\\optimization\\agent\\firefox_runtime.go',
-  ];
+    path.resolve(REPO_ROOT, '../../auto-manager/optimization/agent/firefox_runtime.go'),
+    path.resolve(REPO_ROOT, '../auto-manager/agent/firefox_runtime.go'),
+    path.resolve(REPO_ROOT, '../../auto-manager/agent/firefox_runtime.go'),
+  );
   for (const file of candidates) {
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
@@ -465,8 +479,10 @@ async function main() {
       for (const m of text.matchAll(/\bam\.([a-zA-Z0-9_]+)\.([a-zA-Z0-9_]+)/g)) {
         const [, ns, method] = m;
         if (OPEN_AM_NAMESPACES.has(ns)) continue;
-        if (!declaredCaps.has(ns)) {
-          fail(`[${meta.id}] ${rel} calls am.${ns}.${method} but "${ns}" is missing from manifest.capabilities`);
+        if (OPEN_AM_CAPABILITIES.has(`${ns}.${method}`)) continue;
+        const requiredCap = ns === 'log' ? 'runtime' : ns;
+        if (!declaredCaps.has(requiredCap)) {
+          fail(`[${meta.id}] ${rel} calls am.${ns}.${method} but "${requiredCap}" is missing from manifest.capabilities`);
         }
       }
 

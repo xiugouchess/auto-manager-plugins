@@ -7,9 +7,9 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 插件通过以下配置钩子参与任务配置的初始化、标准化与启动检查：
 
 1. **加载期按模块预热**：`NewExternalPlugin` 初始化时会针对 `describe().modules` 中的每个模块调用一次 `defaultConfig({ module })` 与 `normalizeConfig({ module, config })`；若返回非 `UNSUPPORTED_OPERATION` 异常或非法 JSON，插件直接拒载。预热验证后的默认配置会被缓存在适配器的 `defaultConfigCache` 中；运行期 `normalizeConfig` 失败时，宿主机记录错误并回退到已验证的默认配置。
-2. **创建与保存阶段**：由 `defaultConfig` 提供初始默认配置，保存时经 `DefaultConfig + MergeCommonTaskConfig + Normalize + Prune` 整份覆盖保存。保存阶段**不做业务阻断校验**，且不会清空已存在的 `persistentData`、WebSession 会话数据或未变更筛选条件下的代理状态。
+2. **创建与保存阶段**：由 `defaultConfig` 提供初始默认配置，保存时经 `DefaultConfig + MergeCommonTaskConfig + Normalize + Prune` 全量覆盖模板（不与数据库中的旧配置合并）。保存阶段**不做业务阻断校验**，也不会清空已存在的 `persistentData`、WebSession 会话数据或未变更筛选条件下的代理状态；不支持的 `webSession.persistenceMode` 会被归一化回 `defaultWebSessionPersistenceMode`。
 3. **`settingsSchema` 键对齐约束**：工作流 `settingsSchema` 中声明的所有 `module.<key>` 必须存在于 `defaultConfig().module` 中或能被 `normalizeConfig()` 显式保留，且不包含未展开的 `${...}` 模板键名。
-4. **启动校验阶段**：任务启动时触发 `validateConfig` 检查工作流结构与必要配置项；录入内容的细粒度字段校验交由初始化节点在执行时完成。
+4. **启动校验阶段**：任务启动时依次执行静态选项校验（不调用远端 `settingOptions`）、`bound_account` 非空校验、`validateConfig` 与 `normalizeConfig` 幂等性校验（归一化前后序列化结果不一致时返回 `task config is not in the current format`）。**`validateConfig` 的返回值被宿主机丢弃**，仅靠抛出 `Error` / `AmError` 拒绝启动；录入内容的细粒度字段校验交由初始化节点在执行时完成。
 
 ---
 
@@ -31,7 +31,9 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 | `webSession.persistenceMode` | `select` | 会话持久化策略：`temporary`（临时数据）、`task`（按任务保存）、`account`（按账号保存）、`bound_account`（绑定账号，按所填账号对应的独立档案持久化），由工作流 `webSessionPersistenceModes` 驱动 |
 | `webSession.boundAccount` | `input` | 绑定账号名（当 `webSession.persistenceMode === "bound_account"` 时由宿主机自动渲染「账号绑定」通用设置块，任务运行时自动挂载对应账号档案，便于用户先手动登录再由任务复用登录态） |
 
-> 并发线程数 `concurrency` 与执行次数 `runCount` 属于任务启动参数 `RunOptions`（在点击启动弹窗或定时计划 `TaskSchedule` 中配置），不存储在 `config.runtime` 下。
+> - 并发线程数 `concurrency` 与执行次数 `runCount` 属于任务启动参数 `RunOptions`（在点击启动弹窗或定时计划 `TaskSchedule` 中配置），不存储在 `config.runtime` 下。
+> - **核心拥有边界**：`workflow` / `boundAccount` 设置区、`runtime` / `webSession` 作用域、`runtime.*` / `webSession.*` 设置项及静态 `runtimeRequirements.webSession` 均由任务核心拥有，插件不可自行声明；核心会在 `normalizeConfig` 前后对 `runtime` 与 `webSession` 做快照保护。
+> - **持久化模式声明约束**：`"temporary"` 为 `"browser"` / `"protocol"` 的隐式内置模式，不可写入 `webSessionPersistenceModes`（写入将导致加载期校验失败）；`"api"` 与 `"emulator"` 不可声明 `webSessionPersistenceModes` 或 `defaultWebSessionPersistenceMode`。保存时不支持的模式会归一化回 `defaultWebSessionPersistenceMode`；启动时当模式为 `"bound_account"` 时校验 `webSession.boundAccount` 非空。
 
 ### 2. 账号设置块（`SETTING_BLOCK.ACCOUNT` = `"account"`）
 
@@ -111,12 +113,16 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 |------------------------|----|----------|-------------------|
 | `SETTING_CONTROL.TEXT` | `"text"` | 单行文本输入框 | `placeholder`, `width`, `layout` |
 | `SETTING_CONTROL.INPUT` | `"input"` | 单行文本输入框（与 `text` 渲染相同） | `placeholder`, `width`, `layout` |
-| `SETTING_CONTROL.SECRET` | `"secret"` | 密钥/密码输入框 | `placeholder`, `width`, `layout` |
-| `SETTING_CONTROL.NUMBER` | `"number"` | 数字输入框 | `validation: { min, max }`, `meta: { noNumberSpinner, preserveRawNumber }` |
-| `SETTING_CONTROL.TEXTAREA` | `"textarea"` | 多行文本域（支持弹窗批量编辑） | `placeholder`, `meta: { splitMode: 'lines' \| 'raw' }` |
+| `SETTING_CONTROL.SECRET` | `"secret"` | 密钥/密码输入框（前端默认以 `type="password"` 遮罩渲染并提供显隐切换按钮；数据库仍按配置原值保存） | `placeholder`, `width`, `layout` |
+| `SETTING_CONTROL.NUMBER` | `"number"` | 数字输入框（前端渲染普通文本输入框，不做原生 `min`/`max`/`step` 限制；空值或非有限数转为 `0`，除非设 `preserveRawNumber: true`） | `validation: { min, max }`（仅元数据，不自动执行通用校验）, `meta: { noNumberSpinner, preserveRawNumber }` |
+| `SETTING_CONTROL.TEXTAREA` | `"textarea"` | 多行文本域（支持弹窗批量编辑；省略 `meta.splitMode` 时默认按 `/\r?\n|,/` 切分为字符串数组） | `placeholder`, `meta: { splitMode: 'lines' \| 'raw' }`（`'lines'` 按 `/\r?\n/` 切分；`'raw'` 保留原字符串） |
 | `SETTING_CONTROL.SELECT` | `"select"` | 单选下拉框 | `options`, `optionsSource`, `meta: { searchable, searchPlaceholder }` |
 | `SETTING_CONTROL.MULTI_SELECT` | `"multiSelect"` | 多选标签下拉框 | `options`, `optionsSource`, `meta: { displayCountLabel, searchable, searchPlaceholder, placeholder }` |
+| — | `"actionMultiSelect"` | 与 `multiSelect` 共用多选标签下拉渲染器 | 同 `multiSelect` |
 | `SETTING_CONTROL.SWITCH` | `"switch"` | 布尔开关（值为 `boolean` / `"true"` / `"false"`） | — |
+
+> - `"password"` 不是合法的 `controlType` 名称；需遮罩输入的敏感设置项应使用 `SETTING_CONTROL.SECRET`（`"secret"`）。
+> - `validation` 字段仅作为元数据透传，宿主机前端不会基于 `validation` 自动执行通用范围或格式校验；最终业务校验由 `validateConfig` 或初始化节点完成。
 
 ### 分组同行布局（`layout: "grouped-inline"` 与 `meta.row`）
 
@@ -192,18 +198,7 @@ const stats = [
 
 {
   runStatistics: stats,
-  runInfo: [
-    ...stats.map((s) => ({
-      code: `stat_${s.code}`,
-      label: s.label,
-      icon: s.code,       // 'success' | 'failure' | 'exception' | 'second_factor' | 'stat'
-      value: 'stat',      // 'stat' | 'completed' | 'threads' | 'elapsed' | 'average'
-      statCode: s.code,
-    })),
-    { code: 'completed', label: '完成数', icon: 'complete', value: 'completed' },
-    { code: 'threads', label: '当前运行线程', icon: 'threads', value: 'threads', visibility: 'concurrent' },
-    { code: 'average', label: '平均耗时', icon: 'average', value: 'average' },
-  ],
+  // runInfo 由宿主机按 runStatistics + completed / threads / average 自动派生，无需自定义
   runPolicy: {
     progressLogProjectionStrategy: 'replace_by_slot', // 'append' | 'replace_by_slot' | 'suppress'
     progressLogScope: 'node_run',                     // 'node_run' | 'task_run'
@@ -213,7 +208,7 @@ const stats = [
 ```
 
 - **`runStatistics: RunStatisticDefinition[]`**：每项 `{ code, label, resultCodes?: string[] }`，宿主机按节点结果码累加到 `task.runStats[code]`。
-- **`runInfo: RunInfoMetricDefinition[]`**：每项 `{ code, label, icon?, value, statCode?, visibility? }`，其中 `value` 仅支持 `'stat' | 'completed' | 'threads' | 'elapsed' | 'average'`，`visibility` 支持 `'always'`（默认）或 `'concurrent'`（仅并发运行时显示）。
+- **`runInfo`（宿主自动派生）**：运行仪表盘指标由宿主机根据 `runStatistics` 加上固定三项指标（`completed`、`threads`（`visibility: "concurrent"`）、`average`）自动生成（`runInfoMetricsForStatistics`），插件在工作流上自定义的 `workflow.runInfo` 会被忽略。
 - **`runPolicy: TaskRunPolicyDefinition`**：控制进度日志投影策略（`append` / `replace_by_slot` / `suppress`）、作用域（`node_run` / `task_run`）和统计聚合策略（`result_code`）。
 
 ### 2. `runSummary`
@@ -252,4 +247,4 @@ const sig = am.runtime.waitSignal() as {
 
 支持布尔开关字段：`accountPool`、`workspaceInvite`、`browser`、`emulator`、`recaptchaSolver`、`recaptchaGPUOnly`、`hcaptchaSolver`、`mail`、`sms`、`proxy`、`protocol`、`webSession`、`whatsapp`（也可传 `capabilities: string[]` 由适配器自动映射）。
 
-> **关于 WebSession 持久化**：只要工作流声明了 `webSessionPersistenceModes`（如 `['account', 'task']`）且 `executionKind` 不为 `"api"` / `"emulator"`，宿主机即在运行设置区渲染 `webSession.persistenceMode`，并在运行时按模式自动管理会话加载、落盘与代理/状态联动。
+> **关于 WebSession 持久化**：只要工作流声明了 `webSessionPersistenceModes`（如 `['account', 'task']`，不含隐式内置的 `'temporary'`）且 `executionKind` 不为 `"api"` / `"emulator"`，宿主机即在运行设置区渲染 `webSession.persistenceMode`（以及支持 `'bound_account'` 时的 `webSession.boundAccount`），自动推导 `runtimeRequirements.webSession`，并在运行时按模式管理会话加载、落盘与代理/状态联动。

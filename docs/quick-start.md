@@ -90,7 +90,7 @@ plugins/<dir>/
 | `audience` | `string` | 否 | 访问受众：仅支持 `""`、`"all"`（省略或空串时默认归一化为 `"all"`，所有登录用户可用）或 `"admin_only"`（仅管理员可见与调用）。 |
 | `capabilities` | `string[]` | 否 | 插件需请求的受控主机能力命名空间列表。省略或为空时仅可使用默认开放能力（`crypto.*`、`compress.*`、`blob.*`、`html.*`、`domain.*`、`sandbox.eval` 以及 `runtime.now`、`runtime.sleep`、`runtime.readAsset`）。**注意：`runtime.log`（含 `am.log.*`）及除上述三项外的全部 `runtime.*` 均必须在 `capabilities` 中声明 `"runtime"`**。 |
 | `assets` | `string[]` | 否 | 打包在 `.amplugin` 内的只读静态资源相对路径列表（必须位于 `assets/` 下，不得以 `/` 开头或含 `..`），运行时通过 `runtime.readAsset` 读取。 |
-| `workbench` | `object` | 否 | 插件工作台页面配置：`{ title, icon?, pages: [{ id, label, entry, hostSlot? }] }`。`entry` 必须位于 `ui/` 目录下（可带 `#hash`）。详见 [工作台 UI 与宿主样式继承](workbench-ui.md)。 |
+| `workbench` | `object` | 否 | 插件工作台页面配置：`{ title, icon?, pages: [{ id, label, entry, hostSlot? }] }`。`entry` 必须位于 `ui/` 目录下（可带 `#hash`）。若插件目录存在 `ui/`，打包器要求必须在 `manifest.workbench.pages` 中静态声明页面才会打包 UI 产物。详见 [工作台 UI 与宿主样式继承](workbench-ui.md)。 |
 | `hooks` | `object` | 否 | 后台与生命周期钩子：`tickIntervalSeconds`（`> 0` 时宿主机定期调用 `onTick`），`onTaskFinished`（为 `true` 时任务结束触发 `onTaskFinished`）。 |
 
 ### 允许声明的 `capabilities` 命名空间
@@ -228,18 +228,7 @@ function describe(): DescribeResponse {
       }),
     ],
     runStatistics: stats,
-    runInfo: [
-      ...stats.map((s) => ({
-        code: `stat_${s.code}`,
-        label: s.label,
-        icon: s.code,
-        value: 'stat',
-        statCode: s.code,
-      })),
-      { code: 'completed', label: '完成数', icon: 'complete', value: 'completed' },
-      { code: 'threads', label: '当前运行线程', icon: 'threads', value: 'threads', visibility: 'concurrent' },
-      { code: 'average', label: '平均耗时', icon: 'average', value: 'average' },
-    ],
+    // runInfo 由宿主机按 runStatistics + 固定 completed / threads / average 自动派生，插件自定义 runInfo 会被忽略
     runPolicy: {
       statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
     },
@@ -328,7 +317,7 @@ export const helloDemoPlugin = registerPlugin({
 | `action(req)` | 工作台 UI 或模块接口调用 `POST /api/module-actions/:moduleId/:action` 时触发 | `{ action, payload }` -> 结果对象（或 `{ result }`） |
 | `defaultConfig(req)` | 任务创建或查询默认配置时触发；**加载期（`NewExternalPlugin`）会按模块预热执行一次**，非 `UNSUPPORTED_OPERATION` 错误或非法 JSON 直接拒载 | `{ module }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
 | `normalizeConfig(req)` | 任务保存与执行前标准化配置时触发；**加载期（`NewExternalPlugin`）会按模块预热执行一次**，非 `UNSUPPORTED_OPERATION` 错误或非法 JSON 直接拒载 | `{ module, config }` -> `{ config: TaskConfig }` 或 `TaskConfig` |
-| `validateConfig(req)` | 任务启动校验阶段触发 | `{ module, config }` -> `{}` / `null` 或抛出 `Error` / `AmError` |
+| `validateConfig(req)` | 任务启动校验阶段触发 | `{ module, config }` -> 返回值被宿主机丢弃，仅在抛出 `Error` / `AmError` 时拒绝启动 |
 | `settingConfigValues(req)` | 根据当前配置读取设置表单字段值时触发 | `{ module, config, key }` -> `{ values: unknown[], handled: boolean }` |
 | `runtimeRequirements(req)` | 按当前配置动态解析运行前置依赖时触发 | `{ module, config }` -> `{ requirements: RuntimeRequirements, handled: boolean }` |
 | `settingOptions(req)` | 表单下拉框触发未内置的自定义 `optionsSource` 时调用 | `{ module, config, item }` -> `{ options: SettingOption[], handled: boolean }` |
@@ -342,3 +331,4 @@ export const helloDemoPlugin = registerPlugin({
 
 > - 账号侧载字段（`accountFields`）通过 `describe().accountFields` 或 `describe().taskTypes[].accountPluginFields` 静态声明。`field.pluginId` 必须是本插件 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`，且不可在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一 `(pluginId, pool, key)`。
 > - `registerPlugin(def)` 注册后，插件内可直接调用 `am.log.info`、`am.log.warn`、`am.log.error`（需在 `manifest.capabilities` 中声明 `"runtime"`），并用 `AmError` 携带标准错误码。
+> - 新增插件如需纳入官方批量构建，需在 `scripts/build-plugins.mjs` 的 `OFFICIAL_PLUGINS` 数组中登记 `{ dir, id, uiDir? }`；独立或外部插件也可直接调用 `bundlePlugin({ dir, id })` 打包。详见 [构建、打包与发布规范](packaging-and-release.md)。

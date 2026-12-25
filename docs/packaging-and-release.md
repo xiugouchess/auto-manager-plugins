@@ -10,13 +10,15 @@
 # 安装工作区依赖（包含 esbuild、typescript、tsx）
 npm ci
 
-# 类型检查、单元测试与全仓语义契约门禁（verify-contracts）
+# 类型检查（同步校验根工程与 plugins/google/ui）、单元测试与全仓语义契约门禁（verify-contracts）
 npm run typecheck
 npm test
 
 # 构建并打包全部 14 个官方插件到 dist/<pluginId>.amplugin
 bash ./build-plugins.sh
 ```
+
+> 新增官方插件需在 `scripts/build-plugins.mjs` 的 `OFFICIAL_PLUGINS` 中登记 `{ dir, id, uiDir? }`；独立插件或测试脚本也可直接调用 `bundlePlugin({ dir, id, channel? })`。
 
 ### 高级过滤与选项参数
 
@@ -29,8 +31,11 @@ node scripts/build-plugins.mjs google
 # 构建多个指定插件（空格分隔多个位置参数）
 node scripts/build-plugins.mjs openai microsoft
 
-# 强制重新编译所有带 ui/ 目录的插件前端（默认已存在 ui/dist/index.html 时复用缓存）
+# 强制重新编译所有带 ui/ 目录的插件前端（默认按源码指纹增量复用缓存）
 node scripts/build-plugins.mjs --rebuild-ui
+
+# 指定发布通道（latest | beta）
+node scripts/build-plugins.mjs google --channel latest
 
 # 组合使用：重新编译 google 工作台前端并打包 google.amplugin
 node scripts/build-plugins.mjs google --rebuild-ui
@@ -65,7 +70,11 @@ npm ci
 npm run build
 ```
 
-打包器在装配 `.amplugin` 时，会自动读取 `plugins/<dir>/ui/dist/` 下的构建产物写入 ZIP 包的 `ui/` 目录，并校验 `manifest.workbench.pages[].entry`（如 `ui/index.html` 或带 `#hash` 的 `ui/index.html#workbench`）对应的文件真实存在。
+打包器在装配 `.amplugin` 时，执行以下校验与增量重编规则：
+
+- **静态声明要求**：若插件目录存在 `ui/`，必须在 `manifest.workbench.pages` 中静态声明页面（否则直接报错终止）；打包器自动读取 `plugins/<dir>/ui/dist/` 写入 ZIP 包的 `ui/` 目录，并校验每个 `pages[].entry`（允许 `#hash`）对应文件真实存在。
+- **确定性源码指纹增量重编**：`ensureUiBuilt` 基于 `ui/` 源码树计算确定性指纹——仅排除顶层（depth 0）的 `node_modules` 与 `dist`（保留嵌套 `src/dist/**`），并纳入 `package-lock.json` 哈希与 `process.version`。构建指纹写入 `dist/.build-stamp.json`，锁文件哈希写入 `node_modules/.am-lock-sha256`（锁文件变化时自动重跑 `npm ci`）。重建前先备份旧 `dist`（失败回滚，成功清理），防止空跑复用陈旧 `dist/index.html`；传入 `--rebuild-ui` 可强制重编。
+- **`manifest.json` 打包期校验**：校验非空 `name` 与 `version` 字符串、可选 `description` 为字符串、可选 `capabilities`/`assets` 为字符串数组、可选 `workbench.pages` 为非空数组且各页含非空唯一 `id` 与非空 `label`/`entry`、可选 `hooks` 为有效映射；`audience` 省略或为空串时归一化为 `"all"`。
 
 ---
 

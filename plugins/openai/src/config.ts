@@ -1152,14 +1152,14 @@ function openAIPayPalSettingsSections(): TaskSettingSection[] {
   );
   const paymentOnly = (item: TaskSettingItem) => withVisibility(item, paymentVisibility);
   const cardNumber = paymentOnly(
-    settingItem(`module.${OPENAI_PAYPAL_SETTING_CARD_NUMBER}`, '银行卡号', '银行卡号', SETTING_CONTROL.TEXT, '', '', 'medium'),
+    settingItem(`module.${OPENAI_PAYPAL_SETTING_CARD_NUMBER}`, '银行卡号', '银行卡号', SETTING_CONTROL.SECRET, '', '', 'medium'),
   );
   const cardExpiration = paymentOnly(
     settingItem(
       `module.${OPENAI_PAYPAL_SETTING_CARD_EXPIRATION}`,
       '有效期 MM/YYYY',
       '有效期',
-      SETTING_CONTROL.TEXT,
+      SETTING_CONTROL.SECRET,
       '',
       '',
       'small',
@@ -1170,7 +1170,7 @@ function openAIPayPalSettingsSections(): TaskSettingSection[] {
       `module.${OPENAI_PAYPAL_SETTING_CARD_SECURITY_CODE}`,
       '安全码',
       '安全码',
-      'password',
+      SETTING_CONTROL.SECRET,
       '',
       '',
       'small',
@@ -1200,7 +1200,7 @@ function openAIPayPalSettingsSections(): TaskSettingSection[] {
       `module.${OPENAI_PAYPAL_SETTING_CAPTCHA_API_KEY}`,
       '验证码 Key',
       '验证码 Key',
-      'password',
+      SETTING_CONTROL.SECRET,
       '',
       '',
       'medium',

@@ -20,7 +20,6 @@ import {
   parseTotpSecret,
   proxyReleaseLease,
   proxyReleaseTask,
-  proxyReportResult,
   proxyResolveBrowser,
   releaseTaskAccounts,
   resolveAccountPool,
@@ -2348,16 +2347,6 @@ export function finalizeProxy(req: NodeRequest, task: RuntimeTask, successful: b
     }
   }
   const workerId = taskWorkerId(task, req);
-  try {
-    proxyReportResult({
-      taskId: workerId,
-      parentTaskId: parentTaskId(task),
-      workerId,
-      key: binding.key ?? '',
-    });
-  } catch (err) {
-    errs.push(errorMessage(err));
-  }
   try {
     proxyReleaseLease(workerId);
   } catch (err) {

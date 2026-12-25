@@ -28,7 +28,7 @@ const proxyBinding = am.proxy.resolveBrowser({
   },
 });
 
-// 1. 初始化或复用浏览器实例（persistenceMode 仅支持 'temporary' | 'task' | 'account'）
+// 1. 初始化或复用浏览器实例（persistenceMode 支持全部 4 种：'temporary' | 'task' | 'account' | 'bound_account'）
 const initRes = am.controlNodes.initBrowser({
   request: {
     persistenceMode: 'account',
@@ -91,9 +91,15 @@ if (found.state === 'ready') {
 - **浏览器扩展通信**：通过 `browser.addons.call({ node, action, ... })` 向预加载的页面插件/扩展发送调用指令并取得结果。
 - **`browser.executeAction` 契约要点**：仅允许调用 Agent 白名单内的动作名（未知动作直接报错，不会静默回退到页面 JS 执行）；其返回值为指令信封 `{ id, nodeId?, type, status, result?, error? }`，消费业务载荷前必须先校验 `status` / `error` 并解包 `.result`。
 
-### 释放浏览器与 WebSession 落盘
+### 释放浏览器、自动回收层级与 WebSession 落盘
 
-流程正常结束或节点显式清理时调用 `controlNodes.releaseBrowser({ node })`（返回 `{ released }`）或 `controlNodes.releaseScope({ scopeId })`；宿主机自动依据 `initBrowser` 时声明的 `persistenceMode` 与作用域策略保存 WebSession 并回收节点：
+流程正常结束或节点显式清理时调用 `controlNodes.releaseBrowser({ node })`（返回 `{ released }`）或 `controlNodes.releaseScope({ scopeId })`；宿主机自动依据 `initBrowser` 时声明的 `persistenceMode` 与作用域策略保存 WebSession 并回收节点。异常退出时，宿主机按三层自动回收机制兜底：
+
+- **单次 JS 钩子调用级**：释放当次 `webSession.acquire` / `tryAcquire` 租约、关闭 `protocol.open` 句柄、清理当次 `blob` 池；
+- **单次迭代 / 运行代际级**：按序执行 `FinalizeRuntimeProfile` → `ReleaseBrowserControlNode` → 关闭执行级 `ProtocolClient` → `Emulator.ReleaseScope(taskID)` → 非 `"/run/"` 任务的 `ControlNodes.ReleaseScope(taskID)` → `DeleteTaskTree`；
+- **任务树级**：额外执行 `ReleaseTaskProxy`。
+
+完整边界（含宿主不自动回收的 3 类资源）见 [工作流、节点编排与多线程并发](../workflow-and-concurrency.md)。
 
 ```ts
 am.controlNodes.releaseBrowser({ node });
@@ -126,7 +132,7 @@ const proxyBinding = am.proxy.resolveBrowser({
   },
 });
 
-// 1. 初始化纯协议运行时上下文（persistenceMode 仅支持 'temporary' | 'task' | 'account'）
+// 1. 初始化纯协议运行时上下文（persistenceMode 支持全部 4 种：'temporary' | 'task' | 'account' | 'bound_account'）
 const protoInit = am.controlNodes.initProtocol({
   request: {
     persistenceMode: 'account',
@@ -201,8 +207,11 @@ try {
 }
 ```
 
-### 混合模式与 WebSession 租约管理要点
+### 混合模式、`borrowBrowserForProtocol` 归属与双客户端区分
 
-- 借用浏览器由宿主机继承当前协议任务的 `proxy`、账号上下文与客户端指纹环境，避免因出口 IP 或 UA 指纹跳变触发风控二次验证。
+- **前置条件与复用**：`controlNodes.borrowBrowserForProtocol({})` 依赖当前登录所有权为 `LoginStateProtocol`；按需懒获取最多 **1 个**执行级 `BrowserNode`（挂在 `TaskRuntimeResources.Browser` 上），重复调用复用同一节点，不启动第二个浏览器。借用浏览器继承当前协议任务的 `proxy`、账号上下文与指纹环境。
+- **双客户端区分（宿主执行级 vs 独立 `protocol.open` 句柄）**：
+  - 调用 `controlNodes.releaseBrowser` 或 `controlNodes.finalizeProtocol` 时，宿主机自动将借用浏览器的 WebSession 回写至**宿主执行级 `TaskRuntimeResources.ProtocolClient`** 用于持久化落盘；异常退出时由 Runner `releaseExecutionResources` 兜底释放。
+  - 若同次 `executeNode` 调用内仍需继续复用通过 `am.protocol.open` 打开的**独立 `handle`** 发请求，仍须像上方示例一样显式调用 `am.browser.exportWebSession({ node: borrowedNode })` + `am.protocol.replaceWebSession({ handle: opened.handle, snapshot })`。
 - 若流程直接从浏览器起步并在同一任务内切换到高速纯协议并发请求，可使用 `am.controlNodes.initBrowserProtocol({ request })` 一次性初始化并返回 `{ node, session, webSessionKey, persistenceMode, snapshot }`。
 - 需要手动锁住并操作指定 `webSession` 键时，使用 `am.webSession.acquire({ key })`（返回 `{ acquired, leaseId }`），结束后通过 `am.webSession.acquire({ action: 'release', leaseId })` 释放租约；若需精细剔除特定站点的旧状态，可配合 `am.browser.removeLocalStorage({ node, origin, key })` 与 `am.webSession.saveWithRemovedSites({ key, snapshot, removedSites })`。

@@ -3,6 +3,16 @@ import jsQR from 'jsqr';
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const MAX_IMAGE_DIMENSION = 8192;
+const MAX_IMAGE_PIXELS = 16_777_216;
+
+const VALID_PNG_BIT_DEPTHS: Record<number, readonly number[]> = {
+  0: [1, 2, 4, 8, 16],
+  2: [8, 16],
+  3: [1, 2, 4, 8],
+  4: [8, 16],
+  6: [8, 16],
+};
 
 const ADAM7_PASSES: ReadonlyArray<readonly [number, number, number, number]> = [
   [0, 0, 8, 8],
@@ -294,8 +304,44 @@ function decodePngToRgba(bytes: Uint8Array): {
   if (!hasIHDR || width <= 0 || height <= 0) {
     throw new AmError('INVALID_IMAGE', 'PNG is missing valid IHDR');
   }
+  if (
+    width > MAX_IMAGE_DIMENSION ||
+    height > MAX_IMAGE_DIMENSION ||
+    width * height > MAX_IMAGE_PIXELS
+  ) {
+    throw new AmError(
+      'IMAGE_TOO_LARGE',
+      `PNG dimensions ${width}x${height} exceed limits (${MAX_IMAGE_DIMENSION}px / ${MAX_IMAGE_PIXELS} pixels)`,
+    );
+  }
+  const allowedBitDepths = VALID_PNG_BIT_DEPTHS[colorType];
+  if (!allowedBitDepths) {
+    throw new AmError('UNSUPPORTED_IMAGE', `Unsupported PNG color type: ${colorType}`);
+  }
+  if (!allowedBitDepths.includes(bitDepth)) {
+    throw new AmError(
+      'UNSUPPORTED_IMAGE',
+      `Unsupported PNG bit depth ${bitDepth} for color type ${colorType}`,
+    );
+  }
   if (idatChunks.length === 0) {
     throw new AmError('INVALID_IMAGE', 'PNG contains no IDAT chunks');
+  }
+
+  const channels = channelCountForColorType(colorType);
+  const bpp = Math.max(1, Math.ceil((channels * bitDepth) / 8));
+  let expectedLen = 0;
+  if (interlaceMethod === 0) {
+    const rowBytes = Math.ceil((width * channels * bitDepth) / 8);
+    expectedLen = height * (1 + rowBytes);
+  } else {
+    for (const [x0, y0, dx, dy] of ADAM7_PASSES) {
+      const passWidth = width > x0 ? Math.ceil((width - x0) / dx) : 0;
+      const passHeight = height > y0 ? Math.ceil((height - y0) / dy) : 0;
+      if (passWidth === 0 || passHeight === 0) continue;
+      const rowBytes = Math.ceil((passWidth * channels * bitDepth) / 8);
+      expectedLen += passHeight * (1 + rowBytes);
+    }
   }
 
   let idatTotal = 0;
@@ -313,19 +359,20 @@ function decodePngToRgba(bytes: Uint8Array): {
     algorithm: 'zlib',
     dataBase64: bytesToBase64(idatBytes),
     outputMode: 'base64',
+    maxBytes: expectedLen,
   });
+  if (decompressed.eof === false) {
+    throw new AmError('INVALID_IMAGE', 'Decompressed PNG IDAT stream did not reach EOF');
+  }
   const scanlines = base64ToBytes(decompressed.dataBase64 ?? '');
+  if (scanlines.length < expectedLen) {
+    throw new AmError('INVALID_IMAGE', 'Decompressed PNG IDAT data is shorter than expected');
+  }
 
-  const channels = channelCountForColorType(colorType);
-  const bpp = Math.max(1, Math.ceil((channels * bitDepth) / 8));
   const rgba = new Uint8ClampedArray(width * height * 4);
 
   if (interlaceMethod === 0) {
     const rowBytes = Math.ceil((width * channels * bitDepth) / 8);
-    const expectedLen = height * (1 + rowBytes);
-    if (scanlines.length < expectedLen) {
-      throw new AmError('INVALID_IMAGE', 'Decompressed PNG IDAT data is shorter than expected');
-    }
     let prior: Uint8Array | null = null;
     for (let y = 0; y < height; y++) {
       const lineStart = y * (1 + rowBytes);
@@ -383,7 +430,7 @@ function decodeBmpToRgba(bytes: Uint8Array): {
   const bitsPerPixel = view.getUint16(28, true);
   const compression = view.getUint32(30, true);
 
-  if (width <= 0 || rawHeight === 0) {
+  if (width <= 0 || rawHeight === 0 || rawHeight === -2147483648) {
     throw new AmError('INVALID_IMAGE', 'Invalid BMP dimensions');
   }
   if (bitsPerPixel !== 24 && bitsPerPixel !== 32) {
@@ -394,6 +441,16 @@ function decodeBmpToRgba(bytes: Uint8Array): {
   }
 
   const height = Math.abs(rawHeight);
+  if (
+    width > MAX_IMAGE_DIMENSION ||
+    height > MAX_IMAGE_DIMENSION ||
+    width * height > MAX_IMAGE_PIXELS
+  ) {
+    throw new AmError(
+      'IMAGE_TOO_LARGE',
+      `BMP dimensions ${width}x${height} exceed limits (${MAX_IMAGE_DIMENSION}px / ${MAX_IMAGE_PIXELS} pixels)`,
+    );
+  }
   const topDown = rawHeight < 0;
   const bytesPerPixel = bitsPerPixel / 8;
   const rowStride = Math.floor((bitsPerPixel * width + 31) / 32) * 4;
@@ -535,6 +592,15 @@ export function parseOtpAuthSecret(uriOrText: string): string {
   const normalized = rawSecret.toUpperCase().replace(/[\s-]+/g, '').replace(/=+$/g, '');
   if (normalized === '' || !/^[A-Z2-7]+$/.test(normalized)) {
     throw new AmError('INVALID_OTPAUTH_URI', 'otpauth URI is missing a valid Base32 secret');
+  }
+  try {
+    decodeBase32NoPadding(normalized);
+  } catch (err) {
+    throw new AmError(
+      'INVALID_OTPAUTH_URI',
+      `otpauth URI contains an invalid Base32 secret: ${err instanceof Error ? err.message : String(err)}`,
+      err,
+    );
   }
   return normalized;
 }

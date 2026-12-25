@@ -739,7 +739,7 @@ export function executeOutlookReauthorizeComplete(req: NodeRequest): NodeOutcome
   }
 
   try {
-    finalizeTaskProxy(req, !previousFailed);
+    finalizeTaskProxy(req);
   } catch (err) {
     cleanupErrors.push(err instanceof Error ? err.message : String(err));
   }

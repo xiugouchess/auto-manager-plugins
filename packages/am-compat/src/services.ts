@@ -1,3 +1,4 @@
+import { AmError } from '@am/sdk';
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
 
 export function fsMkdir(path: string): { path: string; created: boolean } {
@@ -93,12 +94,14 @@ export function buildProxyRequest(input: BuildProxyRequestInput): Record<string,
   const cooldownMinutesRaw = Number(cfg.cooldownMinutes ?? 0);
   const cooldownMillis =
     Number.isFinite(cooldownMinutesRaw) && cooldownMinutesRaw > 0
-      ? Math.trunc(cooldownMinutesRaw) * 60 * 1000
+      ? Math.max(1, Math.round(cooldownMinutesRaw * 60 * 1000))
       : 0;
   const rotationRaw = Number(cfg.rotationInterval ?? 0);
-  const rotationInterval = Number.isFinite(rotationRaw) && rotationRaw > 0 ? Math.trunc(rotationRaw) : 1;
+  const rotationInterval =
+    Number.isFinite(rotationRaw) && rotationRaw > 0 ? Math.max(1, Math.trunc(rotationRaw)) : 1;
   const warmRaw = Number(input.warmTargetSize ?? 1);
-  const warmTargetSize = Number.isFinite(warmRaw) && warmRaw > 0 ? Math.trunc(warmRaw) : 1;
+  const warmTargetSize =
+    Number.isFinite(warmRaw) && warmRaw > 0 ? Math.max(1, Math.trunc(warmRaw)) : 1;
   const stickyEnabled = Boolean(cfg.stickyEnabled);
 
   const req: Record<string, unknown> = {
@@ -161,8 +164,18 @@ export function proxyReleaseLease(taskId: string): void {
   am.proxy.releaseLease({ taskId });
 }
 
-export function proxyReportResult(request: Record<string, unknown>): void {
-  am.proxy.reportResult({ request });
+export interface ProxyResultRequest {
+  taskId?: string;
+  parentTaskId?: string;
+  workerId?: string;
+  allocationScope?: string;
+  key?: string;
+  skipUsage?: boolean;
+  blacklist?: boolean;
+}
+
+export function proxyReportResult(request: ProxyResultRequest): void {
+  am.proxy.reportResult({ request: { ...request } });
 }
 
 export function proxyCooldownExit(request: Record<string, unknown>): void {
@@ -759,8 +772,8 @@ export function runtimeStateSet(key: string, value: string): void {
   am.runtime.stateSet({ key, value });
 }
 
-export function runtimeStepOutputGet<T = unknown>(stepId: string): T {
-  return am.runtime.stepOutputGet({ stepId }) as T;
+export function runtimeStepOutputGet<T = unknown>(stepId: string): T | null {
+  return am.runtime.stepOutputGet({ stepId }) as T | null;
 }
 
 export function runtimeNow(timezone?: string): {
@@ -787,6 +800,53 @@ export function runtimeReadAsset(params: {
 }
 
 export function runtimeReadAssetBytes(path: string): Uint8Array {
-  const res = am.runtime.readAsset({ path, outputMode: 'base64' });
-  return base64ToBytes(res.data ?? '');
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  let totalBytes = 0;
+  let expectedTotal: number | null = null;
+
+  while (true) {
+    const res = am.runtime.readAsset({ path, offset, outputMode: 'base64' });
+    if (!res || typeof res.data !== 'string') {
+      throw new AmError('ASSET_READ_FAILED', `Asset read for "${path}" returned invalid data`);
+    }
+    const chunk = base64ToBytes(res.data);
+    if (typeof res.totalSize === 'number' && Number.isFinite(res.totalSize) && res.totalSize >= 0) {
+      if (expectedTotal === null) {
+        expectedTotal = res.totalSize;
+      } else if (res.totalSize !== expectedTotal) {
+        throw new AmError(
+          'ASSET_READ_FAILED',
+          `Asset "${path}" totalSize changed during read (${expectedTotal} -> ${res.totalSize})`,
+        );
+      }
+    }
+    if (!res.eof && chunk.length === 0) {
+      throw new AmError(
+        'ASSET_READ_FAILED',
+        `Asset read for "${path}" made no progress before EOF at offset ${offset}`,
+      );
+    }
+    chunks.push(chunk);
+    totalBytes += chunk.length;
+    offset += chunk.length;
+    if (res.eof === true) {
+      break;
+    }
+  }
+
+  if (expectedTotal !== null && totalBytes !== expectedTotal) {
+    throw new AmError(
+      'ASSET_READ_FAILED',
+      `Asset "${path}" length mismatch: expected ${expectedTotal} bytes, got ${totalBytes}`,
+    );
+  }
+
+  const out = new Uint8Array(totalBytes);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return out;
 }

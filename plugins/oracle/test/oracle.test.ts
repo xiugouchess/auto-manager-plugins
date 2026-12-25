@@ -454,3 +454,43 @@ test('complete records last proxy on success before releasing lease and task pro
   );
   assert.deepEqual(callOrder, ['setLastProxy', 'releaseLease', 'releaseTask']);
 });
+
+test('complete always clears runtime resources and preserves upstream failure with cleanup errors', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>([
+    ['oracle.runtime.proxy', JSON.stringify({ enabled: true, key: 'k-ora' })],
+    ['oracle.failure', 'primary failure'],
+  ]);
+  await withMockAm(
+    {
+      'runtime.stateGet': (p) => {
+        const key = String((p as { key?: string }).key ?? '');
+        return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (p) => {
+        const { key, value } = p as { key: string; value: string };
+        state.set(key, value);
+        return {};
+      },
+      'proxy.releaseLease': () => {
+        throw new Error('lease release failed');
+      },
+      'proxy.releaseTask': () => ({}),
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: { id: 'task-ora-err', moduleId: TASK_TYPE_ORACLE, config: {} },
+        nodeId: NODE_COMPLETE,
+        handler: HANDLER_COMPLETE,
+        workerId: 'worker-ora-err',
+        executionId: 'task-ora-err',
+        parentTaskId: 'task-ora-err',
+      });
+      assert.equal(out.status, 'failed');
+      assert.match(String(out.resultMessage ?? ''), /primary failure/);
+      assert.match(String(out.resultMessage ?? ''), /lease release failed/);
+      assert.equal(state.get('oracle.runtime.proxy'), '');
+      assert.equal(state.get('oracle.failure'), '');
+    },
+  );
+});

@@ -79,6 +79,8 @@
 - **`RegistryConflictError`**：同 `ownerScope` 内 `taskType.id`、`accountPluginId`、`module.id`、`(moduleId, workflow.id)`、`exported` 节点的 `publicId`、`workbench` 或 `(pluginId, pool, key)` 账号侧载字段重复/越权声明。
 - **加载期 `defaultConfig` / `normalizeConfig` 预热失败**：`NewExternalPlugin` 会在加载时对每个模块预热执行一次 `defaultConfig` 与 `normalizeConfig`，非 `UNSUPPORTED_OPERATION` 异常或非法 JSON 会直接拒载；运行期 `normalizeConfig` 异常会记录错误并回退已验证的默认配置。
 - **`loadConflicts` 冲突隔离**：启动扫描发现同目录存在多个包声明相同 `manifest.id` 时，重复包会被隔离到 `loadConflicts` 而不会覆盖既有实例；请检查插件安装目录并移除重复或残留包。
+- **`task config is not in the current format`**：任务启动阶段校验 `normalizeConfig` 幂等性时，若归一化前后的配置 JSON 序列化结果不一致则拒绝启动；请检查 `normalizeConfig` 是否对已归一化对象仍做了字段改写或键顺序/类型漂移。
+- **`invalid WebSession persistence mode: temporary`**：`"temporary"` 为 `"browser"` / `"protocol"` 工作流的隐式内置模式，不可写入 `webSessionPersistenceModes`（写入将导致加载期校验失败）。
 
 ---
 
@@ -95,7 +97,7 @@
 | `HOST_CALL_LIMIT` | 单次执行调用宿主机能力超过 `10,000` 次 | 检查 `while` / `waitUntil` 轮询循环是否缺少 `am.runtime.sleep({ ms })` 退避（允许 `0..600,000 ms`）或死循环无退出条件 |
 | `PAYLOAD_TOO_LARGE` | 单次能力 JSON 请求/响应超过 `16 MiB`，或 Blob 池总计超过 `64 MiB` | 下载大文件改用 `http.request({ responseMode: 'blob' })` + `blob.read` 分片；读取完毕后在 `finally` 中调用 `blob.delete` 释放配额 |
 | `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或受限能力（如仅管理员可用的 `fs.*`、仅管理员/官方来源插件可用的 `browser.evalMainWorld`、未授权的管理员 Resin） | 核对目标资源归属、插件 `sourceKind` / `audience`、工作流 `adminOnly` 与管理员权限 |
-| `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效、账号被其他任务占用）或插件注册表归属冲突（`RegistryConflictError`） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时记住 `expected` 省略与 `expected: null` 均匹配键不存在/已过期；加载期出现 `RegistryConflictError` 时排查全局唯一 ID 与 `accountFields` 归属 |
+| `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效、账号被其他任务占用）或插件注册表归属冲突（`RegistryConflictError`） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时注意：省略 `expected`（`undefined`）仅匹配不存在或已过期键（已存 JSON `null` 会返回 `swapped: false`），而 `expected: null` 匹配不存在/已过期或当前值就是 JSON `null`；加载期出现 `RegistryConflictError` 时排查全局唯一 ID 与 `accountFields` 归属 |
 | `PLUGIN_TASKS_RUNNING` | 覆盖上传、重载或卸载插件时仍有该插件的任务在运行（HTTP `409`） | 停止运行中任务后再更新，或仅在明确需要中止旧任务时传 `force=true` |
 | `PLUGIN_UPDATE_QUEUED` | 目标插件已在当前作用域更新队列中执行或排队时，触发了并发上传、URL 安装或重载（HTTP `409`） | 等待当前更新队列完成后重试，或查看队列状态避免并发覆盖 |
 | `LOCK_TOKEN_MISMATCH` | `state.unlock` 的 `token` 与当前锁不匹配或锁已 TTL 超时失效 | 缩短锁临界区耗时，仅在 `lock.acquired === true` 分支的 `finally` 中凭当次 `lock.token` 释放 |

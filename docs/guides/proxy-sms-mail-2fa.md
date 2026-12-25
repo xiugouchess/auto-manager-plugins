@@ -8,8 +8,10 @@
 
 ### 租约、轮换、冷却与切换机制
 
-- **租约与释放**：`proxy.resolveBrowser` 按任务与工作线程上下文分配并持有代理租约；线程完成单轮任务后调用 `proxy.releaseLease({ taskId })` 释放当前租约，整个任务收尾时调用 `proxy.releaseTask({ taskId })` 回收任务级全部代理资源。
-- **轮换与使用上报**：通过 `proxy.reportResult` 回报本次代理执行结果，按任务配置的 `rotationInterval` 推进轮换计数；传入 `skipUsage: true` 可在未真正发起业务请求时跳过本次计数，传入 `blacklist: true` 可将该代理加入当前任务黑名单，避免后续继续分配同一节点。
+- **租约与释放（`releaseLease` vs `releaseTask`）**：`proxy.resolveBrowser` 按任务与工作线程上下文分配并持有代理租约：
+  - **`proxy.releaseLease({ taskId: workerId })`**：仅释放当前 worker 的租约，并在此刻执行出口冷却（`cooldownTaskIP`）与轮换计数 `usage+1`（`markProxyResult`），除非已标记 `BypassCooldown` 或 `SkipUsage`。串行模式与每轮迭代结束时宿主机不会自动调用 `releaseLease`，需由插件显式调用。
+  - **`proxy.releaseTask({ taskId })`**：剥离 `/worker/` 后清除整个父任务所有并发 worker 的内存租约/inflight/管理池/分配/计数，**不执行冷却与 `usage+1`**（DB 级持久化冷却/黑名单/搜索游标保留至任务删除）。并发子 worker 不应调用 `releaseTask`。
+- **异常与跳过计数标记（`proxy.reportResult`）**：仅接受 `taskId`、`parentTaskId`、`workerId`、`allocationScope`、`key`、`skipUsage`、`blacklist` 字段（**无 `success` 字段**，未知字段会被 Go 静默忽略）。该接口仅在匹配活跃租约上标记 `blacklist: true` 或 `skipUsage: true`，**不推进轮换计数**（常规路径无需调用 `reportResult`）。
 - **粘性复用**：任务开启 `stickyEnabled` 并在 `resolveBrowser` 传入 `preferredProxySource` / `preferredProxyIdentity`（通常来自账号侧载记录的上次成功出口）时，优先复用原出口以降低账号风控概率。
 - **出口冷却与切换**：遇目标站点限流、封禁或首跳持续失败时，调用 `proxy.cooldownExit` 将当前出口 IP 置入冷却期（按 `cooldownMinutes` / `cooldownMillis` 生效，冷却期内同一作用域自动跳过该出口）；随后可通过 `proxy.listCandidates` 获取可用候选列表，并调用 `proxy.switchWorker` 为当前工作线程切换新出口。
 - **不透明代理引用**：非管理员上下文下，托管代理的 `binding.key` 可能以不透明引用串（如 `am-proxy-ref:...`）形式返回，不直接暴露网关凭据；插件只需将 `ProxyBinding` 或 `binding.key` 原样传入 `http.request`、`protocol.open`、`browser.setProxy`、`runtime.setRunProxy` / `setLastProxy` 即可正常工作。
@@ -40,20 +42,19 @@ am.runtime.setRunProxy({ binding });
 
 try {
   // 执行业务请求...
-  am.proxy.reportResult({
-    request: {
-      taskId,
-      workerId: req.workerId,
-      key: binding.key,
-    },
-  });
+  // 常规路径无需调用 reportResult；冷却与轮换计数 usage+1 在 releaseLease 时统一执行。
+  // 若本次实际未发出业务请求，可标记 skipUsage: true：
+  // am.proxy.reportResult({
+  //   request: { taskId, workerId: req.workerId, key: binding.key, skipUsage: true },
+  // });
 } catch (err) {
+  // 若业务判定当前出口不可再用，可标记 blacklist: true 加入当前任务黑名单
   am.proxy.reportResult({
     request: {
       taskId,
       workerId: req.workerId,
       key: binding.key,
-      blacklist: false,
+      blacklist: true,
     },
   });
   // 若遇 IP 限流/风控，对当前出口执行冷却并可切换工作代理
@@ -67,8 +68,8 @@ try {
     },
   });
 } finally {
-  // 释放当前线程/任务租约；任务整体退出时调用 releaseTask
-  am.proxy.releaseLease({ taskId });
+  // 释放当前 worker 租约（在此执行冷却与 usage+1）；任务整体退出时再由父任务调用 releaseTask
+  am.proxy.releaseLease({ taskId: req.workerId || taskId });
 }
 ```
 
@@ -149,7 +150,7 @@ try {
 
 ### 读取邮箱邮件验证码
 
-`mail.*` 统一抽象了已入库邮箱与接收通道，所有查询参数包裹在 `query` 对象中并通过 `accountRef: { pool, id }` 指定目标账号：
+`mail.*` 统一抽象了已入库邮箱与接收通道，所有查询参数包裹在 `query` 对象中并通过 `accountRef: { pool, id }` 指定目标账号。返回消息的 `timestamp` 字段为 **UTC Unix 毫秒（`int64`）**，无时区邮件日期按 UTC 解析，`0` 表示缺失或无法解析；`listMessages` 按 `timestamp` 降序排列，`0` 排在末尾：
 
 ```ts
 const messages = am.mail.listMessages({

@@ -530,11 +530,16 @@ function executeComplete(task: TaskLike): NodeOutcome {
     }
   }
 
-  if (cleanupErrors.length > 0) {
-    return outcomeFailed(cleanupErrors.join('; '));
+  try {
+    clearRuntimeResources();
+  } catch (err) {
+    cleanupErrors.push(errorMessageOf(err));
   }
 
-  clearRuntimeResources();
+  if (cleanupErrors.length > 0) {
+    const cleanupMessage = cleanupErrors.join('; ');
+    return outcomeFailed(failure !== '' ? `${failure}; ${cleanupMessage}` : cleanupMessage);
+  }
   if (failure !== '') {
     return outcomeComplete(undefined, { resultCode: 'failure', resultMessage: failure });
   }

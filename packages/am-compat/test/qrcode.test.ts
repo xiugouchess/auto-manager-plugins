@@ -343,6 +343,161 @@ test('parseOtpAuthSecret validates URI and normalizes secret', () => {
     () => parseOtpAuthSecret('not a uri'),
     (err: unknown) => isErrorCode(err, 'INVALID_OTPAUTH_URI'),
   );
+  // Invalid Base32 bit length / non-zero trailing padding bits must throw INVALID_OTPAUTH_URI.
+  assert.throws(
+    () => parseOtpAuthSecret('otpauth://totp/Test?secret=A&issuer=Test'),
+    (err: unknown) => isErrorCode(err, 'INVALID_OTPAUTH_URI'),
+  );
+  assert.throws(
+    () => parseOtpAuthSecret('otpauth://totp/Test?secret=AB&issuer=Test'),
+    (err: unknown) => isErrorCode(err, 'INVALID_OTPAUTH_URI'),
+  );
+});
+
+function makeMinimalPng(
+  width: number,
+  height: number,
+  bitDepth: number,
+  colorType: number,
+  interlaceMethod: number,
+  rawScanlines: Buffer,
+): Uint8Array {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = bitDepth;
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = interlaceMethod;
+  const idat = zlib.deflateSync(rawScanlines);
+  return new Uint8Array(
+    Buffer.concat([
+      sig,
+      makePngChunk('IHDR', ihdr),
+      makePngChunk('IDAT', idat),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]),
+  );
+}
+
+function makeBmpHeader(width: number, rawHeight: number, bpp = 24, compression = 0): Uint8Array {
+  const buf = Buffer.alloc(54);
+  buf.write('BM', 0, 2, 'ascii');
+  buf.writeUInt32LE(54, 2);
+  buf.writeUInt32LE(54, 10);
+  buf.writeUInt32LE(40, 14);
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(rawHeight, 22);
+  buf.writeUInt16LE(1, 26);
+  buf.writeUInt16LE(bpp, 28);
+  buf.writeUInt32LE(compression, 30);
+  return new Uint8Array(buf);
+}
+
+test('decodeQRCodeFromImageBytes enforces PNG/BMP dimensions, format, maxBytes, and EOF checks', async () => {
+  // Invalid (colorType, bitDepth) pair (RGB with 4-bit depth)
+  const badFormatPng = makeMinimalPng(2, 2, 4, 2, 0, Buffer.alloc(10));
+  // Oversized dimension (> 8192)
+  const hugeDimPng = makeMinimalPng(8193, 1, 8, 6, 0, Buffer.alloc(10));
+  // Oversized pixel count (> 16_777_216) within dimension limit
+  const hugePixelPng = makeMinimalPng(4097, 4097, 8, 6, 0, Buffer.alloc(10));
+  // Valid 2x2 non-interlaced RGBA -> expectedLen = 2 * (1 + 8) = 18
+  const validPng = makeMinimalPng(2, 2, 8, 6, 0, Buffer.alloc(18));
+  // Valid 2x2 Adam7 interlaced RGBA:
+  // Pass 1 (x0=0,y0=0,dx=8,dy=8): 1x1 -> 1*(1+4)=5
+  // Pass 2 (x0=4,y0=0): 0
+  // Pass 3 (x0=0,y0=4): 0
+  // Pass 4 (x0=2,y0=0): 0
+  // Pass 5 (x0=0,y0=2): 0
+  // Pass 6 (x0=1,y0=0,dx=2,dy=2): 1x1 -> 1*(1+4)=5
+  // Pass 7 (x0=0,y0=1,dx=1,dy=2): 2x1 -> 1*(1+8)=9
+  // Total = 19
+  const adam7Png = makeMinimalPng(2, 2, 8, 6, 1, Buffer.alloc(19));
+
+  const seenMaxBytes: number[] = [];
+  let forceEofFalse = false;
+  let forceShort = false;
+
+  await withMockAm(
+    {
+      'compress.decompress': (params) => {
+        const { dataBase64, maxBytes } = params as { dataBase64: string; maxBytes?: number };
+        seenMaxBytes.push(maxBytes ?? -1);
+        const inflated = zlib.inflateSync(Buffer.from(dataBase64, 'base64'));
+        const payload = forceShort ? inflated.subarray(0, inflated.length - 1) : inflated;
+        return {
+          dataBase64: payload.toString('base64'),
+          totalSize: payload.length,
+          rawSize: payload.length,
+          offset: 0,
+          length: payload.length,
+          eof: !forceEofFalse,
+        };
+      },
+    },
+    () => {
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(badFormatPng),
+        (err: unknown) => isErrorCode(err, 'UNSUPPORTED_IMAGE'),
+      );
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(hugeDimPng),
+        (err: unknown) => isErrorCode(err, 'IMAGE_TOO_LARGE'),
+      );
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(hugePixelPng),
+        (err: unknown) => isErrorCode(err, 'IMAGE_TOO_LARGE'),
+      );
+      // None of the rejected headers should have triggered decompression.
+      assert.equal(seenMaxBytes.length, 0);
+
+      // Valid PNG passes exact expectedLen as maxBytes (then fails QR decode because blank image).
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(validPng),
+        (err: unknown) => isErrorCode(err, 'QR_DECODE_FAILED'),
+      );
+      assert.equal(seenMaxBytes[0], 18);
+
+      // Adam7 interlaced PNG computes exact sum of pass scanline lengths.
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(adam7Png),
+        (err: unknown) => isErrorCode(err, 'QR_DECODE_FAILED'),
+      );
+      assert.equal(seenMaxBytes[1], 19);
+
+      // Rejects non-EOF stream before allocating image buffer.
+      forceEofFalse = true;
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(validPng),
+        (err: unknown) => isErrorCode(err, 'INVALID_IMAGE'),
+      );
+      forceEofFalse = false;
+
+      // Rejects truncated scanline buffer.
+      forceShort = true;
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(validPng),
+        (err: unknown) => isErrorCode(err, 'INVALID_IMAGE'),
+      );
+      forceShort = false;
+
+      // BMP: reject INT32_MIN height and oversized dimensions.
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(makeBmpHeader(2, -2147483648)),
+        (err: unknown) => isErrorCode(err, 'INVALID_IMAGE'),
+      );
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(makeBmpHeader(8193, 1)),
+        (err: unknown) => isErrorCode(err, 'IMAGE_TOO_LARGE'),
+      );
+      assert.throws(
+        () => decodeQRCodeFromImageBytes(makeBmpHeader(4097, 4097)),
+        (err: unknown) => isErrorCode(err, 'IMAGE_TOO_LARGE'),
+      );
+    },
+  );
 });
 
 test('parseTotpSecret accepts both raw Base32 secrets and otpauth URIs', () => {

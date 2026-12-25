@@ -292,7 +292,7 @@ export function snapshotHasSessionData(snapshot: unknown): boolean {
     return false;
   }
   const snap = snapshot as Record<string, unknown>;
-  if (Boolean(snap.complete) || snapshotHasCookies(snap)) {
+  if (snapshotHasCookies(snap)) {
     return true;
   }
   if (Array.isArray(snap.passkeys) && snap.passkeys.length > 0) {

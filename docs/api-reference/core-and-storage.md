@@ -228,7 +228,7 @@ am.runtime.sleep({ ms: 1200 });
 
 ## 2. `state` 命名空间（6 项）
 
-需在 `manifest.capabilities` 声明 `"state"`。提供按插件隔离的临时 KV、CAS 原子比较交换与互斥锁能力（不持久化落盘，支持 TTL 毫秒过期）。
+需在 `manifest.capabilities` 声明 `"state"`。提供纯内存、按 `(ownerScope, pluginID)` 隔离的临时 KV、CAS 原子比较交换与互斥锁能力（不持久化落盘，支持 TTL 毫秒过期；服务重启后清空）。
 
 ### `state.get`
 - **能力名**：`state.get`
@@ -259,7 +259,11 @@ am.runtime.sleep({ ms: 1200 });
     swapped: boolean;
   }
   ```
-- **说明**：比较并交换当前值（基于规范化 JSON 数值与结构比较）。省略 `expected`（`undefined`）或传入 `expected: null` 均表示断言键当前不存在或已 TTL 过期（与 `state.get` 返回 `{ value: null, exists: false }` 保持一致）。
+- **说明**：在 `(ownerScope, pluginID)` 内存分区内原子比较并交换当前值：
+  - **省略 `expected`（`undefined` / 空 JSON）**：仅匹配键不存在或已 TTL 过期（若当前键存在且存储值为 JSON `null`，返回 `{ swapped: false }`）。
+  - **传入 `expected: null`**：匹配键不存在/已过期，或当前存储值即为 JSON `null`（便于原子使用 `cur.exists ? cur.value : null` 写法）。
+  - **比较规则**：基于规范化 JSON 比较——数字按有理数等价（如 `1` 与 `1.0` 等价），对象比较与键顺序无关。
+  - **`next` 与 `ttlMs`**：`next` 必填且须为合法 JSON；`ttlMs` 传 `0` 或省略表示永不过期，`> 0` 为毫秒级 TTL（覆盖旧 TTL），`< 0` 表示写入后立即过期。
 - **错误码**：`CAPABILITY_DENIED`
 
 ### `state.lock`

@@ -24,7 +24,7 @@ WorkBuddy 插件负责将账号池中的账号通过 Google OAuth 或邮箱登�
 
 1. `initialize`（处理器 `workbuddy.authorize.initialize`）：校验网关配置与登录方式，从账号池解析并占用目标账号（默认池为 `google`），按配置解析代理并初始化浏览器控制节点；若账号已完成 WorkBuddy 授权则直接发送跳过信号。
 2. `workbuddy-authorize`（引用导出节点 `authorize`，处理器 `workbuddy.authorize`）：通过 `inputMapping` 接收网关与账号上下文，检查去重状态后在浏览器中完成授权页登录、确认与网关状态轮询，并将授权结果写入账号侧载字段。
-3. `complete`（处理器 `workbuddy.authorize.complete`）：汇总前置节点结果，释放浏览器控制节点、任务代理以及账号占用。
+3. `complete`（处理器 `workbuddy.authorize.complete`）：汇总前置节点结果（前置节点失败即使 `resultMessage` 为空或非字符串也回退为 `WorkBuddy 授权失败`，不误判为成功），释放浏览器控制节点、任务代理以及账号占用。
 
 ### 1.3 信号流转
 

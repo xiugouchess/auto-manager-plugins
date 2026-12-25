@@ -428,10 +428,16 @@ function executeComplete(req: NodeRequest): NodeOutcome {
   const input = req.input ?? {};
   let failure = configHelpers.getString(input, 'failure');
   const failedNode = firstFailedNode(task.nodes, req.nodeId ?? '');
-  if (failedNode && failedNode.resultMessage) {
-    failure = failedNode.resultMessage.trim();
+  const hasFailure = Boolean(
+    failedNode || failure || configHelpers.getString(input, 'signal') === SIGNAL_FAILED,
+  );
+  if (failedNode) {
+    const nodeMessage = typeof failedNode.resultMessage === 'string' ? failedNode.resultMessage.trim() : '';
+    if (nodeMessage) {
+      failure = nodeMessage;
+    }
   }
-  if (!failure && configHelpers.getString(input, 'signal') === SIGNAL_FAILED) {
+  if (hasFailure && !failure) {
     failure = 'WorkBuddy 授权失败';
   }
 
