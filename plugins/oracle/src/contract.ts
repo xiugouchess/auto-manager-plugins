@@ -40,6 +40,9 @@ export const MODULE_SETTING_LAUNCH_SUBNET_ID = 'launchSubnetId';
 export const MODULE_SETTING_LAUNCH_IMAGE_ID = 'launchImageId';
 export const MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY = 'launchSshPublicKey';
 export const MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY = 'launchSshPrivateKey';
+export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED = 'launchMultiAdDelayEnabled';
+export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS = 'launchMultiAdDelayMinSeconds';
+export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS = 'launchMultiAdDelayMaxSeconds';
 
 export const LAUNCH_SHAPE_TYPE_ARM = 'arm';
 export const LAUNCH_SHAPE_TYPE_AMD = 'amd';
@@ -63,6 +66,10 @@ export const LAUNCH_MIN_ARM_OCPUS = 1;
 export const LAUNCH_MAX_ARM_OCPUS = 4;
 export const LAUNCH_MIN_ARM_MEMORY_GB = 6;
 export const LAUNCH_MAX_ARM_MEMORY_GB = 24;
+export const LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS = 3;
+export const LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS = 5;
+export const LAUNCH_MIN_MULTI_AD_DELAY_SECONDS = 0;
+export const LAUNCH_MAX_MULTI_AD_DELAY_SECONDS = 300;
 
 export const NODE_INITIALIZE = 'initialize';
 export const NODE_OPEN_SIGNUP = 'open-signup';

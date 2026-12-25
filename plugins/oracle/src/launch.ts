@@ -20,9 +20,11 @@ import {
   LAUNCH_MAX_ARM_MEMORY_GB,
   LAUNCH_MAX_ARM_OCPUS,
   LAUNCH_MAX_BOOT_VOLUME_GB,
+  LAUNCH_MAX_MULTI_AD_DELAY_SECONDS,
   LAUNCH_MIN_ARM_MEMORY_GB,
   LAUNCH_MIN_ARM_OCPUS,
   LAUNCH_MIN_BOOT_VOLUME_GB,
+  LAUNCH_MIN_MULTI_AD_DELAY_SECONDS,
   LAUNCH_OS_DEBIAN_12,
   LAUNCH_OS_ORACLE_LINUX_8,
   LAUNCH_OS_ORACLE_LINUX_9,
@@ -37,6 +39,9 @@ import {
   MODULE_SETTING_LAUNCH_DISPLAY_NAME,
   MODULE_SETTING_LAUNCH_IMAGE_ID,
   MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
@@ -68,6 +73,7 @@ import {
   clearRuntimeResources,
   errorMessageOf,
   loadRuntimeProxy,
+  moduleBool,
   moduleNumber,
   moduleString,
   parentTaskId,
@@ -168,6 +174,9 @@ export interface ValidatedLaunchInput {
   manualSubnetId: string;
   manualImageId: string;
   sshPublicKey: string;
+  multiAdDelayEnabled: boolean;
+  multiAdDelayMinSeconds: number;
+  multiAdDelayMaxSeconds: number;
 }
 
 export const LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
@@ -349,6 +358,35 @@ export function validateLaunchInput(task: TaskLike): ValidatedLaunchInput {
       ? `oracle-arm-${ocpus}c${memoryInGBs}g`
       : 'oracle-amd-micro';
 
+  const multiAdDelayEnabled = moduleBool(task, MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED);
+  const multiAdDelayMinSeconds = moduleNumber(task, MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS);
+  const multiAdDelayMaxSeconds = moduleNumber(task, MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS);
+  if (multiAdDelayEnabled) {
+    if (
+      !Number.isFinite(multiAdDelayMinSeconds) ||
+      multiAdDelayMinSeconds < LAUNCH_MIN_MULTI_AD_DELAY_SECONDS ||
+      multiAdDelayMinSeconds > LAUNCH_MAX_MULTI_AD_DELAY_SECONDS
+    ) {
+      throw new AmError(
+        'INVALID_MULTI_AD_DELAY',
+        `多区域防并发最小间隔秒数必须为 ${LAUNCH_MIN_MULTI_AD_DELAY_SECONDS}–${LAUNCH_MAX_MULTI_AD_DELAY_SECONDS} 之间的有效数字`,
+      );
+    }
+    if (
+      !Number.isFinite(multiAdDelayMaxSeconds) ||
+      multiAdDelayMaxSeconds <= 0 ||
+      multiAdDelayMaxSeconds > LAUNCH_MAX_MULTI_AD_DELAY_SECONDS
+    ) {
+      throw new AmError(
+        'INVALID_MULTI_AD_DELAY',
+        `多区域防并发最大间隔秒数必须为大于 0 且不超过 ${LAUNCH_MAX_MULTI_AD_DELAY_SECONDS} 的有效数字`,
+      );
+    }
+    if (multiAdDelayMaxSeconds < multiAdDelayMinSeconds) {
+      throw new AmError('INVALID_MULTI_AD_DELAY', '多区域防并发最大间隔秒数不能小于最小间隔秒数');
+    }
+  }
+
   return {
     credentials: {
       user,
@@ -369,7 +407,22 @@ export function validateLaunchInput(task: TaskLike): ValidatedLaunchInput {
     manualSubnetId,
     manualImageId,
     sshPublicKey,
+    multiAdDelayEnabled,
+    multiAdDelayMinSeconds: Number.isFinite(multiAdDelayMinSeconds) ? multiAdDelayMinSeconds : 0,
+    multiAdDelayMaxSeconds: Number.isFinite(multiAdDelayMaxSeconds) ? multiAdDelayMaxSeconds : 0,
   };
+}
+
+export function pickRandomDelayMs(minSeconds: number, maxSeconds: number): number {
+  const minMs = Math.max(0, Math.round(minSeconds * 1000));
+  const maxMs = Math.max(0, Math.round(maxSeconds * 1000));
+  if (maxMs <= minMs) {
+    return minMs;
+  }
+  const span = maxMs - minMs + 1;
+  const hex = am.crypto.randomBytes({ size: 4, encoding: 'hex' }).data;
+  const rand = Number.parseInt(hex.slice(0, 8), 16) >>> 0;
+  return minMs + (rand % span);
 }
 
 function saveLaunchResources(res: RuntimeLaunchResources): void {
@@ -429,9 +482,12 @@ export function executeLaunchInitialize(task: TaskLike): NodeOutcome {
     input.shapeType === LAUNCH_SHAPE_TYPE_ARM
       ? `${input.shape} (${input.ocpus}C/${input.memoryInGBs}G)`
       : input.shape;
+  const delayText = input.multiAdDelayEnabled
+    ? `，多区域防并发=开启(${input.multiAdDelayMinSeconds}–${input.multiAdDelayMaxSeconds}秒)`
+    : '';
   runtimeLog(
     'info',
-    `初始化 Oracle 开机参数：区域=${input.credentials.region}，机型=${specText}，硬盘=${input.bootVolumeSizeInGBs}GB，系统=${input.osPreset.label}`,
+    `初始化 Oracle 开机参数：区域=${input.credentials.region}，机型=${specText}，硬盘=${input.bootVolumeSizeInGBs}GB，系统=${input.osPreset.label}${delayText}`,
   );
   return outcomeComplete();
 }
@@ -754,8 +810,11 @@ function tryLaunchAcrossAds(
   let created: OciInstanceResponse | null = null;
   let chosenAd = '';
   const adErrors: string[] = [];
+  const ads = resources.availabilityDomains;
+  const isMultiAd = ads.length > 1;
 
-  for (const ad of resources.availabilityDomains) {
+  for (let i = 0; i < ads.length; i += 1) {
+    const ad = ads[i];
     const body: Record<string, unknown> = {
       compartmentId: input.credentials.compartmentId,
       availabilityDomain: ad,
@@ -809,6 +868,17 @@ function tryLaunchAcrossAds(
         }
       }
       runtimeLog('warn', `可用区 ${ad} 开机未成功: ${msg}`);
+      if (isMultiAd && input.multiAdDelayEnabled && i < ads.length - 1) {
+        const delayMs = pickRandomDelayMs(input.multiAdDelayMinSeconds, input.multiAdDelayMaxSeconds);
+        if (delayMs > 0) {
+          const nextAd = ads[i + 1];
+          runtimeLog(
+            'info',
+            `检测到多可用区（共 ${ads.length} 个 AD），多区域防并发随机等待 ${(delayMs / 1000).toFixed(1)} 秒后继续尝试 ${nextAd}...`,
+          );
+          runtimeSleep(delayMs);
+        }
+      }
     }
   }
 

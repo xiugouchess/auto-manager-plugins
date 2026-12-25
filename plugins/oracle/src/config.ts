@@ -59,6 +59,8 @@ import {
   LAUNCH_DEFAULT_ARM_MEMORY_GB,
   LAUNCH_DEFAULT_ARM_OCPUS,
   LAUNCH_DEFAULT_BOOT_VOLUME_GB,
+  LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
+  LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
   LAUNCH_OS_UBUNTU_24_04_MINIMAL,
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
@@ -81,6 +83,9 @@ import {
   MODULE_SETTING_LAUNCH_DISPLAY_NAME,
   MODULE_SETTING_LAUNCH_IMAGE_ID,
   MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
@@ -366,6 +371,15 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
   const armOnlyVisibility = {
     all: [{ key: `module.${MODULE_SETTING_LAUNCH_SHAPE_TYPE}`, op: VISIBILITY_OP.IN, values: [LAUNCH_SHAPE_TYPE_ARM] }],
   };
+  const multiAdDelayVisibility = {
+    all: [
+      {
+        key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED}`,
+        op: VISIBILITY_OP.IN,
+        values: ['true'],
+      },
+    ],
+  };
   const privateKeyField = settingsField({
     key: `module.${MODULE_SETTING_OCI_PRIVATE_KEY}`,
     label: 'API 私钥 (PEM)',
@@ -531,6 +545,31 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           width: 'medium',
           placeholder: '留空自动命名',
           meta: { row: 2 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED}`,
+          label: '多区域防并发',
+          flowLabel: '多区域防并发',
+          controlType: SETTING_CONTROL.SWITCH,
+          meta: { row: 3 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS}`,
+          label: '随机最小秒数',
+          flowLabel: '最小间隔(秒)',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: multiAdDelayVisibility,
+          meta: { row: 3 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS}`,
+          label: '随机最大秒数',
+          flowLabel: '最大间隔(秒)',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: multiAdDelayVisibility,
+          meta: { row: 3 },
         }),
       ],
     }),
@@ -825,6 +864,9 @@ export function defaultLaunchModule(): Record<string, unknown> {
     [MODULE_SETTING_LAUNCH_IMAGE_ID]: '',
     [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: '',
     [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: '',
+    [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: false,
+    [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
+    [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
   };
 }
 
@@ -942,12 +984,16 @@ export function normalizeConfig(rawCfg: unknown): TaskConfig {
       [MODULE_SETTING_LAUNCH_OCPUS]: LAUNCH_DEFAULT_ARM_OCPUS,
       [MODULE_SETTING_LAUNCH_MEMORY_GB]: LAUNCH_DEFAULT_ARM_MEMORY_GB,
       [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: LAUNCH_DEFAULT_BOOT_VOLUME_GB,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
     };
     for (const key of Object.keys(moduleOut)) {
       if (rawMod[key] === undefined) {
         continue;
       }
-      if (key in numericDefaults) {
+      if (key === MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED) {
+        moduleOut[key] = configHelpers.getBool(rawMod, key, false);
+      } else if (key in numericDefaults) {
         moduleOut[key] = normalizeNumberSetting(rawMod[key], numericDefaults[key]);
       } else if (multilineKeys.has(key)) {
         moduleOut[key] = normalizeMultilineText(rawMod[key]);

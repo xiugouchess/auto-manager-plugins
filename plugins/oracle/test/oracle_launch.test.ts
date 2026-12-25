@@ -22,6 +22,9 @@ import {
   MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB,
   MODULE_SETTING_LAUNCH_IMAGE_ID,
   MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS,
+  MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
@@ -54,6 +57,7 @@ import {
   ociConfigToQuickFillValues,
   oraclePlugin,
   parseOciConfigSnippet,
+  pickRandomDelayMs,
   redactOracleSecrets,
   resolveOsPreset,
   selectBestImage,
@@ -927,4 +931,328 @@ test('launch success skips patchModuleSettings when all resource overrides and S
       assert.equal(patchCalls, 0, 'manual overrides must not trigger patchModuleSettings');
     },
   );
+});
+
+test('multi-AD anti-burst settings schema, defaults, normalization, and validation', () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const described = oraclePlugin.describe();
+  const launchWf = (described.workflows ?? []).find((w) => w.id === WORKFLOW_LAUNCH_INSTANCE);
+  assert.ok(launchWf);
+  const sections = (launchWf.settingsSchema ?? []) as Array<{
+    id: string;
+    items: Array<{ key: string; controlType: string; visibility?: unknown }>;
+  }>;
+  const specSection = sections.find((s) => s.id === 'oracle_instance_spec');
+  assert.ok(specSection);
+
+  const toggleItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED}`);
+  const minItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS}`);
+  const maxItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS}`);
+  assert.equal(toggleItem?.controlType, 'switch');
+  assert.equal(minItem?.controlType, 'number');
+  assert.equal(maxItem?.controlType, 'number');
+  assert.deepEqual(minItem?.visibility, {
+    all: [{ key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED}`, op: 'in', values: ['true'] }],
+  });
+  assert.deepEqual(maxItem?.visibility, minItem?.visibility);
+
+  const defaults = normalizeConfig({ runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE } });
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED], false);
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS], 3);
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS], 5);
+
+  const normalizedOn = normalizeConfig({
+    runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+    module: {
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: 'true',
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: '2.5',
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: '6',
+    },
+  });
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED], true);
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS], 2.5);
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS], 6);
+
+  const makeTask = (modOverrides: Record<string, unknown>) => ({
+    config: {
+      runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+      module: {
+        ...defaults.module,
+        [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+        [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+        [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+        [MODULE_SETTING_OCI_REGION]: 'us-phoenix-1',
+        [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+        ...modOverrides,
+      },
+    },
+  });
+
+  // Valid when enabled (including min === max and decimals)
+  const okInput = validateLaunchInput(
+    makeTask({
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 3,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 5,
+    }),
+  );
+  assert.equal(okInput.multiAdDelayEnabled, true);
+  assert.equal(okInput.multiAdDelayMinSeconds, 3);
+  assert.equal(okInput.multiAdDelayMaxSeconds, 5);
+
+  const fixedInput = validateLaunchInput(
+    makeTask({
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 4,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 4,
+    }),
+  );
+  assert.equal(fixedInput.multiAdDelayMinSeconds, 4);
+
+  // Invalid bounds rejected when enabled
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: -1,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 5,
+        }),
+      ),
+    /最小间隔秒数/,
+  );
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 0,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 0,
+        }),
+      ),
+    /最大间隔秒数/,
+  );
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 6,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 3,
+        }),
+      ),
+    /不能小于最小间隔秒数/,
+  );
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 1,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 301,
+        }),
+      ),
+    /不超过 300/,
+  );
+
+  // Disabled switch skips min/max range errors
+  const disabledInput = validateLaunchInput(
+    makeTask({
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: false,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 10,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 2,
+    }),
+  );
+  assert.equal(disabledInput.multiAdDelayEnabled, false);
+});
+
+test('multi-AD anti-burst auto-detects multi-AD regions and sleeps random [min, max] seconds between ADs', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+
+  async function runScenario(opts: {
+    ads: string[];
+    enabled: boolean;
+    minSeconds?: number;
+    maxSeconds?: number;
+    succeedOnAdIndex?: number; // -1 = all fail with Out of host capacity
+    abort401OnFirst?: boolean;
+  }) {
+    const runtimeState = new Map<string, string>();
+    const persistentData: Record<string, unknown> = {};
+    const sleeps: number[] = [];
+    const logs: string[] = [];
+    let postIndex = 0;
+
+    const taskPayload = {
+      id: 'task_phx',
+      parentTaskId: 'task_phx',
+      executionId: 'task_phx/run/1',
+      runWorkerId: 'task_phx/run/1',
+      moduleId: MODULE_ORACLE,
+      config: normalizeConfig({
+        runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+        proxy: { source: 'none', rotationInterval: 1 },
+        module: {
+          [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+          [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+          [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+          [MODULE_SETTING_OCI_REGION]: 'us-phoenix-1',
+          [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+          [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+          [MODULE_SETTING_LAUNCH_SUBNET_ID]: 'ocid1.subnet.1',
+          [MODULE_SETTING_LAUNCH_IMAGE_ID]: 'ocid1.image.1',
+          [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: opts.enabled,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: opts.minSeconds ?? 3,
+          [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: opts.maxSeconds ?? 5,
+        },
+      }),
+    };
+
+    let outcome: ReturnType<NonNullable<typeof oraclePlugin.executeNode>> | undefined;
+    await withMockAm(
+      {
+        ...realCryptoHandlers(),
+        'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 20, 0, 0) }),
+        'runtime.sleep': (params: unknown) => {
+          const ms = Number((params as { ms?: number }).ms ?? 0);
+          sleeps.push(ms);
+          return { sleptMs: ms };
+        },
+        'runtime.log': (params: unknown) => {
+          logs.push(String((params as { message?: string }).message ?? ''));
+          return null;
+        },
+        'runtime.exportLine': () => null,
+        'runtime.patchModuleSettings': () => ({}),
+        'runtime.stateGet': (params: unknown) => {
+          const key = String((params as { key?: string }).key ?? '');
+          return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (params: unknown) => {
+          const p = params as { key: string; value: string };
+          runtimeState.set(p.key, p.value);
+          return null;
+        },
+        'persistentData.get': () => JSON.parse(JSON.stringify(persistentData)),
+        'persistentData.update': (params: unknown) => {
+          const p = params as { set?: Record<string, unknown>; delete?: string[] };
+          for (const [k, v] of Object.entries(p.set ?? {})) persistentData[k] = JSON.parse(JSON.stringify(v));
+          for (const k of p.delete ?? []) delete persistentData[k];
+          return JSON.parse(JSON.stringify(persistentData));
+        },
+        'http.request': (params: unknown) => {
+          const req = params as { method: string; url: string };
+          const u = new URL(req.url);
+          if (u.pathname === '/20160918/availabilityDomains') {
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify(opts.ads.map((name) => ({ name })))).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (u.pathname === '/20160918/instances') {
+            const idx = postIndex;
+            postIndex += 1;
+            if (opts.abort401OnFirst && idx === 0) {
+              return {
+                status: 401,
+                headers: {},
+                bodyBase64: Buffer.from(JSON.stringify({ code: 'NotAuthenticated', message: 'bad key' })).toString('base64'),
+                finalUrl: req.url,
+              };
+            }
+            if (opts.succeedOnAdIndex === idx) {
+              return {
+                status: 200,
+                headers: {},
+                bodyBase64: Buffer.from(
+                  JSON.stringify({ id: `ocid1.instance.ad${idx + 1}`, availabilityDomain: opts.ads[idx], shape: OCI_SHAPE_ARM_FREE }),
+                ).toString('base64'),
+                finalUrl: req.url,
+              };
+            }
+            return {
+              status: 500,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity' })).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (u.pathname === '/20160918/vnicAttachments') {
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify([{ vnicId: 'ocid1.vnic.1' }])).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (u.pathname === '/20160918/vnics/ocid1.vnic.1') {
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify({ publicIp: '129.146.1.1' })).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          throw new Error(`unexpected: ${req.url}`);
+        },
+      },
+      () => {
+        oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+        oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+        oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+        outcome = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      },
+    );
+    return { outcome, sleeps, logs, postIndex };
+  }
+
+  // 1. Multi-AD (3 ADs) + enabled (3-5s) + all 3 out of capacity => exactly 2 sleeps in [3000, 5000]
+  const allFail = await runScenario({ ads: ['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3'], enabled: true, minSeconds: 3, maxSeconds: 5, succeedOnAdIndex: -1 });
+  assert.equal(allFail.outcome?.status, 'failed');
+  assert.equal(allFail.postIndex, 3);
+  assert.equal(allFail.sleeps.length, 2, 'must sleep only between AD-1->AD-2 and AD-2->AD-3');
+  for (const ms of allFail.sleeps) {
+    assert.ok(ms >= 3000 && ms <= 5000, `sleep ${ms}ms out of [3000, 5000]`);
+  }
+  assert.ok(allFail.logs.some((line) => line.includes('检测到多可用区（共 3 个 AD）')));
+
+  // 2. Multi-AD (3 ADs) + enabled + succeeds on AD-2 => 1 sleep (between AD-1 and AD-2), stops before AD-3
+  const ad2Ok = await runScenario({ ads: ['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3'], enabled: true, minSeconds: 3, maxSeconds: 5, succeedOnAdIndex: 1 });
+  assert.equal(ad2Ok.outcome?.status, 'complete');
+  assert.equal(ad2Ok.postIndex, 2);
+  assert.equal(ad2Ok.sleeps.length, 1);
+  assert.ok(ad2Ok.sleeps[0] >= 3000 && ad2Ok.sleeps[0] <= 5000);
+
+  // 3. Multi-AD + enabled + succeeds on AD-1 => 0 sleeps
+  const ad1Ok = await runScenario({ ads: ['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3'], enabled: true, minSeconds: 3, maxSeconds: 5, succeedOnAdIndex: 0 });
+  assert.equal(ad1Ok.outcome?.status, 'complete');
+  assert.equal(ad1Ok.sleeps.length, 0);
+
+  // 4. Multi-AD + enabled + 401 abort on AD-1 => 0 sleeps, immediate abort
+  const authAbort = await runScenario({ ads: ['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3'], enabled: true, minSeconds: 3, maxSeconds: 5, abort401OnFirst: true });
+  assert.equal(authAbort.outcome?.status, 'failed');
+  assert.equal(authAbort.postIndex, 1);
+  assert.equal(authAbort.sleeps.length, 0);
+
+  // 5. Single-AD region + enabled => auto-detected single AD, 0 sleeps
+  const singleAd = await runScenario({ ads: ['SJC-AD-1'], enabled: true, minSeconds: 3, maxSeconds: 5, succeedOnAdIndex: -1 });
+  assert.equal(singleAd.outcome?.status, 'failed');
+  assert.equal(singleAd.postIndex, 1);
+  assert.equal(singleAd.sleeps.length, 0);
+
+  // 6. Multi-AD + disabled => 0 sleeps
+  const disabled = await runScenario({ ads: ['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3'], enabled: false, minSeconds: 3, maxSeconds: 5, succeedOnAdIndex: -1 });
+  assert.equal(disabled.outcome?.status, 'failed');
+  assert.equal(disabled.postIndex, 3);
+  assert.equal(disabled.sleeps.length, 0);
+
+  // 7. pickRandomDelayMs helper handles fixed interval
+  await withMockAm({ ...realCryptoHandlers() }, () => {
+    assert.equal(pickRandomDelayMs(4, 4), 4000);
+    const sample = pickRandomDelayMs(3, 5);
+    assert.ok(sample >= 3000 && sample <= 5000);
+  });
 });

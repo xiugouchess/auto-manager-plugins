@@ -174,6 +174,19 @@ export function moduleNumber(task: TaskLike, key: string): number {
   return Number.NaN;
 }
 
+export function moduleBool(task: TaskLike, key: string): boolean {
+  const mod = task.config?.module as Record<string, unknown> | undefined;
+  const val = mod?.[key];
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  }
+  if (typeof val === 'number') return Number.isFinite(val) && val !== 0;
+  return false;
+}
+
 export function isSignupOrigin(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
