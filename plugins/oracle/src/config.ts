@@ -483,7 +483,6 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           label: '免费机型',
           flowLabel: '免费机型',
           controlType: SETTING_CONTROL.SELECT,
-          width: 'medium',
           options: [
             { value: LAUNCH_SHAPE_TYPE_ARM, label: 'ARM 免费机型 (A1.Flex)' },
             { value: LAUNCH_SHAPE_TYPE_AMD, label: 'AMD 免费机型 (E2.1.Micro)' },
@@ -521,7 +520,6 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           label: '系统镜像',
           flowLabel: '系统镜像',
           controlType: SETTING_CONTROL.SELECT,
-          width: 'medium',
           options: LAUNCH_OS_PRESETS.map((preset) => ({ value: preset.id, label: preset.label })),
           meta: { row: 2 },
         }),

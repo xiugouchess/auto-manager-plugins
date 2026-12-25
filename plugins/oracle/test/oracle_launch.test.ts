@@ -195,6 +195,11 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
   const sshPrivItem = advSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY}`);
   assert.equal(sshPrivItem?.controlType, 'textarea');
   assert.equal(sshPrivItem?.meta?.splitMode, 'raw');
+  const specSection = sections.find((s) => s.id === 'oracle_instance_spec') as
+    | { items?: Array<{ key: string; width?: string }> }
+    | undefined;
+  assert.equal(specSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_SHAPE_TYPE}`)?.width, undefined);
+  assert.equal(specSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_OS_PRESET}`)?.width, undefined);
 
   // Normalization defaults ARM 2C12G + 47GB + Ubuntu 24.04 Minimal and strips account/webSession
   const normalized = normalizeConfig({

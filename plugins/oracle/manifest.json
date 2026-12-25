@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "oracle",
   "name": "Oracle",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "runtime": "js",
   "entry": "plugin.js",
   "audience": "all",
