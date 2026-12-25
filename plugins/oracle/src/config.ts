@@ -59,7 +59,7 @@ import {
   LAUNCH_DEFAULT_ARM_MEMORY_GB,
   LAUNCH_DEFAULT_ARM_OCPUS,
   LAUNCH_DEFAULT_BOOT_VOLUME_GB,
-  LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_OS_UBUNTU_24_04_MINIMAL,
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
   MODULE_ORACLE,
@@ -84,6 +84,7 @@ import {
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
   MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
   MODULE_SETTING_LAUNCH_SUBNET_ID,
   MODULE_SETTING_OCI_COMPARTMENT_ID,
@@ -369,10 +370,13 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
     key: `module.${MODULE_SETTING_OCI_PRIVATE_KEY}`,
     label: 'API 私钥 (PEM)',
     flowLabel: 'API 私钥',
-    controlType: SETTING_CONTROL.SECRET,
+    controlType: SETTING_CONTROL.TEXTAREA,
     width: 'wide',
-    placeholder: '粘贴无密码保护的 PEM 私钥',
-    meta: { row: 3, multiline: true },
+    meta: {
+      row: 3,
+      splitMode: 'raw',
+      placeholder: '粘贴无密码保护的 PEM 私钥',
+    },
   });
   const sshKeyField = settingsField({
     key: `module.${MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY}`,
@@ -383,7 +387,19 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
     meta: {
       row: 2,
       splitMode: 'raw',
-      placeholder: 'ssh-ed25519 AAAA...（留空将自动生成 Ed25519 密钥对并在开机成功后导出私钥）',
+      placeholder: 'ssh-ed25519 AAAA...（留空自动生成，开机成功后回灌）',
+    },
+  });
+  const sshPrivateKeyField = settingsField({
+    key: `module.${MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY}`,
+    label: 'SSH 私钥（自动生成回灌）',
+    flowLabel: 'SSH 私钥',
+    controlType: SETTING_CONTROL.TEXTAREA,
+    width: 'wide',
+    meta: {
+      row: 2,
+      splitMode: 'raw',
+      placeholder: '开机成功且自动生成密钥后回灌到此处（可直接查看/复制）',
     },
   });
 
@@ -531,7 +547,7 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           flowLabel: '可用区 AD',
           controlType: SETTING_CONTROL.INPUT,
           width: 'medium',
-          placeholder: '留空自动探测并缓存',
+          placeholder: '留空自动探测，开机成功后回灌',
           meta: { row: 1 },
         }),
         settingsField({
@@ -540,7 +556,7 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           flowLabel: '子网 OCID',
           controlType: SETTING_CONTROL.INPUT,
           width: 'wide',
-          placeholder: '留空自动查首个公网子网并缓存',
+          placeholder: '留空自动查首个公网子网，开机成功后回灌',
           meta: { row: 1 },
         }),
         settingsField({
@@ -549,10 +565,11 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           flowLabel: '镜像 OCID',
           controlType: SETTING_CONTROL.INPUT,
           width: 'wide',
-          placeholder: '留空按系统与机型自动拉取并缓存',
+          placeholder: '留空按系统与机型拉取，开机成功后回灌',
           meta: { row: 1 },
         }),
         sshKeyField,
+        sshPrivateKeyField,
       ],
     }),
   ];
@@ -803,12 +820,13 @@ export function defaultLaunchModule(): Record<string, unknown> {
     [MODULE_SETTING_LAUNCH_OCPUS]: LAUNCH_DEFAULT_ARM_OCPUS,
     [MODULE_SETTING_LAUNCH_MEMORY_GB]: LAUNCH_DEFAULT_ARM_MEMORY_GB,
     [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: LAUNCH_DEFAULT_BOOT_VOLUME_GB,
-    [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+    [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04_MINIMAL,
     [MODULE_SETTING_LAUNCH_DISPLAY_NAME]: '',
     [MODULE_SETTING_LAUNCH_AD]: '',
     [MODULE_SETTING_LAUNCH_SUBNET_ID]: '',
     [MODULE_SETTING_LAUNCH_IMAGE_ID]: '',
     [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: '',
+    [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: '',
   };
 }
 
@@ -920,6 +938,7 @@ export function normalizeConfig(rawCfg: unknown): TaskConfig {
     const multilineKeys = new Set<string>([
       MODULE_SETTING_OCI_PRIVATE_KEY,
       MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
+      MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
     ]);
     const numericDefaults: Record<string, number> = {
       [MODULE_SETTING_LAUNCH_OCPUS]: LAUNCH_DEFAULT_ARM_OCPUS,
@@ -945,7 +964,7 @@ export function normalizeConfig(rawCfg: unknown): TaskConfig {
       moduleOut[MODULE_SETTING_LAUNCH_SHAPE_TYPE] = LAUNCH_SHAPE_TYPE_ARM;
     }
     if (moduleOut[MODULE_SETTING_LAUNCH_OS_PRESET] === '') {
-      moduleOut[MODULE_SETTING_LAUNCH_OS_PRESET] = LAUNCH_OS_UBUNTU_24_04;
+      moduleOut[MODULE_SETTING_LAUNCH_OS_PRESET] = LAUNCH_OS_UBUNTU_24_04_MINIMAL;
     }
     cfg.module = moduleOut;
     return cfg;

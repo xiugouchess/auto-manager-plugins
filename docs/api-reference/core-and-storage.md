@@ -1,17 +1,17 @@
 # 核心运行时、存储与落盘 API 参考
 
-本文档涵盖以下 6 个命名空间共 **44 项**主机能力：`runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
+本文档涵盖以下 6 个命名空间共 **45 项**主机能力：`runtime` (18)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
 
 > **通用调用约定**：除文档明确标注「默认开放」的能力外，其余能力均需在 `manifest.json` 的 `capabilities` 中声明对应命名空间。宿主机异常统一抛出带 `.code` 属性的错误（可通过 `@am/sdk` 的 `getErrorCode(err)` 提取）。
 
 ---
 
-## 1. `runtime` 命名空间（17 项）
+## 1. `runtime` 命名空间（18 项）
 
 - **默认开放方法**（仅此 3 项，无需在 `manifest.capabilities` 声明 `"runtime"`，且在任务节点、工作台 `action`、`onTick` 等任意钩子均可用）：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
-- **受控方法（仅任务节点 `executeNode` 可用）**（以下 14 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`，且**依赖任务运行态上下文**）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
+- **受控方法（仅任务节点 `executeNode` 可用）**（以下 15 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`，且**依赖任务运行态上下文**）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
 
-> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 14 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数调用 `runtime.stateGet`/`stateSet` 会返回 `CAPABILITY_UNAVAILABLE`。
+> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 15 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数调用 `runtime.stateGet`/`stateSet` 会返回 `CAPABILITY_UNAVAILABLE`。
 
 ### `runtime.log`
 - **能力名**：`runtime.log`
@@ -123,6 +123,19 @@
   ```
 - **说明**：保存调试产物（截图、页面快照等）并返回安全访问信息（`fileName`、`scopeId`、`url`，不包含宿主机本地路径）。
 - **错误码**：`PAYLOAD_TOO_LARGE`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+### `runtime.patchModuleSettings`
+- **能力名**：`runtime.patchModuleSettings`
+- **权限**：需声明 `"runtime"`（仅任务节点 `executeNode` 可用）
+- **签名**：
+  ```ts
+  am.runtime.patchModuleSettings(params: {
+    set?: Record<string, unknown>;
+    delete?: string[];
+  }): Record<string, unknown>
+  ```
+- **说明**：仅回灌修改**当前运行任务自身**的 `config.module` 字段（不接受 `taskId` 参数，宿主机按当前任务的 `parentTaskID` 严格隔离，绝不跨任务写入）。写入后走标准 `Normalize/Prune` 落盘并同步刷新当前任务运行快照，自动裁剪未声明字段，不改写任务状态、节点、代理筛选索引、`PersistentData` 或定时计划；返回归一化后的最新 `module` 对象。
+- **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.waitSignal`
 - **能力名**：`runtime.waitSignal`

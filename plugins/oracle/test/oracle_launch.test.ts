@@ -12,15 +12,22 @@ import {
   HANDLER_LAUNCH_CREATE_INSTANCE,
   HANDLER_LAUNCH_DISCOVER_RESOURCES,
   HANDLER_LAUNCH_INITIALIZE,
+  LAUNCH_OS_UBUNTU_22_04_MINIMAL,
   LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_OS_UBUNTU_24_04_MINIMAL,
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
   MODULE_ORACLE,
+  MODULE_SETTING_LAUNCH_AD,
   MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB,
+  MODULE_SETTING_LAUNCH_IMAGE_ID,
   MODULE_SETTING_LAUNCH_MEMORY_GB,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
+  MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
+  MODULE_SETTING_LAUNCH_SUBNET_ID,
   MODULE_SETTING_OCI_COMPARTMENT_ID,
   MODULE_SETTING_OCI_FINGERPRINT,
   MODULE_SETTING_OCI_PRIVATE_KEY,
@@ -48,6 +55,8 @@ import {
   oraclePlugin,
   parseOciConfigSnippet,
   redactOracleSecrets,
+  resolveOsPreset,
+  selectBestImage,
   validateLaunchInput,
 } from '../src/index.ts';
 
@@ -180,10 +189,14 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
   const credsSection = sections.find((s) => s.id === 'oracle_oci_credentials');
   assert.equal(credsSection?.quickFills?.[0]?.id, QUICK_FILL_OCI_CONFIG);
   const keyItem = credsSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_OCI_PRIVATE_KEY}`);
-  assert.equal(keyItem?.controlType, 'secret');
-  assert.equal(keyItem?.meta?.multiline, true);
+  assert.equal(keyItem?.controlType, 'textarea');
+  assert.equal(keyItem?.meta?.splitMode, 'raw');
+  const advSection = sections.find((s) => s.id === 'oracle_instance_advanced');
+  const sshPrivItem = advSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY}`);
+  assert.equal(sshPrivItem?.controlType, 'textarea');
+  assert.equal(sshPrivItem?.meta?.splitMode, 'raw');
 
-  // Normalization defaults ARM 2C12G + 47GB and strips account/webSession
+  // Normalization defaults ARM 2C12G + 47GB + Ubuntu 24.04 Minimal and strips account/webSession
   const normalized = normalizeConfig({
     runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
     account: { source: 'outlook' },
@@ -191,6 +204,7 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
     module: {
       ociRegion: ' US-SANJOSE-1 ',
       ociPrivateKey: '-----BEGIN PRIVATE KEY-----\r\nLINE1\r\nLINE2\r\n-----END PRIVATE KEY-----\r\n',
+      launchSshPrivateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\r\nSSH1\r\nSSH2\r\n-----END OPENSSH PRIVATE KEY-----\r\n',
     },
   });
   assert.equal(normalized.account, undefined);
@@ -201,10 +215,14 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
   assert.equal(mod[MODULE_SETTING_LAUNCH_OCPUS], 2);
   assert.equal(mod[MODULE_SETTING_LAUNCH_MEMORY_GB], 12);
   assert.equal(mod[MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB], 47);
-  assert.equal(mod[MODULE_SETTING_LAUNCH_OS_PRESET], LAUNCH_OS_UBUNTU_24_04);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_OS_PRESET], LAUNCH_OS_UBUNTU_24_04_MINIMAL);
   assert.equal(
     mod[MODULE_SETTING_OCI_PRIVATE_KEY],
     '-----BEGIN PRIVATE KEY-----\nLINE1\nLINE2\n-----END PRIVATE KEY-----',
+  );
+  assert.equal(
+    mod[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY],
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nSSH1\nSSH2\n-----END OPENSSH PRIVATE KEY-----',
   );
 
   // Explicit invalid values must NOT be coerced into valid values
@@ -256,14 +274,54 @@ test('launch_instance workflow schema, defaults, normalization, validation, and 
     /6–24/,
   );
 
-  // Secret redaction covers ociPrivateKey
+  // Secret redaction covers ociPrivateKey and launchSshPrivateKey
   await withMockAm({ 'runtime.stateGet': () => ({ exists: false, value: '' }) }, () => {
     const redacted = redactOracleSecrets(
-      { config: { module: { [MODULE_SETTING_OCI_PRIVATE_KEY]: 'SECRET-PEM-BODY' } } },
-      'error near SECRET-PEM-BODY failed',
+      {
+        config: {
+          module: {
+            [MODULE_SETTING_OCI_PRIVATE_KEY]: 'SECRET-PEM-BODY',
+            [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: 'SECRET-SSH-KEY',
+          },
+        },
+      },
+      'error near SECRET-PEM-BODY and SECRET-SSH-KEY failed',
     );
-    assert.equal(redacted, 'error near [敏感资料] failed');
+    assert.equal(redacted, 'error near [敏感资料] and [敏感资料] failed');
   });
+
+  // selectBestImage strictly separates Minimal vs standard Ubuntu images (including ARM aarch64 Minimal)
+  const sampleImages = [
+    {
+      id: 'ocid1.image.2404.std',
+      displayName: 'Canonical-Ubuntu-24.04-aarch64-2026.12.01-0',
+      operatingSystem: 'Canonical Ubuntu',
+      operatingSystemVersion: '24.04',
+      lifecycleState: 'AVAILABLE',
+    },
+    {
+      id: 'ocid1.image.2404.min',
+      displayName: 'Canonical-Ubuntu-24.04-Minimal-aarch64-2026.12.01-0',
+      operatingSystem: 'Canonical Ubuntu',
+      operatingSystemVersion: '24.04 Minimal aarch64',
+      lifecycleState: 'AVAILABLE',
+    },
+    {
+      id: 'ocid1.image.2204.min',
+      displayName: 'Canonical-Ubuntu-22.04-Minimal-2026.12.01-0',
+      operatingSystem: 'Canonical Ubuntu',
+      operatingSystemVersion: '22.04 Minimal',
+      lifecycleState: 'AVAILABLE',
+    },
+  ];
+  assert.equal(selectBestImage(sampleImages, resolveOsPreset(LAUNCH_OS_UBUNTU_24_04_MINIMAL)!)?.id, 'ocid1.image.2404.min');
+  assert.equal(selectBestImage(sampleImages, resolveOsPreset(LAUNCH_OS_UBUNTU_24_04)!)?.id, 'ocid1.image.2404.std');
+  assert.equal(selectBestImage(sampleImages, resolveOsPreset(LAUNCH_OS_UBUNTU_22_04_MINIMAL)!)?.id, 'ocid1.image.2204.min');
+  // Never silently falls back to standard image when Minimal is requested
+  assert.equal(
+    selectBestImage([sampleImages[0]], resolveOsPreset(LAUNCH_OS_UBUNTU_24_04_MINIMAL)!),
+    undefined,
+  );
 });
 
 test('OCI RSA-SHA256 HTTP signature verifies cryptographically for GET and POST (UTF-8 body)', async () => {
@@ -357,6 +415,7 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
   const runtimeState = new Map<string, string>();
   let persistentData: Record<string, unknown> = {};
   const exportedLines: string[] = [];
+  const patchedSettingsCalls: Array<{ set?: Record<string, unknown>; delete?: string[] }> = [];
   const httpCalls: Array<{ method: string; url: string; proxy?: string; body?: string }> = [];
   let proxyResolveCalls = 0;
   let proxyReleaseLeaseCalls = 0;
@@ -382,7 +441,7 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
         [MODULE_SETTING_LAUNCH_OCPUS]: 2,
         [MODULE_SETTING_LAUNCH_MEMORY_GB]: 12,
         [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 60,
-        [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+        [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04_MINIMAL,
       },
     }),
   };
@@ -395,6 +454,11 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
     'runtime.exportLine': (params: unknown) => {
       exportedLines.push(String((params as { line?: string }).line ?? ''));
       return null;
+    },
+    'runtime.patchModuleSettings': (params: unknown) => {
+      const p = params as { set?: Record<string, unknown>; delete?: string[] };
+      patchedSettingsCalls.push(JSON.parse(JSON.stringify(p)));
+      return JSON.parse(JSON.stringify(p.set ?? {}));
     },
     'runtime.stateGet': (params: unknown) => {
       const key = String((params as { key?: string }).key ?? '');
@@ -463,13 +527,23 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
         };
       }
       if (u.pathname === '/20160918/images') {
+        // Simulate ARM OCI behavior: exact operatingSystemVersion="24.04 Minimal" returns empty,
+        // relaxed query returns aarch64 Minimal + standard images.
+        if (u.searchParams.get('operatingSystemVersion') === '24.04 Minimal') {
+          return {
+            status: 200,
+            headers: {},
+            bodyBase64: Buffer.from('[]').toString('base64'),
+            finalUrl: req.url,
+          };
+        }
         return {
           status: 200,
           headers: {},
           bodyBase64: Buffer.from(
             JSON.stringify([
-              { id: 'ocid1.image.min', displayName: 'Canonical-Ubuntu-24.04-aarch64-Minimal', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' },
               { id: 'ocid1.image.std', displayName: 'Canonical-Ubuntu-24.04-aarch64-2026', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' },
+              { id: 'ocid1.image.min', displayName: 'Canonical-Ubuntu-24.04-Minimal-aarch64-2026', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04 Minimal aarch64', lifecycleState: 'AVAILABLE' },
             ]),
           ).toString('base64'),
           finalUrl: req.url,
@@ -534,14 +608,16 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
     assert.ok(persistentData[PERSISTENT_KEY_CACHED_RESOURCES]);
     const cached = persistentData[PERSISTENT_KEY_CACHED_RESOURCES] as { subnetId: string; imageId: string; availabilityDomains: string[] };
     assert.equal(cached.subnetId, 'ocid1.subnet.public');
-    assert.equal(cached.imageId, 'ocid1.image.std');
+    assert.equal(cached.imageId, 'ocid1.image.min');
     assert.deepEqual(cached.availabilityDomains, ['AD-1', 'AD-2']);
+    assert.equal(patchedSettingsCalls.length, 0, 'discovery alone must NOT backfill task settings');
 
     const r1Create = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
     assert.equal(r1Create?.status, 'failed');
     assert.equal(r1Create?.resultCode, 'failure');
     assert.match(r1Create?.resultMessage ?? '', /Out of host capacity/);
     assert.equal(httpCalls.every((c) => c.proxy === 'am-proxy-ref:sealed123'), true);
+    assert.equal(patchedSettingsCalls.length, 0, 'failed launch must NOT backfill task settings');
 
     const r1Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
     assert.equal(r1Complete?.resultCode, 'failure');
@@ -578,17 +654,30 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
     assert.match(String(launchedRecord.sshPrivateKey), /^-----BEGIN OPENSSH PRIVATE KEY-----/);
     assert.ok(exportedLines.some((line) => line.includes('ocid1.instance.oc1..inst001') && line.includes('129.146.10.20')));
     assert.ok(exportedLines.some((line) => line.includes('BEGIN OPENSSH PRIVATE KEY')));
+    // Launch success MUST backfill auto-discovered resources + auto-generated SSH keypair
+    assert.equal(patchedSettingsCalls.length, 1);
+    const backfill = patchedSettingsCalls[0].set as Record<string, unknown>;
+    assert.equal(backfill[MODULE_SETTING_LAUNCH_AD], 'AD-1');
+    assert.equal(backfill[MODULE_SETTING_LAUNCH_SUBNET_ID], 'ocid1.subnet.public');
+    assert.equal(backfill[MODULE_SETTING_LAUNCH_IMAGE_ID], 'ocid1.image.min');
+    assert.equal(backfill[MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY], launchedRecord.sshPublicKey);
+    assert.equal(backfill[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY], launchedRecord.sshPrivateKey);
 
     const r2Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
     assert.equal(r2Complete?.resultCode, 'success');
 
-    // --- Run 3: Local persistent record short-circuits with ZERO proxy & ZERO remote HTTP calls ---
+    // --- Run 3: Local persistent record short-circuits with ZERO proxy & ZERO remote HTTP calls,
+    // and re-exports launched instance summary + auto-generated SSH private key ---
     httpCalls.length = 0;
+    exportedLines.length = 0;
     const prevProxyCalls = proxyResolveCalls;
     const r3Init = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
     assert.equal(r3Init?.status, 'complete');
     assert.equal(r3Init?.signal, SIGNAL_ALREADY_LAUNCHED);
     assert.equal(r3Init?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+    assert.ok(exportedLines.some((line) => line.includes('ocid1.instance.oc1..inst001') && line.includes('129.146.10.20')));
+    assert.ok(exportedLines.some((line) => line.includes('BEGIN OPENSSH PRIVATE KEY')));
+    assert.equal(patchedSettingsCalls.length, 1, 'already_launched skip must not re-patch settings');
     const r3Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
     assert.equal(r3Complete?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
     assert.equal(proxyResolveCalls, prevProxyCalls);
@@ -601,12 +690,16 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
   });
 });
 
-test('AMD free shape omits shapeConfig and 404 clears stale resource cache', async () => {
+test('AMD free shape omits shapeConfig, stale cached subnet 404 refreshes once in-place, and unchanged 404 respects anti-loop cooldown', async () => {
   const { privateKeyPem } = makeTestRsaPem();
   const runtimeState = new Map<string, string>();
   let persistentData: Record<string, unknown> = {};
   let capturedLaunchBody: Record<string, unknown> | null = null;
-  let return404 = false;
+  let currentSubnet = 'ocid1.subnet.old';
+  let subnetQueryCalls = 0;
+  let launchPostCalls = 0;
+  let nowMs = Date.UTC(2026, 11, 25, 18, 0, 0);
+  const amdPatches: Array<Record<string, unknown>> = [];
 
   const taskPayload = {
     id: 'task_amd',
@@ -633,10 +726,15 @@ test('AMD free shape omits shapeConfig and 404 clears stale resource cache', asy
   await withMockAm(
     {
       ...realCryptoHandlers(),
-      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+      'runtime.now': () => ({ unixMs: nowMs }),
       'runtime.sleep': () => ({ sleptMs: 0 }),
       'runtime.log': () => null,
       'runtime.exportLine': () => null,
+      'runtime.patchModuleSettings': (params: unknown) => {
+        const p = params as { set?: Record<string, unknown> };
+        amdPatches.push(JSON.parse(JSON.stringify(p.set ?? {})));
+        return p.set ?? {};
+      },
       'runtime.stateGet': (params: unknown) => {
         const key = String((params as { key?: string }).key ?? '');
         return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
@@ -660,15 +758,21 @@ test('AMD free shape omits shapeConfig and 404 clears stale resource cache', asy
           return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ name: 'PHX-AD-1' }])).toString('base64'), finalUrl: req.url };
         }
         if (u.pathname === '/20160918/subnets') {
-          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: 'ocid1.subnet.pub', lifecycleState: 'AVAILABLE', prohibitPublicIpOnVnic: false }])).toString('base64'), finalUrl: req.url };
+          subnetQueryCalls += 1;
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: currentSubnet, lifecycleState: 'AVAILABLE', prohibitPublicIpOnVnic: false }])).toString('base64'), finalUrl: req.url };
         }
         if (u.pathname === '/20160918/images') {
           return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: 'ocid1.image.x86', displayName: 'Ubuntu-24.04-x86_64', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' }])).toString('base64'), finalUrl: req.url };
         }
         if (u.pathname === '/20160918/instances') {
+          launchPostCalls += 1;
           capturedLaunchBody = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
-          if (return404) {
+          const usedSubnet = (capturedLaunchBody.createVnicDetails as Record<string, unknown>)?.subnetId;
+          if (usedSubnet === 'ocid1.subnet.old') {
             return { status: 404, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'NotAuthorizedOrNotFound', message: 'Subnet not found' })).toString('base64'), finalUrl: req.url };
+          }
+          if (usedSubnet === 'ocid1.subnet.broken') {
+            return { status: 400, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InvalidParameter', message: 'Subnet is invalid' })).toString('base64'), finalUrl: req.url };
           }
           return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.instance.amd1', availabilityDomain: 'PHX-AD-1', shape: OCI_SHAPE_AMD_FREE })).toString('base64'), finalUrl: req.url };
         }
@@ -679,27 +783,143 @@ test('AMD free shape omits shapeConfig and 404 clears stale resource cache', asy
       },
     },
     () => {
-      return404 = true;
+      // Run 1: Discover and cache ocid1.subnet.broken -> fails with 400 InvalidParameter (freshly discovered -> records cooldown, does NOT re-query in-place)
+      currentSubnet = 'ocid1.subnet.broken';
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
-      assert.ok(persistentData[PERSISTENT_KEY_CACHED_RESOURCES]);
+      assert.equal(subnetQueryCalls, 1);
+      const run1Fail = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(run1Fail?.status, 'failed');
+      assert.equal(subnetQueryCalls, 1, 'fresh discovery must not immediately re-query in a loop');
+      assert.equal(amdPatches.length, 0);
 
-      const failed404 = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
-      assert.equal(failed404?.status, 'failed');
-      assert.equal(persistentData[PERSISTENT_KEY_CACHED_RESOURCES], undefined, '404 must clear stale cached resources');
-      assert.equal(capturedLaunchBody?.shape, OCI_SHAPE_AMD_FREE);
-      assert.equal(capturedLaunchBody?.shapeConfig, undefined);
-      assert.equal((capturedLaunchBody?.sourceDetails as Record<string, unknown>)?.bootVolumeSizeInGBs, 100);
+      // Run 2 (1 minute later, still inside 10-minute cooldown): reuses cache and refuses to spam discovery APIs
+      nowMs += 60 * 1000;
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+      const run2Fail = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(run2Fail?.status, 'failed');
+      assert.match(run2Fail?.resultMessage ?? '', /冷却期内跳过重复探测/);
+      assert.equal(subnetQueryCalls, 1, 'cooldown must block repeated discovery spam');
+      assert.equal(amdPatches.length, 0);
 
-      // Next run succeeds
-      return404 = false;
+      // Run 3 (after cooldown expires, but resource is STILL unchanged): re-discovers ONCE, sees unchanged, stops without duplicate POST
+      nowMs += 11 * 60 * 1000;
+      const postsBeforeRun3 = launchPostCalls;
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+      const run3Fail = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(run3Fail?.status, 'failed');
+      assert.match(run3Fail?.resultMessage ?? '', /结果与缓存一致/);
+      assert.equal(subnetQueryCalls, 2);
+      assert.equal(launchPostCalls, postsBeforeRun3 + 1, 'unchanged resource must not issue a second POST /instances');
+
+      // Run 4 (after cooldown expires, stale cached ocid1.subnet.old was replaced by ocid1.subnet.new):
+      // hits 404 -> refreshes ONCE in-place -> detects new subnet -> retries ONCE -> succeeds & backfills NEW subnet!
+      (persistentData[PERSISTENT_KEY_CACHED_RESOURCES] as Record<string, unknown>).subnetId = 'ocid1.subnet.old';
+      currentSubnet = 'ocid1.subnet.new';
+      nowMs += 11 * 60 * 1000;
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
       oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
       const ok = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
       assert.equal(ok?.status, 'complete');
+      assert.equal(subnetQueryCalls, 3);
+      assert.equal(capturedLaunchBody?.shape, OCI_SHAPE_AMD_FREE);
+      assert.equal(capturedLaunchBody?.shapeConfig, undefined);
+      assert.equal((capturedLaunchBody?.sourceDetails as Record<string, unknown>)?.bootVolumeSizeInGBs, 100);
       assert.ok(persistentData[PERSISTENT_KEY_LAUNCHED_INSTANCE]);
+      assert.equal(amdPatches.length, 1);
+      assert.equal(amdPatches[0][MODULE_SETTING_LAUNCH_AD], 'PHX-AD-1');
+      assert.equal(amdPatches[0][MODULE_SETTING_LAUNCH_SUBNET_ID], 'ocid1.subnet.new');
+    },
+  );
+});
+
+test('launch success skips patchModuleSettings when all resource overrides and SSH public key were manually provided', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const runtimeState = new Map<string, string>();
+  let persistentData: Record<string, unknown> = {};
+  let patchCalls = 0;
+
+  const taskPayload = {
+    id: 'task_manual',
+    parentTaskId: 'task_manual',
+    executionId: 'task_manual/run/1',
+    runWorkerId: 'task_manual/run/1',
+    moduleId: MODULE_ORACLE,
+    config: normalizeConfig({
+      runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+      proxy: { source: 'none', rotationInterval: 1 },
+      module: {
+        [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+        [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+        [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+        [MODULE_SETTING_OCI_REGION]: 'us-sanjose-1',
+        [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+        [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+        [MODULE_SETTING_LAUNCH_AD]: 'MANUAL-AD-1',
+        [MODULE_SETTING_LAUNCH_SUBNET_ID]: 'ocid1.subnet.manual',
+        [MODULE_SETTING_LAUNCH_IMAGE_ID]: 'ocid1.image.manual',
+        [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+      },
+    }),
+  };
+
+  await withMockAm(
+    {
+      ...realCryptoHandlers(),
+      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+      'runtime.sleep': () => ({ sleptMs: 0 }),
+      'runtime.log': () => null,
+      'runtime.exportLine': () => null,
+      'runtime.patchModuleSettings': () => {
+        patchCalls += 1;
+        return {};
+      },
+      'runtime.stateGet': (params: unknown) => {
+        const key = String((params as { key?: string }).key ?? '');
+        return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (params: unknown) => {
+        const p = params as { key: string; value: string };
+        runtimeState.set(p.key, p.value);
+        return null;
+      },
+      'persistentData.get': () => JSON.parse(JSON.stringify(persistentData)),
+      'persistentData.update': (params: unknown) => {
+        const p = params as { set?: Record<string, unknown>; delete?: string[] };
+        for (const [k, v] of Object.entries(p.set ?? {})) persistentData[k] = JSON.parse(JSON.stringify(v));
+        for (const k of p.delete ?? []) delete persistentData[k];
+        return JSON.parse(JSON.stringify(persistentData));
+      },
+      'http.request': (params: unknown) => {
+        const req = params as { method: string; url: string };
+        const u = new URL(req.url);
+        if (u.pathname === '/20160918/instances') {
+          return {
+            status: 200,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.instance.manual', availabilityDomain: 'MANUAL-AD-1', shape: OCI_SHAPE_ARM_FREE })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        if (u.pathname === '/20160918/vnicAttachments') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+        }
+        throw new Error(`unexpected: ${req.url}`);
+      },
+    },
+    () => {
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+      const ok = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(ok?.status, 'complete');
+      assert.equal(patchCalls, 0, 'manual overrides must not trigger patchModuleSettings');
     },
   );
 });

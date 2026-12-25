@@ -39,13 +39,16 @@ export const MODULE_SETTING_LAUNCH_AD = 'launchAvailabilityDomain';
 export const MODULE_SETTING_LAUNCH_SUBNET_ID = 'launchSubnetId';
 export const MODULE_SETTING_LAUNCH_IMAGE_ID = 'launchImageId';
 export const MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY = 'launchSshPublicKey';
+export const MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY = 'launchSshPrivateKey';
 
 export const LAUNCH_SHAPE_TYPE_ARM = 'arm';
 export const LAUNCH_SHAPE_TYPE_AMD = 'amd';
 export const OCI_SHAPE_ARM_FREE = 'VM.Standard.A1.Flex';
 export const OCI_SHAPE_AMD_FREE = 'VM.Standard.E2.1.Micro';
 
+export const LAUNCH_OS_UBUNTU_24_04_MINIMAL = 'ubuntu_24_04_minimal';
 export const LAUNCH_OS_UBUNTU_24_04 = 'ubuntu_24_04';
+export const LAUNCH_OS_UBUNTU_22_04_MINIMAL = 'ubuntu_22_04_minimal';
 export const LAUNCH_OS_UBUNTU_22_04 = 'ubuntu_22_04';
 export const LAUNCH_OS_ORACLE_LINUX_9 = 'oracle_linux_9';
 export const LAUNCH_OS_ORACLE_LINUX_8 = 'oracle_linux_8';

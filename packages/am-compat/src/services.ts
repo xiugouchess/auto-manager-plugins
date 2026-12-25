@@ -760,6 +760,13 @@ export function runtimeSaveDebugArtifact(
   };
 }
 
+export function runtimePatchModuleSettings(params: {
+  set?: Record<string, unknown>;
+  delete?: string[];
+}): Record<string, unknown> {
+  return am.runtime.patchModuleSettings(params);
+}
+
 export function runtimeWaitSignal(): Record<string, unknown> {
   return am.runtime.waitSignal({}) as Record<string, unknown>;
 }

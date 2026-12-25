@@ -11,6 +11,7 @@ import {
   runtimeExportLine,
   runtimeLog,
   runtimeNow,
+  runtimePatchModuleSettings,
   runtimeSetLastProxy,
   runtimeSetRunProxy,
   runtimeSleep,
@@ -26,7 +27,9 @@ import {
   LAUNCH_OS_ORACLE_LINUX_8,
   LAUNCH_OS_ORACLE_LINUX_9,
   LAUNCH_OS_UBUNTU_22_04,
+  LAUNCH_OS_UBUNTU_22_04_MINIMAL,
   LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_OS_UBUNTU_24_04_MINIMAL,
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
   MODULE_SETTING_LAUNCH_AD,
@@ -37,6 +40,7 @@ import {
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
   MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
   MODULE_SETTING_LAUNCH_SUBNET_ID,
   MODULE_SETTING_OCI_COMPARTMENT_ID,
@@ -80,15 +84,37 @@ export interface OsPresetSpec {
   label: string;
   operatingSystem: string;
   operatingSystemVersion: string;
+  baseVersion: string;
+  minimal: boolean;
   sshUsername: string;
 }
 
 export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
   {
+    id: LAUNCH_OS_UBUNTU_24_04_MINIMAL,
+    label: 'Ubuntu 24.04 Minimal',
+    operatingSystem: 'Canonical Ubuntu',
+    operatingSystemVersion: '24.04 Minimal',
+    baseVersion: '24.04',
+    minimal: true,
+    sshUsername: 'ubuntu',
+  },
+  {
     id: LAUNCH_OS_UBUNTU_24_04,
     label: 'Ubuntu 24.04',
     operatingSystem: 'Canonical Ubuntu',
     operatingSystemVersion: '24.04',
+    baseVersion: '24.04',
+    minimal: false,
+    sshUsername: 'ubuntu',
+  },
+  {
+    id: LAUNCH_OS_UBUNTU_22_04_MINIMAL,
+    label: 'Ubuntu 22.04 Minimal',
+    operatingSystem: 'Canonical Ubuntu',
+    operatingSystemVersion: '22.04 Minimal',
+    baseVersion: '22.04',
+    minimal: true,
     sshUsername: 'ubuntu',
   },
   {
@@ -96,6 +122,8 @@ export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
     label: 'Ubuntu 22.04',
     operatingSystem: 'Canonical Ubuntu',
     operatingSystemVersion: '22.04',
+    baseVersion: '22.04',
+    minimal: false,
     sshUsername: 'ubuntu',
   },
   {
@@ -103,6 +131,8 @@ export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
     label: 'Oracle Linux 9',
     operatingSystem: 'Oracle Linux',
     operatingSystemVersion: '9',
+    baseVersion: '9',
+    minimal: false,
     sshUsername: 'opc',
   },
   {
@@ -110,6 +140,8 @@ export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
     label: 'Oracle Linux 8',
     operatingSystem: 'Oracle Linux',
     operatingSystemVersion: '8',
+    baseVersion: '8',
+    minimal: false,
     sshUsername: 'opc',
   },
   {
@@ -117,6 +149,8 @@ export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
     label: 'Debian 12',
     operatingSystem: 'Debian',
     operatingSystemVersion: '12',
+    baseVersion: '12',
+    minimal: false,
     sshUsername: 'debian',
   },
 ];
@@ -136,6 +170,8 @@ export interface ValidatedLaunchInput {
   sshPublicKey: string;
 }
 
+export const LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+
 export interface CachedLaunchResources {
   fingerprint: string;
   availabilityDomains: string[];
@@ -143,6 +179,11 @@ export interface CachedLaunchResources {
   imageId: string;
   imageName: string;
   cachedAt: number;
+  lastRefreshAt?: number;
+}
+
+interface RuntimeLaunchResources extends CachedLaunchResources {
+  fromCache?: boolean;
 }
 
 export interface LaunchedInstanceRecord {
@@ -196,6 +237,7 @@ export function readCachedLaunchResources(pd: Record<string, unknown> | undefine
   if (!fingerprint || ads.length === 0 || !subnetId || !imageId) {
     return null;
   }
+  const lastRefreshAt = Number(obj.lastRefreshAt ?? 0) || 0;
   return {
     fingerprint,
     availabilityDomains: ads,
@@ -203,6 +245,7 @@ export function readCachedLaunchResources(pd: Record<string, unknown> | undefine
     imageId,
     imageName: typeof obj.imageName === 'string' ? obj.imageName.trim() : '',
     cachedAt: Number(obj.cachedAt ?? 0) || 0,
+    ...(lastRefreshAt > 0 ? { lastRefreshAt } : {}),
   };
 }
 
@@ -329,14 +372,37 @@ export function validateLaunchInput(task: TaskLike): ValidatedLaunchInput {
   };
 }
 
-function saveLaunchResources(res: CachedLaunchResources): void {
+function saveLaunchResources(res: RuntimeLaunchResources): void {
   stateSet(RUNTIME_STATE_LAUNCH_RESOURCES, JSON.stringify(res));
 }
 
-function loadLaunchResources(): CachedLaunchResources | undefined {
+function loadLaunchResources(): RuntimeLaunchResources | undefined {
   const raw = stateGet(RUNTIME_STATE_LAUNCH_RESOURCES);
   if (!raw) return undefined;
-  return JSON.parse(raw) as CachedLaunchResources;
+  return JSON.parse(raw) as RuntimeLaunchResources;
+}
+
+function launchResourcesEqual(a: CachedLaunchResources, b: CachedLaunchResources): boolean {
+  return (
+    a.subnetId === b.subnetId &&
+    a.imageId === b.imageId &&
+    a.availabilityDomains.length === b.availabilityDomains.length &&
+    a.availabilityDomains.every((ad, idx) => ad === b.availabilityDomains[idx])
+  );
+}
+
+function exportLaunchedInstanceInfo(record: LaunchedInstanceRecord): string {
+  const armSpec =
+    record.ocpus && record.memoryInGBs ? ` (${record.ocpus}C/${record.memoryInGBs}G)` : '';
+  const summaryLine =
+    `Oracle开机成功 | id=${record.instanceId} | name=${record.displayName} | region=${record.region} | ad=${record.availabilityDomain} | ` +
+    `shape=${record.shape}${armSpec} | disk=${record.bootVolumeSizeInGBs}GB | user=${record.sshUsername} | ip=${record.publicIp || '分配中'}`;
+  runtimeExportLine(summaryLine);
+  if (record.sshPrivateKey) {
+    runtimeExportLine(`Oracle自动生成SSH公钥(${record.instanceId}): ${record.sshPublicKey}`);
+    runtimeExportLine(`Oracle自动生成SSH私钥(${record.instanceId}):\n${record.sshPrivateKey}`);
+  }
+  return summaryLine;
 }
 
 export function executeLaunchInitialize(task: TaskLike): NodeOutcome {
@@ -350,6 +416,7 @@ export function executeLaunchInitialize(task: TaskLike): NodeOutcome {
     const ipText = existing.publicIp ? `，公网IP: ${existing.publicIp}` : '';
     const summary = `已存在本地开机记录，跳过远端开机：实例=${existing.instanceId}，机型=${existing.shape}${specText}，区域=${existing.region}，AD=${existing.availabilityDomain}${ipText}`;
     runtimeLog('info', summary);
+    exportLaunchedInstanceInfo(existing);
     return outcomeSignal(
       SIGNAL_ALREADY_LAUNCHED,
       { instanceId: existing.instanceId, publicIp: existing.publicIp ?? '' },
@@ -436,41 +503,43 @@ export function selectBestImage(images: OciImageItem[], preset: OsPresetSpec): O
     return !state || state === 'AVAILABLE';
   });
   if (available.length === 0) return undefined;
-  const verLower = preset.operatingSystemVersion.toLowerCase();
+  const baseVer = preset.baseVersion.toLowerCase();
   const osLower = preset.operatingSystem.toLowerCase();
   const matching = available.filter((item) => {
     const itemOs = String(item.operatingSystem ?? '').toLowerCase();
     const itemVer = String(item.operatingSystemVersion ?? '').toLowerCase();
+    const displayName = String(item.displayName ?? '');
+    const displayLower = displayName.toLowerCase();
     const osOk = itemOs === osLower || itemOs.includes(osLower);
     const verOk =
-      itemVer === verLower ||
-      itemVer.startsWith(`${verLower}.`) ||
-      itemVer.startsWith(`${verLower} `) ||
-      itemVer.startsWith(`${verLower}-`);
-    return osOk && verOk;
+      itemVer === baseVer ||
+      itemVer.startsWith(`${baseVer}.`) ||
+      itemVer.startsWith(`${baseVer} `) ||
+      itemVer.startsWith(`${baseVer}-`) ||
+      displayLower.includes(`-${baseVer}-`) ||
+      displayLower.includes(` ${baseVer} `);
+    if (!osOk || !verOk) {
+      return false;
+    }
+    const isMinimal = /\bminimal\b/i.test(itemVer) || /\bminimal\b/i.test(displayName);
+    return isMinimal === preset.minimal;
   });
-  const pool = matching.length > 0 ? matching : available;
-  const standard = pool.find((item) => {
-    const name = String(item.displayName ?? '');
-    return !/\b(minimal|gpu|hpc|ml|ai)\b/i.test(name);
+  if (matching.length === 0) {
+    return undefined;
+  }
+  const general = matching.find((item) => {
+    const combined = `${String(item.displayName ?? '')} ${String(item.operatingSystemVersion ?? '')}`;
+    return !/\b(gpu|hpc|ml|ai|oke|cuda|rocm)\b/i.test(combined);
   });
-  return standard ?? pool[0];
+  return general ?? matching[0];
 }
 
-export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
-  const input = validateLaunchInput(task);
-  const fingerprint = computeLaunchResourceFingerprint(input);
-  const cached = readCachedLaunchResources(persistentDataGet());
-  if (cached && cached.fingerprint === fingerprint) {
-    saveLaunchResources(cached);
-    runtimeLog(
-      'info',
-      `复用本地缓存的 Oracle 资源（跳过远端查询）：AD=${cached.availabilityDomains.join(', ')}，子网=${cached.subnetId}，镜像=${cached.imageName || cached.imageId}`,
-    );
-    return outcomeComplete();
-  }
-
-  const proxy = loadRuntimeProxy();
+function discoverAndCacheLaunchResources(
+  input: ValidatedLaunchInput,
+  fingerprint: string,
+  proxy: ProxyBinding | undefined,
+  lastRefreshAt?: number,
+): CachedLaunchResources {
   const { credentials } = input;
 
   let availabilityDomains: string[];
@@ -518,32 +587,27 @@ export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
       `/20160918/images?compartmentId=${encodeURIComponent(credentials.compartmentId)}` +
       `&operatingSystem=${encodeURIComponent(input.osPreset.operatingSystem)}` +
       `&shape=${encodeURIComponent(input.shape)}` +
-      `&sortBy=TIMECREATED&sortOrder=DESC&limit=20`;
+      `&sortBy=TIMECREATED&sortOrder=DESC`;
 
-    let images: OciImageItem[] = [];
     const exactResp = ociRequest<OciImageItem[]>({
       credentials,
       method: 'GET',
       service: 'iaas',
-      path: `${queryBase}&operatingSystemVersion=${encodeURIComponent(input.osPreset.operatingSystemVersion)}`,
+      path: `${queryBase}&operatingSystemVersion=${encodeURIComponent(input.osPreset.operatingSystemVersion)}&limit=20`,
       proxy,
     });
-    if (Array.isArray(exactResp.data) && exactResp.data.length > 0) {
-      images = exactResp.data;
-    } else {
+    let chosenImage = selectBestImage(Array.isArray(exactResp.data) ? exactResp.data : [], input.osPreset);
+    if (!chosenImage) {
       const relaxedResp = ociRequest<OciImageItem[]>({
         credentials,
         method: 'GET',
         service: 'iaas',
-        path: queryBase,
+        path: `${queryBase}&limit=50`,
         proxy,
       });
-      if (Array.isArray(relaxedResp.data)) {
-        images = relaxedResp.data;
-      }
+      chosenImage = selectBestImage(Array.isArray(relaxedResp.data) ? relaxedResp.data : [], input.osPreset);
     }
 
-    const chosenImage = selectBestImage(images, input.osPreset);
     if (!chosenImage?.id) {
       throw new AmError(
         'NO_COMPATIBLE_IMAGE',
@@ -554,19 +618,39 @@ export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
     imageName = String(chosenImage.displayName ?? '').trim() || input.osPreset.label;
   }
 
+  const now = runtimeNow().unixMs;
   const resolved: CachedLaunchResources = {
     fingerprint,
     availabilityDomains,
     subnetId,
     imageId,
     imageName,
-    cachedAt: runtimeNow().unixMs,
+    cachedAt: now,
+    ...(lastRefreshAt && lastRefreshAt > 0 ? { lastRefreshAt } : {}),
   };
   persistentDataUpdate({ set: { [PERSISTENT_KEY_CACHED_RESOURCES]: resolved } });
-  saveLaunchResources(resolved);
+  saveLaunchResources({ ...resolved, fromCache: false });
+  return resolved;
+}
+
+export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
+  const input = validateLaunchInput(task);
+  const fingerprint = computeLaunchResourceFingerprint(input);
+  const cached = readCachedLaunchResources(persistentDataGet());
+  if (cached && cached.fingerprint === fingerprint) {
+    saveLaunchResources({ ...cached, fromCache: true });
+    runtimeLog(
+      'info',
+      `复用本地缓存的 Oracle 资源（跳过远端查询）：AD=${cached.availabilityDomains.join(', ')}，子网=${cached.subnetId}，镜像=${cached.imageName || cached.imageId}`,
+    );
+    return outcomeComplete();
+  }
+
+  const proxy = loadRuntimeProxy();
+  const resolved = discoverAndCacheLaunchResources(input, fingerprint, proxy);
   runtimeLog(
     'info',
-    `已探测并持久化缓存 Oracle 资源：AD=${availabilityDomains.join(', ')}，子网=${subnetId}，镜像=${imageName || imageId}`,
+    `已探测并持久化缓存 Oracle 资源：AD=${resolved.availabilityDomains.join(', ')}，子网=${resolved.subnetId}，镜像=${resolved.imageName || resolved.imageId}`,
   );
   return outcomeComplete();
 }
@@ -636,22 +720,37 @@ function isAbortAllAdsError(err: OciApiError): boolean {
   return err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404;
 }
 
-export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
-  const input = validateLaunchInput(task);
-  const resources = loadLaunchResources();
-  if (!resources || resources.availabilityDomains.length === 0 || !resources.subnetId || !resources.imageId) {
-    throw new AmError('MISSING_LAUNCH_RESOURCES', 'Oracle 开机资源尚未初始化');
+export function isCachedResourceError(err: OciApiError): boolean {
+  if (err.status === 404) {
+    return true;
   }
-  const proxy = loadRuntimeProxy();
-
-  let sshPublicKey = input.sshPublicKey;
-  let generatedPrivateKey = '';
-  if (!sshPublicKey) {
-    const generated = generateOpenSshEd25519KeyPair('oracle-auto');
-    sshPublicKey = generated.publicKey;
-    generatedPrivateKey = generated.privateKey;
+  if (err.status === 400) {
+    const code = err.ociCode.toLowerCase();
+    if (code === 'limitexceeded' || code === 'quotaexceeded') {
+      return false;
+    }
+    const text = `${err.ociCode} ${err.message}`.toLowerCase();
+    return (
+      code === 'relatedresourcenotauthorizedornotfound' ||
+      /\b(subnet|image|availability\s*domain|vnic|source)\b/.test(text)
+    );
   }
+  return false;
+}
 
+interface LaunchAttemptResult {
+  created: OciInstanceResponse | null;
+  chosenAd: string;
+  adErrors: string[];
+  resourceError?: OciApiError;
+}
+
+function tryLaunchAcrossAds(
+  input: ValidatedLaunchInput,
+  resources: CachedLaunchResources,
+  sshPublicKey: string,
+  proxy: ProxyBinding | undefined,
+): LaunchAttemptResult {
   let created: OciInstanceResponse | null = null;
   let chosenAd = '';
   const adErrors: string[] = [];
@@ -702,12 +801,8 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
       const msg = errorMessageOf(err);
       adErrors.push(`${ad}: ${msg}`);
       if (err instanceof OciApiError) {
-        if (err.status === 404 && (!input.manualSubnetId || !input.manualImageId || !input.manualAd)) {
-          persistentDataUpdate({ delete: [PERSISTENT_KEY_CACHED_RESOURCES] });
-          throw new AmError(
-            err.ociCode || 'RESOURCE_NOT_FOUND',
-            `${msg}（已清除本地资源缓存，下次运行将重新探测）`,
-          );
+        if (isCachedResourceError(err)) {
+          return { created: null, chosenAd: '', adErrors, resourceError: err };
         }
         if (isAbortAllAdsError(err)) {
           throw err;
@@ -717,6 +812,77 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
     }
   }
 
+  return { created, chosenAd, adErrors };
+}
+
+export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
+  const input = validateLaunchInput(task);
+  let resources = loadLaunchResources();
+  if (!resources || resources.availabilityDomains.length === 0 || !resources.subnetId || !resources.imageId) {
+    throw new AmError('MISSING_LAUNCH_RESOURCES', 'Oracle 开机资源尚未初始化');
+  }
+  const proxy = loadRuntimeProxy();
+
+  let sshPublicKey = input.sshPublicKey;
+  let generatedPrivateKey = '';
+  if (!sshPublicKey) {
+    const generated = generateOpenSshEd25519KeyPair('oracle-auto');
+    sshPublicKey = generated.publicKey;
+    generatedPrivateKey = generated.privateKey;
+  }
+
+  let attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, proxy);
+
+  if (attempt.resourceError) {
+    const err = attempt.resourceError;
+    const hasAutoDiscovered = !input.manualAd || !input.manualSubnetId || !input.manualImageId;
+    if (!hasAutoDiscovered) {
+      throw err;
+    }
+    const now = runtimeNow().unixMs;
+    if (!resources.fromCache) {
+      // 本轮刚新鲜探测的资源本身报错：记录冷却时间避免后续定时任务每分钟反复刷探测接口
+      const cooled: CachedLaunchResources = {
+        fingerprint: resources.fingerprint,
+        availabilityDomains: resources.availabilityDomains,
+        subnetId: resources.subnetId,
+        imageId: resources.imageId,
+        imageName: resources.imageName,
+        cachedAt: resources.cachedAt,
+        lastRefreshAt: now,
+      };
+      persistentDataUpdate({ set: { [PERSISTENT_KEY_CACHED_RESOURCES]: cooled } });
+      throw err;
+    }
+    if (resources.lastRefreshAt && now - resources.lastRefreshAt < LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS) {
+      throw new AmError(
+        err.ociCode || 'RESOURCE_ERROR',
+        `${err.message}（近期已重新探测过资源，冷却期内跳过重复探测以防刷接口）`,
+      );
+    }
+
+    // 仅在命中本地缓存且不在冷却期内时，允许至多重新探测 1 次
+    runtimeLog('warn', `使用缓存资源开机报资源错误（${err.message}），正在重新探测一次 Oracle 资源...`);
+    const refreshed = discoverAndCacheLaunchResources(input, resources.fingerprint, proxy, now);
+    if (launchResourcesEqual(resources, refreshed)) {
+      throw new AmError(
+        err.ociCode || 'RESOURCE_ERROR',
+        `${err.message}（已重新探测一次资源，结果与缓存一致，不再重复尝试）`,
+      );
+    }
+
+    runtimeLog(
+      'info',
+      `检测到 Oracle 资源已变化，使用新资源重试一次开机：AD=${refreshed.availabilityDomains.join(', ')}，子网=${refreshed.subnetId}，镜像=${refreshed.imageName || refreshed.imageId}`,
+    );
+    resources = { ...refreshed, fromCache: false };
+    attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, proxy);
+    if (attempt.resourceError) {
+      throw attempt.resourceError;
+    }
+  }
+
+  const { created, chosenAd, adErrors } = attempt;
   if (!created?.id) {
     throw new AmError('LAUNCH_FAILED', `本次开机未成功：${adErrors.join(' | ')}`);
   }
@@ -750,17 +916,29 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
   persistentDataUpdate({ set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: record } });
   stateSet(RUNTIME_STATE_LAUNCH_SUCCEEDED, 'true');
 
-  const armSpec =
-    input.shapeType === LAUNCH_SHAPE_TYPE_ARM ? ` (${input.ocpus}C/${input.memoryInGBs}G)` : '';
-  const summaryLine =
-    `Oracle开机成功 | id=${instanceId} | name=${displayName} | region=${input.credentials.region} | ad=${chosenAd} | ` +
-    `shape=${input.shape}${armSpec} | disk=${input.bootVolumeSizeInGBs}GB | user=${input.osPreset.sshUsername} | ip=${publicIp || '分配中'}`;
-  runtimeLog('info', summaryLine);
-  runtimeExportLine(summaryLine);
-  if (generatedPrivateKey) {
-    runtimeExportLine(`Oracle自动生成SSH公钥(${instanceId}): ${sshPublicKey}`);
-    runtimeExportLine(`Oracle自动生成SSH私钥(${instanceId}):\n${generatedPrivateKey}`);
+  // 仅在开机成功后将自动探测/生成的资源回灌到当前任务设置（仅回灌原表单留空项）
+  const settingsPatch: Record<string, unknown> = {};
+  if (!input.manualAd && chosenAd) {
+    settingsPatch[MODULE_SETTING_LAUNCH_AD] = chosenAd;
   }
+  if (!input.manualSubnetId && resources.subnetId) {
+    settingsPatch[MODULE_SETTING_LAUNCH_SUBNET_ID] = resources.subnetId;
+  }
+  if (!input.manualImageId && resources.imageId) {
+    settingsPatch[MODULE_SETTING_LAUNCH_IMAGE_ID] = resources.imageId;
+  }
+  if (!input.sshPublicKey && sshPublicKey) {
+    settingsPatch[MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY] = sshPublicKey;
+  }
+  if (generatedPrivateKey) {
+    settingsPatch[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY] = generatedPrivateKey;
+  }
+  if (Object.keys(settingsPatch).length > 0) {
+    runtimePatchModuleSettings({ set: settingsPatch });
+  }
+
+  const summaryLine = exportLaunchedInstanceInfo(record);
+  runtimeLog('info', summaryLine);
 
   return outcomeComplete(
     { instanceId, publicIp },

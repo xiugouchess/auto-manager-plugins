@@ -14,6 +14,7 @@ import {
 import {
   MODULE_SETTING_CARD_CVN,
   MODULE_SETTING_CARD_NUMBER,
+  MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
   MODULE_SETTING_OCI_PRIVATE_KEY,
   MODULE_SETTING_PASSWORD,
   RUNTIME_STATE_ACCOUNT,
@@ -231,7 +232,13 @@ export function checkEmailVerificationError(text: string): void {
 
 export function redactOracleSecrets(task: TaskLike, rawMessage: string): string {
   let message = String(rawMessage ?? '');
-  for (const key of [MODULE_SETTING_PASSWORD, MODULE_SETTING_CARD_NUMBER, MODULE_SETTING_CARD_CVN, MODULE_SETTING_OCI_PRIVATE_KEY]) {
+  for (const key of [
+    MODULE_SETTING_PASSWORD,
+    MODULE_SETTING_CARD_NUMBER,
+    MODULE_SETTING_CARD_CVN,
+    MODULE_SETTING_OCI_PRIVATE_KEY,
+    MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
+  ]) {
     const secret = moduleString(task, key);
     if (secret !== '') {
       message = message.split(secret).join('[敏感资料]');

@@ -1255,6 +1255,7 @@ export interface RuntimeCapability {
   setPhoneVerification(params?: Record<string, unknown>): null;
   addSummaryCounter(params?: Record<string, unknown>): null;
   saveDebugArtifact(params: { name: string; extension: string; payloadBase64: string }): { fileName: string; scopeId: string; url: string };
+  patchModuleSettings(params: { set?: Record<string, unknown>; delete?: string[] }): Record<string, unknown>;
   waitSignal(params?: Record<string, unknown>): TaskRuntimeSignal;
   stateGet(params?: Record<string, unknown>): RuntimeStateGetResult;
   stateSet(params?: Record<string, unknown>): null;

@@ -186,6 +186,7 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'setPhoneVerification',
     'addSummaryCounter',
     'saveDebugArtifact',
+    'patchModuleSettings',
     'waitSignal',
     'stateGet',
     'stateSet',

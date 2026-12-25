@@ -484,11 +484,11 @@ test('mock capability surface matches the host wire contract', () => {
     return count + countMethods(methods);
   }, 0);
   assert.equal(namespaces.length, 26);
-  assert.equal(capabilityCount, 244);
+  assert.equal(capabilityCount, 245);
   assert.equal('accountPool' in mock.am, true);
 });
 
-test('SDK declarations exactly cover the 26 mock capabilities and 244 methods', () => {
+test('SDK declarations exactly cover the 26 mock capabilities and 245 methods', () => {
   const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
   const source = ts.createSourceFile(
     declarationPath,
@@ -545,18 +545,20 @@ test('SDK declarations exactly cover the 26 mock capabilities and 244 methods', 
   runtimeMethods.delete('log.info');
   runtimeMethods.delete('log.warn');
   runtimeMethods.delete('log.error');
-  assert.equal(declaredMethods.size, 244);
+  assert.equal(declaredMethods.size, 245);
   assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
 
   const dynamicReturns = new Set([
     'persistentData.get',
     'persistentData.update',
+    'runtime.patchModuleSettings',
     'runtime.stepOutputGet',
     'emulator.executeAction',
   ]);
   const expectedDynamicReturns = new Map([
     ['persistentData.get', 'Record<string, unknown>'],
     ['persistentData.update', 'Record<string, unknown>'],
+    ['runtime.patchModuleSettings', 'Record<string, unknown>'],
     ['runtime.stepOutputGet', 'Record<string, unknown> | null'],
     ['emulator.executeAction', 'Record<string, unknown>'],
   ]);

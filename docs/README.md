@@ -7,7 +7,7 @@
 AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 
 - **单文件 IIFE 入口**：TypeScript 源码通过 `esbuild` 打包为平台无关的单文件 `plugin.js`（`target: "es2020"`, `format: "iife"`），注册全局对象 `globalThis.plugin`。
-- **无状态调用约束与上下文边界**：每次钩子调用（`describe`、`executeNode`、`action`、配置钩子、批处理钩子、`onTick`、`onTaskFinished` 等）均视为独立执行，调用时应避免依赖模块级全局变量跨次保存业务状态；跨节点或跨任务状态通过 `runtime.stateGet`/`stateSet`、`state.*`（KV/CAS/锁）、`documents.*` 与 `persistentData.*` 读写。**注意：`runtime.stateGet`/`stateSet`、`runtime.log`、`runtime.saveDebugArtifact` 等 14 项受控 `runtime.*` 能力仅在任务节点 `executeNode` 中可用**；工作台 `action` 与 `onTick`/`onTaskFinished` 必须使用 `state.*` / `documents.*`，共享的协议辅助函数不得隐式调用 `runtime.*`。
+- **无状态调用约束与上下文边界**：每次钩子调用（`describe`、`executeNode`、`action`、配置钩子、批处理钩子、`onTick`、`onTaskFinished` 等）均视为独立执行，调用时应避免依赖模块级全局变量跨次保存业务状态；跨节点或跨任务状态通过 `runtime.stateGet`/`stateSet`、`state.*`（KV/CAS/锁）、`documents.*` 与 `persistentData.*` 读写。**注意：`runtime.stateGet`/`stateSet`、`runtime.log`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings` 等 15 项受控 `runtime.*` 能力仅在任务节点 `executeNode` 中可用**；工作台 `action` 与 `onTick`/`onTaskFinished` 必须使用 `state.*` / `documents.*`，共享的协议辅助函数不得隐式调用 `runtime.*`。
 - **能力授权模型（Capabilities Model）**：
   - **受控命名空间（20 个）**（`http`、`browser`、`controlNodes`、`protocol`、`proxy`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`）：必须在 `manifest.json` 的 `capabilities` 数组中显式声明，未声明时宿主机直接返回 `CAPABILITY_DENIED`。其中 **`runtime.log`（含 `am.log.*`）及除 `now`/`sleep`/`readAsset` 外的全部 `runtime.*` 能力均要求声明 `"runtime"`**；**`fs.*` 宿主机落盘能力仅限管理员全局插件调用**（普通用户与个人插件一律在网关层硬返 `FORBIDDEN`，普通用户交付文件应走流式传输，调试产物使用 `runtime.saveDebugArtifact`）。
   - **默认开放工具能力（6 个命名空间 + 3 项 `runtime` 方法）**：仅 `crypto.*`、`compress.*`、`blob.*`、`html.*`、`domain.*`、`sandbox.eval` 六大命名空间以及 `runtime.now`、`runtime.sleep`、`runtime.readAsset` 三项运行时方法默认开放，无需在 `manifest.capabilities` 中声明即可直接调用。
@@ -29,7 +29,7 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 
 ### 主机能力 API 参考
 
-全部 26 个命名空间、244 项主机能力按类别收录在以下 4 份参考手册中：
+全部 26 个命名空间、245 项主机能力按类别收录在以下 4 份参考手册中：
 9. [核心运行时、存储与落盘 API](api-reference/core-and-storage.md) — `runtime` (17)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
 10. [网络、浏览器与会话 API](api-reference/network-and-browser.md) — `http` (1)、`protocol` (5)、`proxy` (10)、`browser` (64)、`controlNodes` (12)、`webSession` (10)。
 11. [业务资源与自动化设备 API](api-reference/resources.md) — `accountPool` (27)、`mail` (2)、`sms` (5)、`totp` (1)、`captchaVlm` (4)、`emulator` (31)、`nexbrowser` (4)、`whatsapp` (5)。

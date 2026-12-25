@@ -51,7 +51,7 @@
 | 钩子类型 | 可用能力 | 不可用（调用即报 `CAPABILITY_UNAVAILABLE`） |
 |----------|----------|----------------------------------------------|
 | `executeNode`（任务节点） | 全部已声明受控能力（含 `runtime.*`、`browser.*`、`controlNodes.*`、`persistentData.*` 等）+ 全部默认开放能力 | 宿主机未配置的外部服务（如未配 SMS/VLM） |
-| `action`（工作台动作）、`onTick`、`onTaskFinished` | `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）+ 默认开放能力（`runtime.now`/`sleep`/`readAsset`、`crypto.*` 等） | 任务运行态专属能力：`runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`/`exportLine`/`reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stepOutputGet`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
+| `action`（工作台动作）、`onTick`、`onTaskFinished` | `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）+ 默认开放能力（`runtime.now`/`sleep`/`readAsset`、`crypto.*` 等） | 任务运行态专属能力：`runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`/`exportLine`/`reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stepOutputGet`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
 | `describe` / 配置钩子（`defaultConfig` 等） | 仅纯计算与默认开放工具能力 | 领域与任务运行时能力 |
 
 - **排查与修正**：
@@ -121,7 +121,7 @@
 
 ## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（26 个宿主命名空间，244 项能力）与 `TaskNodeRegistration.capabilities`（10 个工作流运行时能力）**：
+- **区分 `manifest.capabilities`（26 个宿主命名空间，245 项能力）与 `TaskNodeRegistration.capabilities`（10 个工作流运行时能力）**：
   - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 26 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 20 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **10 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。

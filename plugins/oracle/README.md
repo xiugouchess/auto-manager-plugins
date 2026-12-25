@@ -127,17 +127,17 @@ Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: tru
 ### 4.1 特点与边界
 
 - **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession。
-- **一键填写（`quickFillId: "oci_config"`）**：粘贴标准 OCI `[DEFAULT]` INI 配置片段自动识别填充 `user`、`fingerprint`、`tenancy`、`region`（及可选 `compartment_id`），再手动输入无密码 PEM 私钥（多行遮罩输入 `controlType: "secret"` + `meta.multiline: true`）。
-- **机型与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，支持 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），引导卷硬盘支持 47–200 GB（默认 47 GB）。
-- **资源探测与持久化缓存**：留空 AD / 子网 / 镜像时首次运行自动探测首个公网子网、全部 AD 与匹配架构/系统的最新官方镜像，按配置指纹缓存在任务 `PersistentData`（`oracle.launch.cachedResources`），后续每分钟定时重试直接复用缓存，不重复查询远端；遇 OCI 404 时自动失效缓存以便下次重查。
-- **本地开机记录短路与重置**：开机成功后将实例 ID、区域、AD、规格、公网 IP（尽力查询）及自动生成的 OpenSSH Ed25519 密钥对写入任务 `PersistentData`（`oracle.launch.launchedInstance`）并通过 `exportLine` 导出；后续运行由首节点本地读记录直接发出 `already_launched` 信号跳过代理与远端请求。点击任务「重置」触发 `resetTaskState` 清理本任务开机记录与资源缓存。
+- **一键填写（`quickFillId: "oci_config"`）**：粘贴标准 OCI `[DEFAULT]` INI 配置片段自动识别填充 `user`、`fingerprint`、`tenancy`、`region`（及可选 `compartment_id`），再手动输入无密码 PEM 私钥（多行明文 `textarea` + `splitMode: "raw"`，方便直接粘贴、查看与复制；报错日志中仍自动脱敏）。
+- **机型、系统与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，支持 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），默认系统镜像为 **Ubuntu 24.04 Minimal**（同时提供 Ubuntu 24.04、Ubuntu 22.04 Minimal、Ubuntu 22.04、Oracle Linux 9/8、Debian 12），引导卷硬盘支持 47–200 GB（默认 47 GB）。
+- **资源探测与持久化缓存（防刷接口）**：留空 AD / 子网 / 镜像时首次运行自动探测首个公网子网、全部 AD 与严格匹配标准/Minimal 变体及架构的最新官方镜像，按配置指纹缓存在任务 `PersistentData`（`oracle.launch.cachedResources`），后续定时重试（含库存不足 `500`、限流 `429`、配额上限 `LimitExceeded`）一直复用缓存，零远端探测；仅当命中本地缓存后发生资源类报错（HTTP `404` 或涉及子网/镜像/可用区的 `400`）时才重新探测一次——若探测结果变化则当轮立即用新资源重试一次开机，若结果未变化或仍在 10 分钟重查冷却期内则直接报错并保留缓存冷却，严防死循环与高频刷接口。
+- **仅开机成功回灌设置 + 本地记录短路跳过**：失败或重试期间不改写任务设置；仅在开机成功后，才将原表单留空且自动探测/生成的可用区 AD、子网 OCID、镜像 OCID 与自动生成的 OpenSSH Ed25519 公私钥通过 `runtime.patchModuleSettings` 回灌至当前任务自身设置（`launchSshPrivateKey` 为多行明文 `textarea`，便于随时在任务设置中直接查看与复制），同时写入任务 `PersistentData`（`oracle.launch.launchedInstance`）并经 `exportLine` 导出；后续运行由首节点本地读记录直接发出 `already_launched` 信号跳过代理与远端请求，并同步重导实例摘要与自动生成的 SSH 密钥（防止 20 条运行日志会话轮转后丢失）。点击任务「重置」触发 `resetTaskState` 清理本任务开机记录与资源缓存。
 
 ### 4.2 节点清单（5 个）
 
 | 节点 ID (`node.id`) | 处理器 | 依赖能力 | 说明 |
 | --- | --- | --- | --- |
-| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即发 `already_launched` 跳至收尾），否则校验 OCI 凭据与规格参数 |
+| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即重导实例/SSH 信息并发 `already_launched` 跳至收尾），否则校验 OCI 凭据与规格参数 |
 | `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请代理并记录运行代理 |
-| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘 |
-| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对），失败返回 `failed`，成功落盘并导出 |
+| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存（不回灌设置） |
+| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对），失败返回 `failed` 且不回灌设置；成功后落盘、按需回灌任务设置并导出 |
 | `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约、清理临时状态并输出最终统计码（`success` / `already_launched` / `failure`） |
