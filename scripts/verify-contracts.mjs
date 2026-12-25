@@ -437,6 +437,21 @@ async function main() {
         }
       }
 
+      const seenQuickFillIds = new Set();
+      for (const sec of Array.isArray(wf.settingsSchema) ? wf.settingsSchema : []) {
+        for (const qf of Array.isArray(sec?.quickFills) ? sec.quickFills : []) {
+          const qfId = typeof qf?.id === 'string' ? qf.id.trim() : '';
+          const qfLabel = typeof qf?.label === 'string' ? qf.label.trim() : '';
+          if (!qfId) fail(`${wfLabel} settingsSchema section "${sec?.id ?? ''}" declares quickFill without id`);
+          else if (seenQuickFillIds.has(qfId)) fail(`${wfLabel} duplicate quickFill id "${qfId}"`);
+          else seenQuickFillIds.add(qfId);
+          if (!qfLabel) fail(`${wfLabel} quickFill "${qfId}" missing label`);
+        }
+      }
+      if (seenQuickFillIds.size > 0 && typeof plugin.quickFill !== 'function') {
+        fail(`${wfLabel} declares quickFills but plugin does not implement quickFill()`);
+      }
+
       // inputMapping
       for (const s of stepNodes) {
         if (!s.inputMapping || typeof s.inputMapping !== 'object') continue;

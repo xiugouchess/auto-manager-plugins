@@ -321,11 +321,12 @@ export const helloDemoPlugin = registerPlugin({
 | `settingConfigValues(req)` | 根据当前配置读取设置表单字段值时触发 | `{ module, config, key }` -> `{ values: unknown[], handled: boolean }` |
 | `runtimeRequirements(req)` | 按当前配置动态解析运行前置依赖时触发 | `{ module, config }` -> `{ requirements: RuntimeRequirements, handled: boolean }` |
 | `settingOptions(req)` | 表单下拉框触发未内置的自定义 `optionsSource` 时调用 | `{ module, config, item }` -> `{ options: SettingOption[], handled: boolean }` |
+| `quickFill(req)` | 表单分区声明 `quickFills` 且用户提交粘贴文本时调用，用于解析并批量回填草稿字段 | `{ module, workflow, quickFillId, text, config }` -> `{ values: Record<string, unknown>, handled?: boolean }` |
 | `mergeAccountField(req)` | 在 `describe().accountFields` 声明 `hasMerge: true` 且需增量合并侧载字段时触发 | `{ pool, pluginId, key, current, incoming }` -> `{ value: unknown }` |
 | `preflightBatchAccounts(req)` | 手动批量输入账号在启动或预览前预检时触发 | `{ module, config, rawLines }` -> `{ result: BatchAccountPreflightResult, handled: boolean }` |
 | `classifyBatchResume(req)` | 任务开启 `account.batchResumeEnabled` 并重跑时判定已完成/跳过迭代 | `{ iteration }` -> `{ skip: boolean }` |
 | `classifyFailureSnapshot(req)` | 节点失败时决定是否跳过失败 HTML 快照采集 | `{ task, nodeId, outcome }` -> `{ skip: boolean }` |
-| `resetTaskState(req)` | 任务点击「重置」动作时触发，用于清理插件侧载过程状态 | `{ task }` -> `{}` 或 `void` |
+| `resetTaskState(req)` | 任务点击「重置」动作时触发，支持通过 `am.persistentData.get/update` 清理本任务持久状态（需声明 `persistentData` 能力） | `{ task }` -> `{}` 或 `void` |
 | `onTick(req)` | `manifest.hooks.tickIntervalSeconds > 0` 时周期调用；返回 `{ sleep: true }` 进入休眠 | `{}` -> `void \| { sleep?: boolean }` |
 | `onTaskFinished(req)` | `manifest.hooks.onTaskFinished === true` 时在任务结束时调用 | `{ task }` -> `{}` 或 `void` |
 

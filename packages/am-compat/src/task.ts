@@ -185,6 +185,16 @@ export interface TaskSettingItem {
   meta?: Record<string, unknown>;
 }
 
+export interface TaskSettingQuickFill {
+  id: string;
+  label: string;
+  title?: string;
+  placeholder?: string;
+  submitLabel?: string;
+  visibility?: TaskVisibility;
+  row?: number;
+}
+
 export interface TaskSettingSection {
   id: string;
   label: string;
@@ -195,6 +205,7 @@ export interface TaskSettingSection {
   visibility?: TaskVisibility;
   layout?: string;
   items: TaskSettingItem[];
+  quickFills?: TaskSettingQuickFill[];
 }
 
 export interface TaskRuntimeConfig {
@@ -359,6 +370,7 @@ export function settingsSection(input: {
   visibility?: TaskVisibility;
   layout?: string;
   items?: TaskSettingItem[];
+  quickFills?: TaskSettingQuickFill[];
 }): TaskSettingSection {
   const section: TaskSettingSection = {
     id: input.id,
@@ -371,6 +383,7 @@ export function settingsSection(input: {
   if (input.proxySettingsMode !== undefined) section.proxySettingsMode = input.proxySettingsMode;
   if (input.visibility !== undefined) section.visibility = cloneConfigValue(input.visibility);
   if (input.layout !== undefined) section.layout = input.layout;
+  if (input.quickFills !== undefined) section.quickFills = cloneConfigValue(input.quickFills);
   return section;
 }
 

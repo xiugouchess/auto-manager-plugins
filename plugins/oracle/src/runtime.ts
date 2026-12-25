@@ -14,10 +14,14 @@ import {
 import {
   MODULE_SETTING_CARD_CVN,
   MODULE_SETTING_CARD_NUMBER,
+  MODULE_SETTING_OCI_PRIVATE_KEY,
   MODULE_SETTING_PASSWORD,
   RUNTIME_STATE_ACCOUNT,
   RUNTIME_STATE_BROWSER_NODE,
   RUNTIME_STATE_FAILURE,
+  RUNTIME_STATE_LAUNCH_ALREADY_DONE,
+  RUNTIME_STATE_LAUNCH_RESOURCES,
+  RUNTIME_STATE_LAUNCH_SUCCEEDED,
   RUNTIME_STATE_PAYMENT_SUBMITTED,
   RUNTIME_STATE_PAYMENT_VERIFIED,
   RUNTIME_STATE_PROXY,
@@ -39,6 +43,7 @@ export interface TaskLike {
   batchAccount?: unknown;
   moduleId?: string;
   config?: Record<string, unknown>;
+  lastProxy?: { source?: string; identity?: string };
 }
 
 export interface OracleControlNode extends ControlNode {
@@ -110,6 +115,9 @@ export function clearRuntimeResources(): void {
     RUNTIME_STATE_ACCOUNT,
     RUNTIME_STATE_PROXY,
     RUNTIME_STATE_BROWSER_NODE,
+    RUNTIME_STATE_LAUNCH_ALREADY_DONE,
+    RUNTIME_STATE_LAUNCH_RESOURCES,
+    RUNTIME_STATE_LAUNCH_SUCCEEDED,
   ]) {
     runtimeStateSet(key, '');
   }
@@ -155,6 +163,14 @@ export function moduleString(task: TaskLike, key: string): string {
   const mod = task.config?.module as Record<string, unknown> | undefined;
   const val = mod?.[key];
   return typeof val === 'string' ? val.trim() : '';
+}
+
+export function moduleNumber(task: TaskLike, key: string): number {
+  const mod = task.config?.module as Record<string, unknown> | undefined;
+  const val = mod?.[key];
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string' && val.trim() !== '') return Number(val.trim());
+  return Number.NaN;
 }
 
 export function isSignupOrigin(rawUrl: string): boolean {
@@ -215,7 +231,7 @@ export function checkEmailVerificationError(text: string): void {
 
 export function redactOracleSecrets(task: TaskLike, rawMessage: string): string {
   let message = String(rawMessage ?? '');
-  for (const key of [MODULE_SETTING_PASSWORD, MODULE_SETTING_CARD_NUMBER, MODULE_SETTING_CARD_CVN]) {
+  for (const key of [MODULE_SETTING_PASSWORD, MODULE_SETTING_CARD_NUMBER, MODULE_SETTING_CARD_CVN, MODULE_SETTING_OCI_PRIVATE_KEY]) {
     const secret = moduleString(task, key);
     if (secret !== '') {
       message = message.split(secret).join('[敏感资料]');

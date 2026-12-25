@@ -1,13 +1,15 @@
-import { registerPlugin } from '@am/sdk';
+import { registerPlugin, type QuickFillRequest } from '@am/sdk';
 import {
   defaultConfig,
   describe,
   normalizeConfig,
+  quickFill,
   runtimeRequirements,
   settingConfigValues,
   validateConfig,
 } from './config.ts';
 import { executeNode } from './handlers.ts';
+import { resetLaunchTaskState } from './launch.ts';
 
 export const oraclePlugin = registerPlugin({
   describe() {
@@ -33,6 +35,12 @@ export const oraclePlugin = registerPlugin({
     const payload = (req as { config?: unknown } | undefined)?.config;
     return runtimeRequirements(payload);
   },
+  quickFill(req) {
+    return quickFill(req as QuickFillRequest);
+  },
+  resetTaskState() {
+    return resetLaunchTaskState();
+  },
   executeNode(req) {
     return executeNode(req);
   },
@@ -45,4 +53,8 @@ export * from './runtime.ts';
 export * from './email.ts';
 export * from './forms.ts';
 export * from './payment.ts';
+export * from './oci_config_parser.ts';
+export * from './ssh_key.ts';
+export * from './oci_client.ts';
+export * from './launch.ts';
 export * from './handlers.ts';

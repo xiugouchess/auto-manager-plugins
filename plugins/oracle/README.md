@@ -1,6 +1,8 @@
 # Oracle 插件
 
-Oracle 插件实现 Oracle Cloud（`signup.cloud.oracle.com`）云账号注册的完整浏览器自动化流程，覆盖身份录入、hCaptcha 人机验证、验证邮件链接提取与访问、主区域与地址选择、CyberSource 信用卡验证、结果页稳定性判定及人工复核等待。
+Oracle 插件包含两个工作流：
+1. `registration`（注册）：Oracle Cloud（`signup.cloud.oracle.com`）云账号注册的浏览器自动化流程。
+2. `launch_instance`（实例开机）：Oracle Cloud 免费实例（AMD `VM.Standard.E2.1.Micro` / ARM `VM.Standard.A1.Flex`）纯 API 自动开机工作流，支持一键填写 OCI `[DEFAULT]` 配置片段、多行遮罩私钥输入、代理池接入、区域资源（AD / 公网子网 / 镜像）持久化缓存、开机成功后本地记录短路跳过及任务重置清理。
 
 ---
 
@@ -13,11 +15,11 @@ Oracle 插件实现 Oracle Cloud（`signup.cloud.oracle.com`）云账号注册�
 | 模块 ID（`moduleId`） | `oracle` |
 | 任务类型 ID（`taskType`） | `oracle` |
 | 默认工作流（`defaultWorkflow`） | `registration` |
-| 执行方式（`executionKind`） | `browser` |
-| 会话持久化模式 | 支持 `task`、`account`，默认 `task` |
-| 支持账号池（7 个） | `outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud` |
+| 工作流清单 | `registration`（`browser`）、`launch_instance`（`api`） |
+| 会话持久化模式（仅 `registration`） | 支持 `task`、`account`，默认 `task` |
+| 支持账号池（仅 `registration`，7 个） | `outlook`、`outlook_alias`、`qq`、`qq_alias`、`google`、`cloudflare`、`icloud` |
 | 账号侧载字段 | 无 |
-| 声明能力（`manifest.capabilities`） | `browser`、`controlNodes`、`accountPool`、`mail`、`proxy`、`webSession`、`runtime` |
+| 声明能力（`manifest.capabilities`） | `http`、`browser`、`controlNodes`、`accountPool`、`mail`、`proxy`、`webSession`、`persistentData`、`runtime` |
 
 ### 1.2 工作流与 17 个节点清单
 
@@ -117,3 +119,25 @@ Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: tru
 | `check-result` | `oracle.registration.check_result` | `browser` | `possible_success` / `email_verification_failed` / `registration_rejected` / `failed` |
 | `wait-for-inspection` | `oracle.registration.wait_for_inspection` | `browser` | 持续保持现场直至故障或人工停止 |
 | `complete` | `oracle.registration.complete` | `account_pool`, `browser`, `proxy`, `web_session` | 终态 `complete`（失败时 `resultCode: "failure"`） |
+
+---
+
+## 4. 实例开机工作流（`launch_instance`）
+
+### 4.1 特点与边界
+
+- **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession。
+- **一键填写（`quickFillId: "oci_config"`）**：粘贴标准 OCI `[DEFAULT]` INI 配置片段自动识别填充 `user`、`fingerprint`、`tenancy`、`region`（及可选 `compartment_id`），再手动输入无密码 PEM 私钥（多行遮罩输入 `controlType: "secret"` + `meta.multiline: true`）。
+- **机型与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，支持 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），引导卷硬盘支持 47–200 GB（默认 47 GB）。
+- **资源探测与持久化缓存**：留空 AD / 子网 / 镜像时首次运行自动探测首个公网子网、全部 AD 与匹配架构/系统的最新官方镜像，按配置指纹缓存在任务 `PersistentData`（`oracle.launch.cachedResources`），后续每分钟定时重试直接复用缓存，不重复查询远端；遇 OCI 404 时自动失效缓存以便下次重查。
+- **本地开机记录短路与重置**：开机成功后将实例 ID、区域、AD、规格、公网 IP（尽力查询）及自动生成的 OpenSSH Ed25519 密钥对写入任务 `PersistentData`（`oracle.launch.launchedInstance`）并通过 `exportLine` 导出；后续运行由首节点本地读记录直接发出 `already_launched` 信号跳过代理与远端请求。点击任务「重置」触发 `resetTaskState` 清理本任务开机记录与资源缓存。
+
+### 4.2 节点清单（5 个）
+
+| 节点 ID (`node.id`) | 处理器 | 依赖能力 | 说明 |
+| --- | --- | --- | --- |
+| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即发 `already_launched` 跳至收尾），否则校验 OCI 凭据与规格参数 |
+| `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请代理并记录运行代理 |
+| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘 |
+| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对），失败返回 `failed`，成功落盘并导出 |
+| `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约、清理临时状态并输出最终统计码（`success` / `already_launched` / `failure`） |

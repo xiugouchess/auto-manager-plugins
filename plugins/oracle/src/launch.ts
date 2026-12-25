@@ -1,0 +1,850 @@
+import { AmError, NodeOutcome, outcomeComplete, outcomeFailed, outcomeSignal } from '@am/sdk';
+import {
+  buildProxyRequest as buildCommonProxyRequest,
+  configHelpers,
+  persistentDataGet,
+  persistentDataUpdate,
+  proxyReleaseLease,
+  proxyReleaseTask,
+  proxyReportResult,
+  proxyResolveBrowser,
+  runtimeExportLine,
+  runtimeLog,
+  runtimeNow,
+  runtimeSetLastProxy,
+  runtimeSetRunProxy,
+  runtimeSleep,
+} from '@am/compat';
+import {
+  LAUNCH_MAX_ARM_MEMORY_GB,
+  LAUNCH_MAX_ARM_OCPUS,
+  LAUNCH_MAX_BOOT_VOLUME_GB,
+  LAUNCH_MIN_ARM_MEMORY_GB,
+  LAUNCH_MIN_ARM_OCPUS,
+  LAUNCH_MIN_BOOT_VOLUME_GB,
+  LAUNCH_OS_DEBIAN_12,
+  LAUNCH_OS_ORACLE_LINUX_8,
+  LAUNCH_OS_ORACLE_LINUX_9,
+  LAUNCH_OS_UBUNTU_22_04,
+  LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_SHAPE_TYPE_AMD,
+  LAUNCH_SHAPE_TYPE_ARM,
+  MODULE_SETTING_LAUNCH_AD,
+  MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB,
+  MODULE_SETTING_LAUNCH_DISPLAY_NAME,
+  MODULE_SETTING_LAUNCH_IMAGE_ID,
+  MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_OCPUS,
+  MODULE_SETTING_LAUNCH_OS_PRESET,
+  MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
+  MODULE_SETTING_LAUNCH_SUBNET_ID,
+  MODULE_SETTING_OCI_COMPARTMENT_ID,
+  MODULE_SETTING_OCI_FINGERPRINT,
+  MODULE_SETTING_OCI_PRIVATE_KEY,
+  MODULE_SETTING_OCI_REGION,
+  MODULE_SETTING_OCI_TENANCY,
+  MODULE_SETTING_OCI_USER,
+  OCI_SHAPE_AMD_FREE,
+  OCI_SHAPE_ARM_FREE,
+  PERSISTENT_KEY_CACHED_RESOURCES,
+  PERSISTENT_KEY_LAUNCHED_INSTANCE,
+  RESULT_CODE_ALREADY_LAUNCHED,
+  RUNTIME_STATE_FAILURE,
+  RUNTIME_STATE_LAUNCH_ALREADY_DONE,
+  RUNTIME_STATE_LAUNCH_RESOURCES,
+  RUNTIME_STATE_LAUNCH_SUCCEEDED,
+  RUNTIME_STATE_PROXY,
+  SIGNAL_ALREADY_LAUNCHED,
+} from './contract.ts';
+import { OciApiError, OciCredentials, normalizePrivateKeyPem, ociRequest } from './oci_client.ts';
+import {
+  ProxyBinding,
+  TaskLike,
+  clearRuntimeResources,
+  errorMessageOf,
+  loadRuntimeProxy,
+  moduleNumber,
+  moduleString,
+  parentTaskId,
+  saveRuntimeProxy,
+  stateGet,
+  stateSet,
+  taskExecutionId,
+  taskWorkerId,
+} from './runtime.ts';
+import { generateOpenSshEd25519KeyPair } from './ssh_key.ts';
+
+export interface OsPresetSpec {
+  id: string;
+  label: string;
+  operatingSystem: string;
+  operatingSystemVersion: string;
+  sshUsername: string;
+}
+
+export const LAUNCH_OS_PRESETS: ReadonlyArray<OsPresetSpec> = [
+  {
+    id: LAUNCH_OS_UBUNTU_24_04,
+    label: 'Ubuntu 24.04',
+    operatingSystem: 'Canonical Ubuntu',
+    operatingSystemVersion: '24.04',
+    sshUsername: 'ubuntu',
+  },
+  {
+    id: LAUNCH_OS_UBUNTU_22_04,
+    label: 'Ubuntu 22.04',
+    operatingSystem: 'Canonical Ubuntu',
+    operatingSystemVersion: '22.04',
+    sshUsername: 'ubuntu',
+  },
+  {
+    id: LAUNCH_OS_ORACLE_LINUX_9,
+    label: 'Oracle Linux 9',
+    operatingSystem: 'Oracle Linux',
+    operatingSystemVersion: '9',
+    sshUsername: 'opc',
+  },
+  {
+    id: LAUNCH_OS_ORACLE_LINUX_8,
+    label: 'Oracle Linux 8',
+    operatingSystem: 'Oracle Linux',
+    operatingSystemVersion: '8',
+    sshUsername: 'opc',
+  },
+  {
+    id: LAUNCH_OS_DEBIAN_12,
+    label: 'Debian 12',
+    operatingSystem: 'Debian',
+    operatingSystemVersion: '12',
+    sshUsername: 'debian',
+  },
+];
+
+export interface ValidatedLaunchInput {
+  credentials: OciCredentials;
+  shapeType: 'arm' | 'amd';
+  shape: string;
+  ocpus?: number;
+  memoryInGBs?: number;
+  bootVolumeSizeInGBs: number;
+  osPreset: OsPresetSpec;
+  displayName: string;
+  manualAd: string;
+  manualSubnetId: string;
+  manualImageId: string;
+  sshPublicKey: string;
+}
+
+export interface CachedLaunchResources {
+  fingerprint: string;
+  availabilityDomains: string[];
+  subnetId: string;
+  imageId: string;
+  imageName: string;
+  cachedAt: number;
+}
+
+export interface LaunchedInstanceRecord {
+  launched: true;
+  instanceId: string;
+  displayName: string;
+  region: string;
+  availabilityDomain: string;
+  shape: string;
+  ocpus?: number;
+  memoryInGBs?: number;
+  bootVolumeSizeInGBs: number;
+  publicIp?: string;
+  imageId: string;
+  imageName?: string;
+  subnetId: string;
+  sshUsername: string;
+  sshPublicKey: string;
+  sshPrivateKey?: string;
+  launchedAt: number;
+}
+
+export function resolveOsPreset(presetId: string): OsPresetSpec | undefined {
+  return LAUNCH_OS_PRESETS.find((item) => item.id === presetId);
+}
+
+export function readLaunchedInstanceRecord(pd: Record<string, unknown> | undefined | null): LaunchedInstanceRecord | null {
+  const raw = pd?.[PERSISTENT_KEY_LAUNCHED_INSTANCE];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.launched !== true || typeof obj.instanceId !== 'string' || obj.instanceId.trim() === '') {
+    return null;
+  }
+  return obj as unknown as LaunchedInstanceRecord;
+}
+
+export function readCachedLaunchResources(pd: Record<string, unknown> | undefined | null): CachedLaunchResources | null {
+  const raw = pd?.[PERSISTENT_KEY_CACHED_RESOURCES];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const ads = Array.isArray(obj.availabilityDomains)
+    ? obj.availabilityDomains.map((v) => String(v ?? '').trim()).filter(Boolean)
+    : [];
+  const fingerprint = typeof obj.fingerprint === 'string' ? obj.fingerprint.trim() : '';
+  const subnetId = typeof obj.subnetId === 'string' ? obj.subnetId.trim() : '';
+  const imageId = typeof obj.imageId === 'string' ? obj.imageId.trim() : '';
+  if (!fingerprint || ads.length === 0 || !subnetId || !imageId) {
+    return null;
+  }
+  return {
+    fingerprint,
+    availabilityDomains: ads,
+    subnetId,
+    imageId,
+    imageName: typeof obj.imageName === 'string' ? obj.imageName.trim() : '',
+    cachedAt: Number(obj.cachedAt ?? 0) || 0,
+  };
+}
+
+export function computeLaunchResourceFingerprint(input: ValidatedLaunchInput): string {
+  const payload = JSON.stringify({
+    tenancy: input.credentials.tenancy,
+    compartmentId: input.credentials.compartmentId,
+    region: input.credentials.region,
+    shape: input.shape,
+    osPreset: input.osPreset.id,
+    manualAd: input.manualAd,
+    manualSubnetId: input.manualSubnetId,
+    manualImageId: input.manualImageId,
+  });
+  return am.crypto.hash({ algorithm: 'sha256', data: payload, outputEncoding: 'hex' }).digest;
+}
+
+function isValidOpenSshPublicKey(key: string): boolean {
+  const firstLine = key.split(/\r?\n/)[0]?.trim() ?? '';
+  return /^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/=]+/.test(
+    firstLine,
+  );
+}
+
+export function validateLaunchInput(task: TaskLike): ValidatedLaunchInput {
+  const user = moduleString(task, MODULE_SETTING_OCI_USER);
+  if (!user) throw new AmError('MISSING_INPUT', '请填写 Oracle 用户 OCID（user）');
+
+  const fingerprint = moduleString(task, MODULE_SETTING_OCI_FINGERPRINT);
+  if (!fingerprint) throw new AmError('MISSING_INPUT', '请填写 Oracle API 密钥指纹（fingerprint）');
+
+  const tenancy = moduleString(task, MODULE_SETTING_OCI_TENANCY);
+  if (!tenancy) throw new AmError('MISSING_INPUT', '请填写 Oracle 租户 OCID（tenancy）');
+
+  const region = moduleString(task, MODULE_SETTING_OCI_REGION).toLowerCase();
+  if (!region) throw new AmError('MISSING_INPUT', '请填写 Oracle 区域（region，如 us-sanjose-1）');
+  if (!/^[a-z0-9-]+$/.test(region)) {
+    throw new AmError('INVALID_REGION', `Oracle 区域格式无效: ${region}`);
+  }
+
+  const privateKeyPem = normalizePrivateKeyPem(moduleString(task, MODULE_SETTING_OCI_PRIVATE_KEY));
+  const compartmentId = moduleString(task, MODULE_SETTING_OCI_COMPARTMENT_ID) || tenancy;
+
+  const shapeTypeRaw = moduleString(task, MODULE_SETTING_LAUNCH_SHAPE_TYPE).toLowerCase();
+  if (shapeTypeRaw !== LAUNCH_SHAPE_TYPE_ARM && shapeTypeRaw !== LAUNCH_SHAPE_TYPE_AMD) {
+    throw new AmError('INVALID_SHAPE_TYPE', `不支持的实例机型类型: ${shapeTypeRaw || '(空)'}`);
+  }
+  const shapeType = shapeTypeRaw as 'arm' | 'amd';
+  const shape = shapeType === LAUNCH_SHAPE_TYPE_ARM ? OCI_SHAPE_ARM_FREE : OCI_SHAPE_AMD_FREE;
+
+  let ocpus: number | undefined;
+  let memoryInGBs: number | undefined;
+  if (shapeType === LAUNCH_SHAPE_TYPE_ARM) {
+    const rawOcpus = moduleNumber(task, MODULE_SETTING_LAUNCH_OCPUS);
+    if (!Number.isInteger(rawOcpus) || rawOcpus < LAUNCH_MIN_ARM_OCPUS || rawOcpus > LAUNCH_MAX_ARM_OCPUS) {
+      throw new AmError(
+        'INVALID_ARM_OCPUS',
+        `ARM 免费机型核心数必须为 ${LAUNCH_MIN_ARM_OCPUS}–${LAUNCH_MAX_ARM_OCPUS} 之间的整数`,
+      );
+    }
+    const rawMem = moduleNumber(task, MODULE_SETTING_LAUNCH_MEMORY_GB);
+    if (!Number.isInteger(rawMem) || rawMem < LAUNCH_MIN_ARM_MEMORY_GB || rawMem > LAUNCH_MAX_ARM_MEMORY_GB) {
+      throw new AmError(
+        'INVALID_ARM_MEMORY',
+        `ARM 免费机型内存必须为 ${LAUNCH_MIN_ARM_MEMORY_GB}–${LAUNCH_MAX_ARM_MEMORY_GB} GB 之间的整数`,
+      );
+    }
+    ocpus = rawOcpus;
+    memoryInGBs = rawMem;
+  }
+
+  const bootVolumeSizeInGBs = moduleNumber(task, MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB);
+  if (
+    !Number.isInteger(bootVolumeSizeInGBs) ||
+    bootVolumeSizeInGBs < LAUNCH_MIN_BOOT_VOLUME_GB ||
+    bootVolumeSizeInGBs > LAUNCH_MAX_BOOT_VOLUME_GB
+  ) {
+    throw new AmError(
+      'INVALID_BOOT_VOLUME',
+      `引导卷硬盘大小必须为 ${LAUNCH_MIN_BOOT_VOLUME_GB}–${LAUNCH_MAX_BOOT_VOLUME_GB} GB 之间的整数`,
+    );
+  }
+
+  const osPresetId = moduleString(task, MODULE_SETTING_LAUNCH_OS_PRESET);
+  const osPreset = resolveOsPreset(osPresetId);
+  if (!osPreset) {
+    throw new AmError('INVALID_OS_PRESET', `不支持的系统镜像预设: ${osPresetId || '(空)'}`);
+  }
+
+  const manualAd = moduleString(task, MODULE_SETTING_LAUNCH_AD);
+  const manualSubnetId = moduleString(task, MODULE_SETTING_LAUNCH_SUBNET_ID);
+  const manualImageId = moduleString(task, MODULE_SETTING_LAUNCH_IMAGE_ID);
+  const sshPublicKey = moduleString(task, MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY);
+  if (sshPublicKey !== '' && !isValidOpenSshPublicKey(sshPublicKey)) {
+    throw new AmError('INVALID_SSH_PUBLIC_KEY', 'SSH 公钥格式无效，需以 ssh-ed25519 / ssh-rsa / ecdsa-sha2- 开头');
+  }
+
+  const customName = moduleString(task, MODULE_SETTING_LAUNCH_DISPLAY_NAME);
+  const defaultName =
+    shapeType === LAUNCH_SHAPE_TYPE_ARM
+      ? `oracle-arm-${ocpus}c${memoryInGBs}g`
+      : 'oracle-amd-micro';
+
+  return {
+    credentials: {
+      user,
+      fingerprint,
+      tenancy,
+      region,
+      privateKeyPem,
+      compartmentId,
+    },
+    shapeType,
+    shape,
+    ocpus,
+    memoryInGBs,
+    bootVolumeSizeInGBs,
+    osPreset,
+    displayName: customName || defaultName,
+    manualAd,
+    manualSubnetId,
+    manualImageId,
+    sshPublicKey,
+  };
+}
+
+function saveLaunchResources(res: CachedLaunchResources): void {
+  stateSet(RUNTIME_STATE_LAUNCH_RESOURCES, JSON.stringify(res));
+}
+
+function loadLaunchResources(): CachedLaunchResources | undefined {
+  const raw = stateGet(RUNTIME_STATE_LAUNCH_RESOURCES);
+  if (!raw) return undefined;
+  return JSON.parse(raw) as CachedLaunchResources;
+}
+
+export function executeLaunchInitialize(task: TaskLike): NodeOutcome {
+  clearRuntimeResources();
+
+  const existing = readLaunchedInstanceRecord(persistentDataGet());
+  if (existing) {
+    stateSet(RUNTIME_STATE_LAUNCH_ALREADY_DONE, 'true');
+    const specText =
+      existing.ocpus && existing.memoryInGBs ? ` (${existing.ocpus}C/${existing.memoryInGBs}G)` : '';
+    const ipText = existing.publicIp ? `，公网IP: ${existing.publicIp}` : '';
+    const summary = `已存在本地开机记录，跳过远端开机：实例=${existing.instanceId}，机型=${existing.shape}${specText}，区域=${existing.region}，AD=${existing.availabilityDomain}${ipText}`;
+    runtimeLog('info', summary);
+    return outcomeSignal(
+      SIGNAL_ALREADY_LAUNCHED,
+      { instanceId: existing.instanceId, publicIp: existing.publicIp ?? '' },
+      { resultCode: RESULT_CODE_ALREADY_LAUNCHED, resultMessage: summary },
+    );
+  }
+
+  const input = validateLaunchInput(task);
+  const specText =
+    input.shapeType === LAUNCH_SHAPE_TYPE_ARM
+      ? `${input.shape} (${input.ocpus}C/${input.memoryInGBs}G)`
+      : input.shape;
+  runtimeLog(
+    'info',
+    `初始化 Oracle 开机参数：区域=${input.credentials.region}，机型=${specText}，硬盘=${input.bootVolumeSizeInGBs}GB，系统=${input.osPreset.label}`,
+  );
+  return outcomeComplete();
+}
+
+export function executeLaunchAcquireProxy(task: TaskLike): NodeOutcome {
+  const proxyCfg = (task.config?.proxy as Record<string, unknown> | undefined) ?? {};
+  const proxySource = configHelpers.getString(proxyCfg, 'source', 'none').toLowerCase() || 'none';
+  if (proxySource === 'none') {
+    runtimeLog('info', '代理来源为关闭，使用默认出网通道访问 Oracle API。');
+    return outcomeComplete();
+  }
+
+  const workerId = taskWorkerId(task);
+  const pId = parentTaskId(task) || workerId;
+  const execId = taskExecutionId(task);
+  const req = buildCommonProxyRequest({
+    taskId: workerId,
+    parentTaskId: pId,
+    workerId,
+    runId: execId,
+    allocationScope: pId,
+    proxyConfig: proxyCfg,
+    lastProxy: task.lastProxy ?? null,
+  });
+  const binding = proxyResolveBrowser(req) as ProxyBinding;
+  if (!binding.enabled) {
+    throw new AmError('MISSING_PROXY', 'Oracle 开机未获取到可用代理');
+  }
+  saveRuntimeProxy(binding);
+  runtimeSetRunProxy(binding as Record<string, unknown>);
+  return outcomeComplete();
+}
+
+interface OciAvailabilityDomainItem {
+  name?: string;
+}
+
+interface OciSubnetItem {
+  id?: string;
+  displayName?: string;
+  lifecycleState?: string;
+  prohibitPublicIpOnVnic?: boolean;
+}
+
+interface OciImageItem {
+  id?: string;
+  displayName?: string;
+  operatingSystem?: string;
+  operatingSystemVersion?: string;
+  lifecycleState?: string;
+}
+
+export function selectPublicSubnet(subnets: OciSubnetItem[]): OciSubnetItem | undefined {
+  const candidates = subnets.filter((item) => {
+    if (!item?.id) return false;
+    const state = String(item.lifecycleState ?? '').toUpperCase();
+    if (state && state !== 'AVAILABLE') return false;
+    return item.prohibitPublicIpOnVnic !== true;
+  });
+  if (candidates.length === 0) return undefined;
+  const preferred = candidates.find((item) => !/private/i.test(String(item.displayName ?? '')));
+  return preferred ?? candidates[0];
+}
+
+export function selectBestImage(images: OciImageItem[], preset: OsPresetSpec): OciImageItem | undefined {
+  const available = images.filter((item) => {
+    if (!item?.id) return false;
+    const state = String(item.lifecycleState ?? '').toUpperCase();
+    return !state || state === 'AVAILABLE';
+  });
+  if (available.length === 0) return undefined;
+  const verLower = preset.operatingSystemVersion.toLowerCase();
+  const osLower = preset.operatingSystem.toLowerCase();
+  const matching = available.filter((item) => {
+    const itemOs = String(item.operatingSystem ?? '').toLowerCase();
+    const itemVer = String(item.operatingSystemVersion ?? '').toLowerCase();
+    const osOk = itemOs === osLower || itemOs.includes(osLower);
+    const verOk =
+      itemVer === verLower ||
+      itemVer.startsWith(`${verLower}.`) ||
+      itemVer.startsWith(`${verLower} `) ||
+      itemVer.startsWith(`${verLower}-`);
+    return osOk && verOk;
+  });
+  const pool = matching.length > 0 ? matching : available;
+  const standard = pool.find((item) => {
+    const name = String(item.displayName ?? '');
+    return !/\b(minimal|gpu|hpc|ml|ai)\b/i.test(name);
+  });
+  return standard ?? pool[0];
+}
+
+export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
+  const input = validateLaunchInput(task);
+  const fingerprint = computeLaunchResourceFingerprint(input);
+  const cached = readCachedLaunchResources(persistentDataGet());
+  if (cached && cached.fingerprint === fingerprint) {
+    saveLaunchResources(cached);
+    runtimeLog(
+      'info',
+      `复用本地缓存的 Oracle 资源（跳过远端查询）：AD=${cached.availabilityDomains.join(', ')}，子网=${cached.subnetId}，镜像=${cached.imageName || cached.imageId}`,
+    );
+    return outcomeComplete();
+  }
+
+  const proxy = loadRuntimeProxy();
+  const { credentials } = input;
+
+  let availabilityDomains: string[];
+  if (input.manualAd) {
+    availabilityDomains = [input.manualAd];
+  } else {
+    const adResp = ociRequest<OciAvailabilityDomainItem[]>({
+      credentials,
+      method: 'GET',
+      service: 'identity',
+      path: `/20160918/availabilityDomains?compartmentId=${encodeURIComponent(credentials.tenancy)}`,
+      proxy,
+    });
+    availabilityDomains = (Array.isArray(adResp.data) ? adResp.data : [])
+      .map((item) => String(item?.name ?? '').trim())
+      .filter(Boolean);
+    if (availabilityDomains.length === 0) {
+      throw new AmError('NO_AVAILABILITY_DOMAINS', `区域 ${credentials.region} 未查询到任何可用区（AD）`);
+    }
+  }
+
+  let subnetId = input.manualSubnetId;
+  if (!subnetId) {
+    const subnetResp = ociRequest<OciSubnetItem[]>({
+      credentials,
+      method: 'GET',
+      service: 'iaas',
+      path: `/20160918/subnets?compartmentId=${encodeURIComponent(credentials.compartmentId)}`,
+      proxy,
+    });
+    const chosen = selectPublicSubnet(Array.isArray(subnetResp.data) ? subnetResp.data : []);
+    if (!chosen?.id) {
+      throw new AmError(
+        'NO_PUBLIC_SUBNET',
+        `未在区域 ${credentials.region} 找到可用公网子网，请先在 Oracle Cloud 控制台创建 VCN/公网子网或手动填写子网 OCID`,
+      );
+    }
+    subnetId = chosen.id;
+  }
+
+  let imageId = input.manualImageId;
+  let imageName = input.manualImageId ? '自定义镜像' : '';
+  if (!imageId) {
+    const queryBase =
+      `/20160918/images?compartmentId=${encodeURIComponent(credentials.compartmentId)}` +
+      `&operatingSystem=${encodeURIComponent(input.osPreset.operatingSystem)}` +
+      `&shape=${encodeURIComponent(input.shape)}` +
+      `&sortBy=TIMECREATED&sortOrder=DESC&limit=20`;
+
+    let images: OciImageItem[] = [];
+    const exactResp = ociRequest<OciImageItem[]>({
+      credentials,
+      method: 'GET',
+      service: 'iaas',
+      path: `${queryBase}&operatingSystemVersion=${encodeURIComponent(input.osPreset.operatingSystemVersion)}`,
+      proxy,
+    });
+    if (Array.isArray(exactResp.data) && exactResp.data.length > 0) {
+      images = exactResp.data;
+    } else {
+      const relaxedResp = ociRequest<OciImageItem[]>({
+        credentials,
+        method: 'GET',
+        service: 'iaas',
+        path: queryBase,
+        proxy,
+      });
+      if (Array.isArray(relaxedResp.data)) {
+        images = relaxedResp.data;
+      }
+    }
+
+    const chosenImage = selectBestImage(images, input.osPreset);
+    if (!chosenImage?.id) {
+      throw new AmError(
+        'NO_COMPATIBLE_IMAGE',
+        `未找到兼容 ${input.shape} 的 ${input.osPreset.label} 官方镜像，请切换系统预设或手动填写镜像 OCID`,
+      );
+    }
+    imageId = chosenImage.id;
+    imageName = String(chosenImage.displayName ?? '').trim() || input.osPreset.label;
+  }
+
+  const resolved: CachedLaunchResources = {
+    fingerprint,
+    availabilityDomains,
+    subnetId,
+    imageId,
+    imageName,
+    cachedAt: runtimeNow().unixMs,
+  };
+  persistentDataUpdate({ set: { [PERSISTENT_KEY_CACHED_RESOURCES]: resolved } });
+  saveLaunchResources(resolved);
+  runtimeLog(
+    'info',
+    `已探测并持久化缓存 Oracle 资源：AD=${availabilityDomains.join(', ')}，子网=${subnetId}，镜像=${imageName || imageId}`,
+  );
+  return outcomeComplete();
+}
+
+interface OciInstanceResponse {
+  id?: string;
+  displayName?: string;
+  availabilityDomain?: string;
+  shape?: string;
+  lifecycleState?: string;
+}
+
+interface OciVnicAttachment {
+  vnicId?: string;
+  lifecycleState?: string;
+}
+
+interface OciVnic {
+  publicIp?: string;
+}
+
+function tryFetchInstancePublicIp(
+  credentials: OciCredentials,
+  instanceId: string,
+  proxy: ProxyBinding | undefined,
+): string {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      runtimeSleep(1500);
+    }
+    try {
+      const attResp = ociRequest<OciVnicAttachment[]>({
+        credentials,
+        method: 'GET',
+        service: 'iaas',
+        path:
+          `/20160918/vnicAttachments?compartmentId=${encodeURIComponent(credentials.compartmentId)}` +
+          `&instanceId=${encodeURIComponent(instanceId)}`,
+        proxy,
+        timeoutMs: 15_000,
+      });
+      const list = Array.isArray(attResp.data) ? attResp.data : [];
+      const attached = list.find((item) => item?.vnicId) ?? list[0];
+      const vnicId = String(attached?.vnicId ?? '').trim();
+      if (!vnicId) continue;
+
+      const vnicResp = ociRequest<OciVnic>({
+        credentials,
+        method: 'GET',
+        service: 'iaas',
+        path: `/20160918/vnics/${encodeURIComponent(vnicId)}`,
+        proxy,
+        timeoutMs: 15_000,
+      });
+      const publicIp = String(vnicResp.data?.publicIp ?? '').trim();
+      if (publicIp) {
+        return publicIp;
+      }
+    } catch (err) {
+      runtimeLog('warn', `开机后查询公网 IP 暂未就绪（不影响已成功开机状态）: ${errorMessageOf(err)}`);
+    }
+  }
+  return '';
+}
+
+function isAbortAllAdsError(err: OciApiError): boolean {
+  return err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404;
+}
+
+export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
+  const input = validateLaunchInput(task);
+  const resources = loadLaunchResources();
+  if (!resources || resources.availabilityDomains.length === 0 || !resources.subnetId || !resources.imageId) {
+    throw new AmError('MISSING_LAUNCH_RESOURCES', 'Oracle 开机资源尚未初始化');
+  }
+  const proxy = loadRuntimeProxy();
+
+  let sshPublicKey = input.sshPublicKey;
+  let generatedPrivateKey = '';
+  if (!sshPublicKey) {
+    const generated = generateOpenSshEd25519KeyPair('oracle-auto');
+    sshPublicKey = generated.publicKey;
+    generatedPrivateKey = generated.privateKey;
+  }
+
+  let created: OciInstanceResponse | null = null;
+  let chosenAd = '';
+  const adErrors: string[] = [];
+
+  for (const ad of resources.availabilityDomains) {
+    const body: Record<string, unknown> = {
+      compartmentId: input.credentials.compartmentId,
+      availabilityDomain: ad,
+      displayName: input.displayName,
+      shape: input.shape,
+      createVnicDetails: {
+        subnetId: resources.subnetId,
+        assignPublicIp: true,
+      },
+      sourceDetails: {
+        sourceType: 'image',
+        imageId: resources.imageId,
+        bootVolumeSizeInGBs: input.bootVolumeSizeInGBs,
+      },
+      metadata: {
+        ssh_authorized_keys: sshPublicKey,
+      },
+    };
+    if (input.shapeType === LAUNCH_SHAPE_TYPE_ARM) {
+      body.shapeConfig = {
+        ocpus: input.ocpus,
+        memoryInGBs: input.memoryInGBs,
+      };
+    }
+
+    try {
+      runtimeLog('info', `正在尝试在可用区 ${ad} 创建 Oracle 实例（${input.shape}）...`);
+      const resp = ociRequest<OciInstanceResponse>({
+        credentials: input.credentials,
+        method: 'POST',
+        service: 'iaas',
+        path: '/20160918/instances',
+        body,
+        proxy,
+      });
+      if (!resp.data?.id) {
+        throw new AmError('EMPTY_INSTANCE_RESPONSE', 'Oracle 开机接口返回成功但缺少实例 ID');
+      }
+      created = resp.data;
+      chosenAd = String(resp.data.availabilityDomain ?? '').trim() || ad;
+      break;
+    } catch (err) {
+      const msg = errorMessageOf(err);
+      adErrors.push(`${ad}: ${msg}`);
+      if (err instanceof OciApiError) {
+        if (err.status === 404 && (!input.manualSubnetId || !input.manualImageId || !input.manualAd)) {
+          persistentDataUpdate({ delete: [PERSISTENT_KEY_CACHED_RESOURCES] });
+          throw new AmError(
+            err.ociCode || 'RESOURCE_NOT_FOUND',
+            `${msg}（已清除本地资源缓存，下次运行将重新探测）`,
+          );
+        }
+        if (isAbortAllAdsError(err)) {
+          throw err;
+        }
+      }
+      runtimeLog('warn', `可用区 ${ad} 开机未成功: ${msg}`);
+    }
+  }
+
+  if (!created?.id) {
+    throw new AmError('LAUNCH_FAILED', `本次开机未成功：${adErrors.join(' | ')}`);
+  }
+
+  const instanceId = String(created.id).trim();
+  const displayName = String(created.displayName ?? '').trim() || input.displayName;
+  const publicIp = tryFetchInstancePublicIp(input.credentials, instanceId, proxy);
+  const launchedAt = runtimeNow().unixMs;
+
+  const record: LaunchedInstanceRecord = {
+    launched: true,
+    instanceId,
+    displayName,
+    region: input.credentials.region,
+    availabilityDomain: chosenAd,
+    shape: input.shape,
+    ...(input.shapeType === LAUNCH_SHAPE_TYPE_ARM
+      ? { ocpus: input.ocpus, memoryInGBs: input.memoryInGBs }
+      : {}),
+    bootVolumeSizeInGBs: input.bootVolumeSizeInGBs,
+    ...(publicIp ? { publicIp } : {}),
+    imageId: resources.imageId,
+    ...(resources.imageName ? { imageName: resources.imageName } : {}),
+    subnetId: resources.subnetId,
+    sshUsername: input.osPreset.sshUsername,
+    sshPublicKey,
+    ...(generatedPrivateKey ? { sshPrivateKey: generatedPrivateKey } : {}),
+    launchedAt,
+  };
+
+  persistentDataUpdate({ set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: record } });
+  stateSet(RUNTIME_STATE_LAUNCH_SUCCEEDED, 'true');
+
+  const armSpec =
+    input.shapeType === LAUNCH_SHAPE_TYPE_ARM ? ` (${input.ocpus}C/${input.memoryInGBs}G)` : '';
+  const summaryLine =
+    `Oracle开机成功 | id=${instanceId} | name=${displayName} | region=${input.credentials.region} | ad=${chosenAd} | ` +
+    `shape=${input.shape}${armSpec} | disk=${input.bootVolumeSizeInGBs}GB | user=${input.osPreset.sshUsername} | ip=${publicIp || '分配中'}`;
+  runtimeLog('info', summaryLine);
+  runtimeExportLine(summaryLine);
+  if (generatedPrivateKey) {
+    runtimeExportLine(`Oracle自动生成SSH公钥(${instanceId}): ${sshPublicKey}`);
+    runtimeExportLine(`Oracle自动生成SSH私钥(${instanceId}):\n${generatedPrivateKey}`);
+  }
+
+  return outcomeComplete(
+    { instanceId, publicIp },
+    { resultCode: 'success', resultMessage: summaryLine },
+  );
+}
+
+export function executeLaunchComplete(task: TaskLike): NodeOutcome {
+  const alreadyDone = stateGet(RUNTIME_STATE_LAUNCH_ALREADY_DONE) === 'true';
+  const succeeded = stateGet(RUNTIME_STATE_LAUNCH_SUCCEEDED) === 'true';
+  const failure = stateGet(RUNTIME_STATE_FAILURE);
+  const cleanupErrors: string[] = [];
+
+  try {
+    const proxy = loadRuntimeProxy();
+    if (proxy?.enabled) {
+      const workerId = taskWorkerId(task);
+      const pId = parentTaskId(task) || workerId;
+      const proxyCfg = (task.config?.proxy as Record<string, unknown> | undefined) ?? {};
+      const stickyEnabled = Boolean(proxyCfg.stickyEnabled);
+      if (stickyEnabled && succeeded) {
+        try {
+          runtimeSetLastProxy(proxy as Record<string, unknown>);
+        } catch (err) {
+          cleanupErrors.push(`保存粘性代理失败: ${errorMessageOf(err)}`);
+        }
+      }
+      try {
+        proxyReportResult({
+          taskId: workerId,
+          parentTaskId: pId,
+          workerId,
+          allocationScope: pId,
+          key: String(proxy.key ?? ''),
+          skipUsage: false,
+        });
+      } catch (err) {
+        cleanupErrors.push(`上报代理结果失败: ${errorMessageOf(err)}`);
+      }
+      try {
+        proxyReleaseLease(workerId);
+      } catch (err) {
+        cleanupErrors.push(`释放代理租约失败: ${errorMessageOf(err)}`);
+      }
+      if (taskExecutionId(task) === pId) {
+        try {
+          proxyReleaseTask(workerId);
+        } catch (err) {
+          cleanupErrors.push(`释放任务代理失败: ${errorMessageOf(err)}`);
+        }
+      }
+    }
+  } finally {
+    stateSet(RUNTIME_STATE_PROXY, '');
+    clearRuntimeResources();
+  }
+
+  if (cleanupErrors.length > 0) {
+    const cleanupMessage = cleanupErrors.join('; ');
+    return outcomeFailed(failure ? `${failure}; ${cleanupMessage}` : cleanupMessage);
+  }
+  if (alreadyDone) {
+    return outcomeComplete(undefined, {
+      resultCode: RESULT_CODE_ALREADY_LAUNCHED,
+      resultMessage: '已存在本地开机记录，跳过远端开机',
+    });
+  }
+  if (failure) {
+    return outcomeComplete(undefined, { resultCode: 'failure', resultMessage: failure });
+  }
+  return outcomeComplete(undefined, { resultCode: 'success', resultMessage: 'Oracle 实例开机成功' });
+}
+
+export function resetLaunchTaskState(): Record<string, unknown> {
+  const pd = persistentDataGet();
+  const toDelete: string[] = [];
+  if (PERSISTENT_KEY_LAUNCHED_INSTANCE in pd) {
+    toDelete.push(PERSISTENT_KEY_LAUNCHED_INSTANCE);
+  }
+  if (PERSISTENT_KEY_CACHED_RESOURCES in pd) {
+    toDelete.push(PERSISTENT_KEY_CACHED_RESOURCES);
+  }
+  if (toDelete.length > 0) {
+    persistentDataUpdate({ delete: toDelete });
+  }
+  return { clearedKeys: toDelete };
+}

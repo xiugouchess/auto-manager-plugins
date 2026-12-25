@@ -488,6 +488,26 @@ export type Manifest = { schemaVersion: 1;
   hooks?: { tickIntervalSeconds?: number;
   onTaskFinished?: boolean } };
 export type TickResult = { sleep?: boolean };
+export type TaskSettingQuickFill = {
+  id: string;
+  label: string;
+  title?: string;
+  placeholder?: string;
+  submitLabel?: string;
+  visibility?: Record<string, unknown>;
+  row?: number;
+};
+export type QuickFillRequest = {
+  module: string;
+  workflow: string;
+  quickFillId: string;
+  text: string;
+  config: Record<string, unknown>;
+};
+export type QuickFillResponse = {
+  values: Record<string, unknown>;
+  handled?: boolean;
+};
 export type PluginDefinition = { describe(): DescribeResponse;
   executeNode?(request: NodeRequest): NodeOutcome;
   action?(request: ActionRequest): unknown;
@@ -497,6 +517,7 @@ export type PluginDefinition = { describe(): DescribeResponse;
   settingConfigValues?(request: unknown): unknown;
   runtimeRequirements?(request: unknown): unknown;
   settingOptions?(request: unknown): unknown;
+  quickFill?(request: QuickFillRequest): QuickFillResponse;
   preflightBatchAccounts?(request: unknown): unknown;
   classifyBatchResume?(request: unknown): unknown;
   classifyFailureSnapshot?(request: unknown): unknown;

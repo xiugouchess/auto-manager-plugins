@@ -113,7 +113,7 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 |------------------------|----|----------|-------------------|
 | `SETTING_CONTROL.TEXT` | `"text"` | 单行文本输入框 | `placeholder`, `width`, `layout` |
 | `SETTING_CONTROL.INPUT` | `"input"` | 单行文本输入框（与 `text` 渲染相同） | `placeholder`, `width`, `layout` |
-| `SETTING_CONTROL.SECRET` | `"secret"` | 密钥/密码输入框（前端默认以 `type="password"` 遮罩渲染并提供显隐切换按钮；数据库仍按配置原值保存） | `placeholder`, `width`, `layout` |
+| `SETTING_CONTROL.SECRET` | `"secret"` | 密钥/密码输入框（前端默认以 `type="password"` 遮罩渲染并提供显隐切换按钮；设 `meta.multiline: true` 时保留多行换行符并提供隐藏态粘贴覆盖与多行弹窗遮罩编辑；数据库仍按配置原值保存） | `placeholder`, `width`, `layout`, `meta: { multiline }` |
 | `SETTING_CONTROL.NUMBER` | `"number"` | 数字输入框（前端渲染普通文本输入框，不做原生 `min`/`max`/`step` 限制；空值或非有限数转为 `0`，除非设 `preserveRawNumber: true`） | `validation: { min, max }`（仅元数据，不自动执行通用校验）, `meta: { noNumberSpinner, preserveRawNumber }` |
 | `SETTING_CONTROL.TEXTAREA` | `"textarea"` | 多行文本域（支持弹窗批量编辑；省略 `meta.splitMode` 时默认按 `/\r?\n|,/` 切分为字符串数组） | `placeholder`, `meta: { splitMode: 'lines' \| 'raw' }`（`'lines'` 按 `/\r?\n/` 切分；`'raw'` 保留原字符串） |
 | `SETTING_CONTROL.SELECT` | `"select"` | 单选下拉框 | `options`, `optionsSource`, `meta: { searchable, searchPlaceholder }` |
@@ -128,6 +128,7 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 
 - 设置分区默认采用流式内联布局（`layout: "inline"`）；支持设置项通过 `width` / `layout` 指定预设尺寸类（`"small"`、`"medium"`、`"wide"`）或 CSS 长度值（如 `"160"` / `"220px"`）。
 - 当分区声明 `layout: "grouped-inline"` 时，宿主机前端会按每个设置项的 `meta.row` 数值分组并按升序分行渲染（同一 `row` 值放于同一水平行）。
+- 分区可声明 `quickFills?: TaskSettingQuickFill[]`（含 `id`、`label`、`title`、`placeholder`、`submitLabel`、`visibility`、`row`）挂载通用「一键填写」按钮与弹窗，提交后由宿主机经 `POST /api/task-runs/quick-fill` 调用插件 `quickFill()` 钩子解析并将返回的已声明字段批量写入内存草稿（宿主机强制拦截 `runtime.*`、`webSession.*` 与未声明字段）。
 
 ### 条件显隐（`visibility` & `VISIBILITY_OP`）
 

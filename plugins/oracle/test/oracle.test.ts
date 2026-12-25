@@ -42,7 +42,7 @@ import {
   verificationLink,
 } from '../src/index.ts';
 
-test('describe exports oracle module, 17 nodes, option counts (205/41/3), and transitions', () => {
+test('describe exports oracle module, registration (17) + launch_instance (5) nodes, option counts (205/41/3), and transitions', () => {
   const { plugin } = loadPluginForTest(oraclePlugin);
   const described = plugin.describe();
 
@@ -52,7 +52,8 @@ test('describe exports oracle module, 17 nodes, option counts (205/41/3), and tr
   assert.equal(described.taskTypes?.[0].id, TASK_TYPE_ORACLE);
   assert.equal(described.taskTypes?.[0].accountPluginPools?.length, 7);
 
-  const wf = described.workflows?.[0];
+  assert.equal(described.workflows?.length, 2);
+  const wf = described.workflows?.find((w) => w.id === WORKFLOW_REGISTRATION);
   assert.ok(wf);
   assert.equal(wf.id, WORKFLOW_REGISTRATION);
   assert.equal(wf.defaultWebSessionPersistenceMode, 'task');
@@ -66,7 +67,7 @@ test('describe exports oracle module, 17 nodes, option counts (205/41/3), and tr
   });
 
   assert.equal(wf.nodes?.length, 17);
-  assert.equal(described.nodes?.length, 17);
+  assert.equal(described.nodes?.length, 22);
 
   assert.equal(billingCountryOptions().length, 205);
   assert.equal(homeRegionOptions().length, 41);

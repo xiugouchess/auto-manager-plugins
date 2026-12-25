@@ -34,6 +34,11 @@ import {
   HANDLER_FILL_IDENTITY,
   HANDLER_FILL_PAYMENT,
   HANDLER_INITIALIZE,
+  HANDLER_LAUNCH_ACQUIRE_PROXY,
+  HANDLER_LAUNCH_COMPLETE,
+  HANDLER_LAUNCH_CREATE_INSTANCE,
+  HANDLER_LAUNCH_DISCOVER_RESOURCES,
+  HANDLER_LAUNCH_INITIALIZE,
   HANDLER_OPEN_PAYMENT,
   HANDLER_OPEN_SIGNUP,
   HANDLER_OPEN_VERIFICATION,
@@ -81,6 +86,13 @@ import {
 } from './forms.ts';
 import { homeRegionName } from './options.ts';
 import { executeClosePayment, executeFillPayment } from './payment.ts';
+import {
+  executeLaunchAcquireProxy,
+  executeLaunchComplete,
+  executeLaunchCreateInstance,
+  executeLaunchDiscoverResources,
+  executeLaunchInitialize,
+} from './launch.ts';
 import {
   ORACLE_PAGE_TIMEOUT_MS,
   ORACLE_SIGNUP_URL,
@@ -588,6 +600,11 @@ const HANDLER_MAP: Record<string, (task: TaskLike) => NodeOutcome> = {
   [HANDLER_CHECK_RESULT]: wrapOracleHandler(() => executeCheckResult()),
   [HANDLER_WAIT_FOR_INSPECTION]: wrapOracleHandler(() => executeWaitForInspection()),
   [HANDLER_COMPLETE]: wrapOracleHandler(executeComplete),
+  [HANDLER_LAUNCH_INITIALIZE]: wrapOracleHandler(executeLaunchInitialize),
+  [HANDLER_LAUNCH_ACQUIRE_PROXY]: wrapOracleHandler(executeLaunchAcquireProxy),
+  [HANDLER_LAUNCH_DISCOVER_RESOURCES]: wrapOracleHandler(executeLaunchDiscoverResources),
+  [HANDLER_LAUNCH_CREATE_INSTANCE]: wrapOracleHandler(executeLaunchCreateInstance),
+  [HANDLER_LAUNCH_COMPLETE]: wrapOracleHandler(executeLaunchComplete),
 };
 
 export function executeNode(req: NodeRequest): NodeOutcome {

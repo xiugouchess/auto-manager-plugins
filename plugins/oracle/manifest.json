@@ -2,18 +2,20 @@
   "schemaVersion": 1,
   "id": "oracle",
   "name": "Oracle",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "runtime": "js",
   "entry": "plugin.js",
   "audience": "all",
-  "description": "Oracle 云账号注册工作流插件：支持账单国家与主区域选择、hCaptcha 识别、验证邮件链接提取、信用卡验证与结果确认。",
+  "description": "Oracle Cloud 自动化插件：支持云账号注册与免费实例（AMD/ARM）API 自动开机、一键填写 OCI 配置、资源持久化缓存与本地开机记录跳过。",
   "capabilities": [
+    "http",
     "browser",
     "controlNodes",
     "accountPool",
     "mail",
     "proxy",
     "webSession",
+    "persistentData",
     "runtime"
   ],
   "hooks": {

@@ -1,0 +1,705 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { withMockAm } from '@am/sdk/testing';
+import {
+  HANDLER_LAUNCH_ACQUIRE_PROXY,
+  HANDLER_LAUNCH_COMPLETE,
+  HANDLER_LAUNCH_CREATE_INSTANCE,
+  HANDLER_LAUNCH_DISCOVER_RESOURCES,
+  HANDLER_LAUNCH_INITIALIZE,
+  LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_SHAPE_TYPE_AMD,
+  LAUNCH_SHAPE_TYPE_ARM,
+  MODULE_ORACLE,
+  MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB,
+  MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_OCPUS,
+  MODULE_SETTING_LAUNCH_OS_PRESET,
+  MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_OCI_COMPARTMENT_ID,
+  MODULE_SETTING_OCI_FINGERPRINT,
+  MODULE_SETTING_OCI_PRIVATE_KEY,
+  MODULE_SETTING_OCI_REGION,
+  MODULE_SETTING_OCI_TENANCY,
+  MODULE_SETTING_OCI_USER,
+  NODE_LAUNCH_ACQUIRE_PROXY,
+  NODE_LAUNCH_COMPLETE,
+  NODE_LAUNCH_CREATE_INSTANCE,
+  NODE_LAUNCH_DISCOVER_RESOURCES,
+  NODE_LAUNCH_INITIALIZE,
+  OCI_SHAPE_AMD_FREE,
+  OCI_SHAPE_ARM_FREE,
+  PERSISTENT_KEY_CACHED_RESOURCES,
+  PERSISTENT_KEY_LAUNCHED_INSTANCE,
+  QUICK_FILL_OCI_CONFIG,
+  RESULT_CODE_ALREADY_LAUNCHED,
+  SIGNAL_ALREADY_LAUNCHED,
+  WORKFLOW_LAUNCH_INSTANCE,
+  buildOciSignedHeaders,
+  convertEd25519PemToOpenSsh,
+  normalizeConfig,
+  normalizePrivateKeyPem,
+  ociConfigToQuickFillValues,
+  oraclePlugin,
+  parseOciConfigSnippet,
+  redactOracleSecrets,
+  validateLaunchInput,
+} from '../src/index.ts';
+
+function realCryptoHandlers() {
+  return {
+    'crypto.hash': (params: unknown) => {
+      const p = params as { algorithm?: string; data?: string; outputEncoding?: string };
+      const alg = (p.algorithm ?? 'sha256').toLowerCase();
+      const enc = (p.outputEncoding ?? 'hex') as 'hex' | 'base64';
+      const digest = crypto.createHash(alg).update(p.data ?? '', 'utf8').digest(enc);
+      return { algorithm: alg, digest, encoding: enc };
+    },
+    'crypto.sign': (params: unknown) => {
+      const p = params as { algorithm?: string; privateKeyPem: string; data?: string; outputEncoding?: string };
+      const enc = (p.outputEncoding ?? 'base64') as 'base64' | 'hex';
+      const sig = crypto
+        .sign('sha256', Buffer.from(p.data ?? '', 'utf8'), p.privateKeyPem)
+        .toString(enc);
+      return { signature: sig, encoding: enc, algorithm: p.algorithm ?? 'rsa-sha256' };
+    },
+    'crypto.generateKeyPair': (params: unknown) => {
+      const p = params as { algorithm?: string };
+      if ((p.algorithm ?? 'ed25519') === 'ed25519') {
+        const pair = crypto.generateKeyPairSync('ed25519');
+        return {
+          algorithm: 'ed25519',
+          publicKeyPem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+          privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        };
+      }
+      const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      return {
+        algorithm: 'rsa',
+        publicKeyPem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      };
+    },
+    'crypto.randomBytes': (params: unknown) => {
+      const p = params as { size: number; encoding?: string };
+      const enc = (p.encoding ?? 'base64') as 'base64' | 'hex';
+      return { data: crypto.randomBytes(p.size).toString(enc), encoding: enc, size: p.size };
+    },
+  };
+}
+
+function makeTestRsaPem(): { publicKeyPem: string; privateKeyPem: string } {
+  const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return {
+    publicKeyPem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    privateKeyPem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  };
+}
+
+test('quickFill parses standard OCI [DEFAULT] config snippet and rejects invalid text', () => {
+  const snippet = [
+    '[DEFAULT]',
+    'user=ocid1.user.oc1..exampleuser001',
+    'fingerprint=11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00',
+    'tenancy=ocid1.tenancy.oc1..exampletenancy001',
+    'region=US-SanJose-1 # comment',
+    'key_file=<path to your private keyfile> # TODO',
+  ].join('\n');
+
+  const parsed = parseOciConfigSnippet(snippet);
+  assert.deepEqual(parsed, {
+    user: 'ocid1.user.oc1..exampleuser001',
+    fingerprint: '11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00',
+    tenancy: 'ocid1.tenancy.oc1..exampletenancy001',
+    region: 'us-sanjose-1',
+  });
+
+  const resp = oraclePlugin.quickFill?.({
+    module: MODULE_ORACLE,
+    workflow: WORKFLOW_LAUNCH_INSTANCE,
+    quickFillId: QUICK_FILL_OCI_CONFIG,
+    text: snippet,
+    config: {},
+  });
+  assert.deepEqual(resp, {
+    handled: true,
+    values: {
+      [`module.${MODULE_SETTING_OCI_USER}`]: 'ocid1.user.oc1..exampleuser001',
+      [`module.${MODULE_SETTING_OCI_FINGERPRINT}`]: '11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00',
+      [`module.${MODULE_SETTING_OCI_TENANCY}`]: 'ocid1.tenancy.oc1..exampletenancy001',
+      [`module.${MODULE_SETTING_OCI_REGION}`]: 'us-sanjose-1',
+    },
+  });
+
+  const withComp = ociConfigToQuickFillValues('compartment_id=ocid1.compartment.oc1..c1');
+  assert.equal(withComp[`module.${MODULE_SETTING_OCI_COMPARTMENT_ID}`], 'ocid1.compartment.oc1..c1');
+
+  assert.throws(() => parseOciConfigSnippet('random text without keys'), /未识别到有效/);
+  assert.deepEqual(
+    oraclePlugin.quickFill?.({
+      module: MODULE_ORACLE,
+      workflow: WORKFLOW_LAUNCH_INSTANCE,
+      quickFillId: 'unknown',
+      text: snippet,
+      config: {},
+    }),
+    { handled: false, values: {} },
+  );
+});
+
+test('launch_instance workflow schema, defaults, normalization, validation, and runtimeRequirements', async () => {
+  const described = oraclePlugin.describe();
+  const wf = described.workflows?.find((w) => w.id === WORKFLOW_LAUNCH_INSTANCE);
+  assert.ok(wf);
+  assert.equal(wf.executionKind, 'api');
+  assert.deepEqual(wf.runtimeRequirements, { proxy: true });
+  assert.equal(wf.nodes?.length, 5);
+
+  // Confirm runtimeRequirements returns proxy-only (no accountPool, no browser, no webSession)
+  assert.deepEqual(
+    oraclePlugin.runtimeRequirements?.({
+      config: { runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE } },
+    }),
+    {
+      handled: true,
+      requirements: { proxy: true },
+    },
+  );
+
+  // Confirm quickFill and multiline secret declarations exist in settingsSchema
+  const sections = wf.settingsSchema as Array<{
+    id: string;
+    quickFills?: Array<{ id: string }>;
+    items?: Array<{ key: string; controlType: string; meta?: Record<string, unknown> }>;
+  }>;
+  const credsSection = sections.find((s) => s.id === 'oracle_oci_credentials');
+  assert.equal(credsSection?.quickFills?.[0]?.id, QUICK_FILL_OCI_CONFIG);
+  const keyItem = credsSection?.items?.find((i) => i.key === `module.${MODULE_SETTING_OCI_PRIVATE_KEY}`);
+  assert.equal(keyItem?.controlType, 'secret');
+  assert.equal(keyItem?.meta?.multiline, true);
+
+  // Normalization defaults ARM 2C12G + 47GB and strips account/webSession
+  const normalized = normalizeConfig({
+    runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+    account: { source: 'outlook' },
+    webSession: { persistenceMode: 'task' },
+    module: {
+      ociRegion: ' US-SANJOSE-1 ',
+      ociPrivateKey: '-----BEGIN PRIVATE KEY-----\r\nLINE1\r\nLINE2\r\n-----END PRIVATE KEY-----\r\n',
+    },
+  });
+  assert.equal(normalized.account, undefined);
+  assert.equal(normalized.webSession, undefined);
+  const mod = normalized.module as Record<string, unknown>;
+  assert.equal(mod[MODULE_SETTING_OCI_REGION], 'us-sanjose-1');
+  assert.equal(mod[MODULE_SETTING_LAUNCH_SHAPE_TYPE], LAUNCH_SHAPE_TYPE_ARM);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_OCPUS], 2);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_MEMORY_GB], 12);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB], 47);
+  assert.equal(mod[MODULE_SETTING_LAUNCH_OS_PRESET], LAUNCH_OS_UBUNTU_24_04);
+  assert.equal(
+    mod[MODULE_SETTING_OCI_PRIVATE_KEY],
+    '-----BEGIN PRIVATE KEY-----\nLINE1\nLINE2\n-----END PRIVATE KEY-----',
+  );
+
+  // Explicit invalid values must NOT be coerced into valid values
+  const invalidNormalized = normalizeConfig({
+    runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+    module: {
+      launchOcpus: 8,
+      launchBootVolumeGBs: 30,
+    },
+  });
+  assert.equal((invalidNormalized.module as Record<string, unknown>)[MODULE_SETTING_LAUNCH_OCPUS], 8);
+  assert.equal((invalidNormalized.module as Record<string, unknown>)[MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB], 30);
+
+  // Input validation catches bounds & encrypted PEM & collapsed single-line PEM restoration
+  const { privateKeyPem } = makeTestRsaPem();
+  const collapsed = privateKeyPem.replace(/\n/g, ' ');
+  assert.match(normalizePrivateKeyPem(collapsed), /^-----BEGIN PRIVATE KEY-----\n/);
+  assert.throws(
+    () => normalizePrivateKeyPem('-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----'),
+    /暂不支持带密码加密/,
+  );
+
+  const baseModule = {
+    [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+    [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+    [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+    [MODULE_SETTING_OCI_REGION]: 'us-sanjose-1',
+    [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+    [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+    [MODULE_SETTING_LAUNCH_OCPUS]: 2,
+    [MODULE_SETTING_LAUNCH_MEMORY_GB]: 12,
+    [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 47,
+    [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+  };
+  assert.throws(
+    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 46 } } }),
+    /47–200/,
+  );
+  assert.throws(
+    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 201 } } }),
+    /47–200/,
+  );
+  assert.throws(
+    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_OCPUS]: 5 } } }),
+    /1–4/,
+  );
+  assert.throws(
+    () => validateLaunchInput({ config: { module: { ...baseModule, [MODULE_SETTING_LAUNCH_MEMORY_GB]: 25 } } }),
+    /6–24/,
+  );
+
+  // Secret redaction covers ociPrivateKey
+  await withMockAm({ 'runtime.stateGet': () => ({ exists: false, value: '' }) }, () => {
+    const redacted = redactOracleSecrets(
+      { config: { module: { [MODULE_SETTING_OCI_PRIVATE_KEY]: 'SECRET-PEM-BODY' } } },
+      'error near SECRET-PEM-BODY failed',
+    );
+    assert.equal(redacted, 'error near [敏感资料] failed');
+  });
+});
+
+test('OCI RSA-SHA256 HTTP signature verifies cryptographically for GET and POST (UTF-8 body)', async () => {
+  const { publicKeyPem, privateKeyPem } = makeTestRsaPem();
+  const credentials = {
+    user: 'ocid1.user.oc1..u1',
+    fingerprint: 'aa:bb:cc:dd',
+    tenancy: 'ocid1.tenancy.oc1..t1',
+    region: 'us-sanjose-1',
+    privateKeyPem,
+    compartmentId: 'ocid1.tenancy.oc1..t1',
+  };
+
+  await withMockAm(
+    {
+      ...realCryptoHandlers(),
+      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+    },
+    () => {
+      const getUrl = 'https://identity.us-sanjose-1.oraclecloud.com/20160918/availabilityDomains?compartmentId=ocid1.tenancy.oc1..t1';
+      const getHeaders = buildOciSignedHeaders({ credentials, method: 'GET', url: getUrl });
+      assert.equal(getHeaders.date, 'Fri, 25 Dec 2026 18:00:00 GMT');
+      const getSigMatch = /signature="([^"]+)"/.exec(getHeaders.authorization);
+      assert.ok(getSigMatch);
+      const getSigningString = [
+        '(request-target): get /20160918/availabilityDomains?compartmentId=ocid1.tenancy.oc1..t1',
+        `date: ${getHeaders.date}`,
+        'host: identity.us-sanjose-1.oraclecloud.com',
+      ].join('\n');
+      assert.equal(
+        crypto.verify('sha256', Buffer.from(getSigningString, 'utf8'), publicKeyPem, Buffer.from(getSigMatch[1], 'base64')),
+        true,
+      );
+
+      const postUrl = 'https://iaas.us-sanjose-1.oraclecloud.com/20160918/instances';
+      const postBody = JSON.stringify({ displayName: '甲骨文-ARM' });
+      const postHeaders = buildOciSignedHeaders({ credentials, method: 'POST', url: postUrl, body: postBody });
+      assert.equal(postHeaders['content-length'], String(Buffer.byteLength(postBody, 'utf8')));
+      assert.equal(postHeaders['x-content-sha256'], crypto.createHash('sha256').update(postBody, 'utf8').digest('base64'));
+      const postSigMatch = /signature="([^"]+)"/.exec(postHeaders.authorization);
+      assert.ok(postSigMatch);
+      const postSigningString = [
+        '(request-target): post /20160918/instances',
+        `date: ${postHeaders.date}`,
+        'host: iaas.us-sanjose-1.oraclecloud.com',
+        `content-length: ${postHeaders['content-length']}`,
+        'content-type: application/json',
+        `x-content-sha256: ${postHeaders['x-content-sha256']}`,
+      ].join('\n');
+      assert.equal(
+        crypto.verify('sha256', Buffer.from(postSigningString, 'utf8'), publicKeyPem, Buffer.from(postSigMatch[1], 'base64')),
+        true,
+      );
+    },
+  );
+});
+
+test('convertEd25519PemToOpenSsh generates valid OpenSSH Ed25519 keypair accepted by ssh-keygen', async () => {
+  const pair = crypto.generateKeyPairSync('ed25519');
+  const pubPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const privPem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+  await withMockAm(realCryptoHandlers(), () => {
+    const ssh = convertEd25519PemToOpenSsh(pubPem, privPem, 'oracle-auto');
+    assert.match(ssh.publicKey, /^ssh-ed25519 AAAA[A-Za-z0-9+/=]+ oracle-auto$/);
+    assert.match(ssh.privateKey, /^-----BEGIN OPENSSH PRIVATE KEY-----\n[\s\S]+\n-----END OPENSSH PRIVATE KEY-----$/);
+
+    // Cross-verify with real ssh-keygen if available on the host
+    let sshKeygenAvailable = true;
+    try {
+      execFileSync('which', ['ssh-keygen'], { stdio: 'ignore' });
+    } catch {
+      sshKeygenAvailable = false;
+    }
+    if (sshKeygenAvailable) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oracle-ssh-test-'));
+      try {
+        const privPath = path.join(tmpDir, 'id_ed25519');
+        fs.writeFileSync(privPath, ssh.privateKey + '\n', { mode: 0o600 });
+        const derivedPub = execFileSync('ssh-keygen', ['-y', '-f', privPath], { encoding: 'utf8' }).trim();
+        assert.equal(derivedPub.split(/\s+/).slice(0, 2).join(' '), ssh.publicKey.split(/\s+/).slice(0, 2).join(' '));
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
+test('end-to-end launch workflow: fail + cache resources -> retry reusing cache + succeed -> short-circuit skip -> resetTaskState clears', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const runtimeState = new Map<string, string>();
+  let persistentData: Record<string, unknown> = {};
+  const exportedLines: string[] = [];
+  const httpCalls: Array<{ method: string; url: string; proxy?: string; body?: string }> = [];
+  let proxyResolveCalls = 0;
+  let proxyReleaseLeaseCalls = 0;
+  let proxyReportCalls = 0;
+  let launchAttempt = 0;
+
+  const taskPayload = {
+    id: 'task_1',
+    parentTaskId: 'task_1',
+    executionId: 'task_1/run/1',
+    runWorkerId: 'task_1/run/1',
+    moduleId: MODULE_ORACLE,
+    config: normalizeConfig({
+      runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+      proxy: { source: 'resin', rotationInterval: 1 },
+      module: {
+        [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+        [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+        [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+        [MODULE_SETTING_OCI_REGION]: 'us-sanjose-1',
+        [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+        [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+        [MODULE_SETTING_LAUNCH_OCPUS]: 2,
+        [MODULE_SETTING_LAUNCH_MEMORY_GB]: 12,
+        [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 60,
+        [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+      },
+    }),
+  };
+
+  const makeMockHandlers = () => ({
+    ...realCryptoHandlers(),
+    'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+    'runtime.sleep': () => ({ sleptMs: 0 }),
+    'runtime.log': () => null,
+    'runtime.exportLine': (params: unknown) => {
+      exportedLines.push(String((params as { line?: string }).line ?? ''));
+      return null;
+    },
+    'runtime.stateGet': (params: unknown) => {
+      const key = String((params as { key?: string }).key ?? '');
+      return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
+    },
+    'runtime.stateSet': (params: unknown) => {
+      const p = params as { key: string; value: string };
+      runtimeState.set(p.key, p.value);
+      return null;
+    },
+    'runtime.setRunProxy': () => null,
+    'runtime.setLastProxy': () => null,
+    'persistentData.get': () => JSON.parse(JSON.stringify(persistentData)),
+    'persistentData.update': (params: unknown) => {
+      const p = params as { set?: Record<string, unknown>; delete?: string[] };
+      for (const [k, v] of Object.entries(p.set ?? {})) {
+        persistentData[k] = JSON.parse(JSON.stringify(v));
+      }
+      for (const k of p.delete ?? []) {
+        delete persistentData[k];
+      }
+      return JSON.parse(JSON.stringify(persistentData));
+    },
+    'proxy.resolveBrowser': () => {
+      proxyResolveCalls += 1;
+      return {
+        enabled: true,
+        source: 'resin',
+        key: 'am-proxy-ref:sealed123',
+        trustedProxy: true,
+        hideGatewayDetail: true,
+      };
+    },
+    'proxy.reportResult': () => {
+      proxyReportCalls += 1;
+      return null;
+    },
+    'proxy.releaseLease': () => {
+      proxyReleaseLeaseCalls += 1;
+      return null;
+    },
+    'proxy.releaseTask': () => null,
+    'http.request': (params: unknown) => {
+      const req = params as { method: string; url: string; proxy?: string; body?: string };
+      httpCalls.push({ method: req.method, url: req.url, proxy: req.proxy, body: req.body });
+      const u = new URL(req.url);
+      if (u.pathname === '/20160918/availabilityDomains') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify([{ name: 'AD-1' }, { name: 'AD-2' }])).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (u.pathname === '/20160918/subnets') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(
+            JSON.stringify([
+              { id: 'ocid1.subnet.private', displayName: 'private-subnet', lifecycleState: 'AVAILABLE', prohibitPublicIpOnVnic: true },
+              { id: 'ocid1.subnet.public', displayName: 'public-subnet', lifecycleState: 'AVAILABLE', prohibitPublicIpOnVnic: false },
+            ]),
+          ).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (u.pathname === '/20160918/images') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(
+            JSON.stringify([
+              { id: 'ocid1.image.min', displayName: 'Canonical-Ubuntu-24.04-aarch64-Minimal', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' },
+              { id: 'ocid1.image.std', displayName: 'Canonical-Ubuntu-24.04-aarch64-2026', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' },
+            ]),
+          ).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (u.pathname === '/20160918/instances' && req.method === 'POST') {
+        launchAttempt += 1;
+        if (launchAttempt <= 2) {
+          return {
+            status: 500,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(
+            JSON.stringify({
+              id: 'ocid1.instance.oc1..inst001',
+              displayName: 'oracle-arm-2c12g',
+              availabilityDomain: 'AD-1',
+              shape: OCI_SHAPE_ARM_FREE,
+              lifecycleState: 'PROVISIONING',
+            }),
+          ).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (u.pathname === '/20160918/vnicAttachments') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify([{ vnicId: 'ocid1.vnic.1', lifecycleState: 'ATTACHED' }])).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (u.pathname === '/20160918/vnics/ocid1.vnic.1') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ publicIp: '129.146.10.20' })).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      throw new Error(`unexpected http request: ${req.method} ${req.url}`);
+    },
+  });
+
+  await withMockAm(makeMockHandlers(), () => {
+    // --- Run 1: Discover & cache resources, fail on Out of host capacity across both ADs ---
+    const r1Init = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+    assert.equal(r1Init?.status, 'complete');
+
+    const r1Proxy = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+    assert.equal(r1Proxy?.status, 'complete');
+    assert.equal(proxyResolveCalls, 1);
+
+    const r1Discover = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+    assert.equal(r1Discover?.status, 'complete');
+    assert.ok(persistentData[PERSISTENT_KEY_CACHED_RESOURCES]);
+    const cached = persistentData[PERSISTENT_KEY_CACHED_RESOURCES] as { subnetId: string; imageId: string; availabilityDomains: string[] };
+    assert.equal(cached.subnetId, 'ocid1.subnet.public');
+    assert.equal(cached.imageId, 'ocid1.image.std');
+    assert.deepEqual(cached.availabilityDomains, ['AD-1', 'AD-2']);
+
+    const r1Create = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(r1Create?.status, 'failed');
+    assert.equal(r1Create?.resultCode, 'failure');
+    assert.match(r1Create?.resultMessage ?? '', /Out of host capacity/);
+    assert.equal(httpCalls.every((c) => c.proxy === 'am-proxy-ref:sealed123'), true);
+
+    const r1Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+    assert.equal(r1Complete?.resultCode, 'failure');
+    assert.equal(proxyReleaseLeaseCalls, 1);
+    assert.equal(proxyReportCalls, 1);
+    assert.equal(persistentData[PERSISTENT_KEY_LAUNCHED_INSTANCE], undefined);
+
+    // --- Run 2: Reuse cached resources (zero AD/Subnet/Image requests!) and launch successfully ---
+    httpCalls.length = 0;
+    const r2Init = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+    assert.equal(r2Init?.status, 'complete');
+    oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+    const r2Discover = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+    assert.equal(r2Discover?.status, 'complete');
+    assert.equal(httpCalls.length, 0, 'cached resources must avoid any discovery HTTP calls');
+
+    const r2Create = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(r2Create?.status, 'complete');
+    assert.equal(r2Create?.resultCode, 'success');
+    const postCall = httpCalls.find((c) => c.method === 'POST' && c.url.endsWith('/20160918/instances'));
+    assert.ok(postCall?.body);
+    const launchBody = JSON.parse(postCall.body) as Record<string, unknown>;
+    assert.equal(launchBody.shape, OCI_SHAPE_ARM_FREE);
+    assert.deepEqual(launchBody.shapeConfig, { ocpus: 2, memoryInGBs: 12 });
+    assert.equal((launchBody.sourceDetails as Record<string, unknown>).bootVolumeSizeInGBs, 60);
+    assert.match(String((launchBody.metadata as Record<string, unknown>).ssh_authorized_keys), /^ssh-ed25519 /);
+
+    const launchedRecord = (persistentData as Record<string, unknown>)[
+      PERSISTENT_KEY_LAUNCHED_INSTANCE
+    ] as Record<string, unknown>;
+    assert.equal(launchedRecord.launched, true);
+    assert.equal(launchedRecord.instanceId, 'ocid1.instance.oc1..inst001');
+    assert.equal(launchedRecord.publicIp, '129.146.10.20');
+    assert.match(String(launchedRecord.sshPrivateKey), /^-----BEGIN OPENSSH PRIVATE KEY-----/);
+    assert.ok(exportedLines.some((line) => line.includes('ocid1.instance.oc1..inst001') && line.includes('129.146.10.20')));
+    assert.ok(exportedLines.some((line) => line.includes('BEGIN OPENSSH PRIVATE KEY')));
+
+    const r2Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+    assert.equal(r2Complete?.resultCode, 'success');
+
+    // --- Run 3: Local persistent record short-circuits with ZERO proxy & ZERO remote HTTP calls ---
+    httpCalls.length = 0;
+    const prevProxyCalls = proxyResolveCalls;
+    const r3Init = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+    assert.equal(r3Init?.status, 'complete');
+    assert.equal(r3Init?.signal, SIGNAL_ALREADY_LAUNCHED);
+    assert.equal(r3Init?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+    const r3Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+    assert.equal(r3Complete?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+    assert.equal(proxyResolveCalls, prevProxyCalls);
+    assert.equal(httpCalls.length, 0);
+
+    // --- Reset task state clears both launched record and resource cache ---
+    oraclePlugin.resetTaskState?.({ task: taskPayload });
+    assert.equal(persistentData[PERSISTENT_KEY_LAUNCHED_INSTANCE], undefined);
+    assert.equal(persistentData[PERSISTENT_KEY_CACHED_RESOURCES], undefined);
+  });
+});
+
+test('AMD free shape omits shapeConfig and 404 clears stale resource cache', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const runtimeState = new Map<string, string>();
+  let persistentData: Record<string, unknown> = {};
+  let capturedLaunchBody: Record<string, unknown> | null = null;
+  let return404 = false;
+
+  const taskPayload = {
+    id: 'task_amd',
+    parentTaskId: 'task_amd',
+    executionId: 'task_amd/run/1',
+    runWorkerId: 'task_amd/run/1',
+    moduleId: MODULE_ORACLE,
+    config: normalizeConfig({
+      runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+      proxy: { source: 'none', rotationInterval: 1 },
+      module: {
+        [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+        [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+        [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+        [MODULE_SETTING_OCI_REGION]: 'us-phoenix-1',
+        [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+        [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_AMD,
+        [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: 100,
+        [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+      },
+    }),
+  };
+
+  await withMockAm(
+    {
+      ...realCryptoHandlers(),
+      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+      'runtime.sleep': () => ({ sleptMs: 0 }),
+      'runtime.log': () => null,
+      'runtime.exportLine': () => null,
+      'runtime.stateGet': (params: unknown) => {
+        const key = String((params as { key?: string }).key ?? '');
+        return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (params: unknown) => {
+        const p = params as { key: string; value: string };
+        runtimeState.set(p.key, p.value);
+        return null;
+      },
+      'persistentData.get': () => JSON.parse(JSON.stringify(persistentData)),
+      'persistentData.update': (params: unknown) => {
+        const p = params as { set?: Record<string, unknown>; delete?: string[] };
+        for (const [k, v] of Object.entries(p.set ?? {})) persistentData[k] = JSON.parse(JSON.stringify(v));
+        for (const k of p.delete ?? []) delete persistentData[k];
+        return JSON.parse(JSON.stringify(persistentData));
+      },
+      'http.request': (params: unknown) => {
+        const req = params as { method: string; url: string; body?: string };
+        const u = new URL(req.url);
+        if (u.pathname === '/20160918/availabilityDomains') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ name: 'PHX-AD-1' }])).toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/subnets') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: 'ocid1.subnet.pub', lifecycleState: 'AVAILABLE', prohibitPublicIpOnVnic: false }])).toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/images') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: 'ocid1.image.x86', displayName: 'Ubuntu-24.04-x86_64', operatingSystem: 'Canonical Ubuntu', operatingSystemVersion: '24.04', lifecycleState: 'AVAILABLE' }])).toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/instances') {
+          capturedLaunchBody = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
+          if (return404) {
+            return { status: 404, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'NotAuthorizedOrNotFound', message: 'Subnet not found' })).toString('base64'), finalUrl: req.url };
+          }
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.instance.amd1', availabilityDomain: 'PHX-AD-1', shape: OCI_SHAPE_AMD_FREE })).toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/vnicAttachments') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+        }
+        throw new Error(`unexpected: ${req.url}`);
+      },
+    },
+    () => {
+      return404 = true;
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+      assert.ok(persistentData[PERSISTENT_KEY_CACHED_RESOURCES]);
+
+      const failed404 = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(failed404?.status, 'failed');
+      assert.equal(persistentData[PERSISTENT_KEY_CACHED_RESOURCES], undefined, '404 must clear stale cached resources');
+      assert.equal(capturedLaunchBody?.shape, OCI_SHAPE_AMD_FREE);
+      assert.equal(capturedLaunchBody?.shapeConfig, undefined);
+      assert.equal((capturedLaunchBody?.sourceDetails as Record<string, unknown>)?.bootVolumeSizeInGBs, 100);
+
+      // Next run succeeds
+      return404 = false;
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY });
+      oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES });
+      const ok = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(ok?.status, 'complete');
+      assert.ok(persistentData[PERSISTENT_KEY_LAUNCHED_INSTANCE]);
+    },
+  );
+});

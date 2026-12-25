@@ -2,6 +2,8 @@ import {
   AmError,
   DescribeResponse,
   ModuleDefinition,
+  QuickFillRequest,
+  QuickFillResponse,
   RuntimeRequirements,
   TaskNodeRegistration,
   TaskTypeDefinition,
@@ -19,6 +21,7 @@ import {
   TaskConfig,
   TaskSettingItem,
   TaskSettingSection,
+  VISIBILITY_OP,
   configHelpers,
   nodeDefinition,
   normalizeCommonConfig,
@@ -39,6 +42,11 @@ import {
   HANDLER_FILL_IDENTITY,
   HANDLER_FILL_PAYMENT,
   HANDLER_INITIALIZE,
+  HANDLER_LAUNCH_ACQUIRE_PROXY,
+  HANDLER_LAUNCH_COMPLETE,
+  HANDLER_LAUNCH_CREATE_INSTANCE,
+  HANDLER_LAUNCH_DISCOVER_RESOURCES,
+  HANDLER_LAUNCH_INITIALIZE,
   HANDLER_OPEN_PAYMENT,
   HANDLER_OPEN_SIGNUP,
   HANDLER_OPEN_VERIFICATION,
@@ -48,6 +56,12 @@ import {
   HANDLER_SOLVE_CAPTCHA,
   HANDLER_SUBMIT_REGISTRATION,
   HANDLER_WAIT_FOR_INSPECTION,
+  LAUNCH_DEFAULT_ARM_MEMORY_GB,
+  LAUNCH_DEFAULT_ARM_OCPUS,
+  LAUNCH_DEFAULT_BOOT_VOLUME_GB,
+  LAUNCH_OS_UBUNTU_24_04,
+  LAUNCH_SHAPE_TYPE_AMD,
+  LAUNCH_SHAPE_TYPE_ARM,
   MODULE_ORACLE,
   MODULE_SETTING_ADDRESS1,
   MODULE_SETTING_BILLING_COUNTRY,
@@ -62,6 +76,22 @@ import {
   MODULE_SETTING_HOME_REGION,
   MODULE_SETTING_JOB_TITLE,
   MODULE_SETTING_LAST_NAME,
+  MODULE_SETTING_LAUNCH_AD,
+  MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB,
+  MODULE_SETTING_LAUNCH_DISPLAY_NAME,
+  MODULE_SETTING_LAUNCH_IMAGE_ID,
+  MODULE_SETTING_LAUNCH_MEMORY_GB,
+  MODULE_SETTING_LAUNCH_OCPUS,
+  MODULE_SETTING_LAUNCH_OS_PRESET,
+  MODULE_SETTING_LAUNCH_SHAPE_TYPE,
+  MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
+  MODULE_SETTING_LAUNCH_SUBNET_ID,
+  MODULE_SETTING_OCI_COMPARTMENT_ID,
+  MODULE_SETTING_OCI_FINGERPRINT,
+  MODULE_SETTING_OCI_PRIVATE_KEY,
+  MODULE_SETTING_OCI_REGION,
+  MODULE_SETTING_OCI_TENANCY,
+  MODULE_SETTING_OCI_USER,
   MODULE_SETTING_PASSWORD,
   MODULE_SETTING_PHONE_NUMBER,
   MODULE_SETTING_POSTAL_CODE,
@@ -74,6 +104,11 @@ import {
   NODE_FILL_IDENTITY,
   NODE_FILL_PAYMENT,
   NODE_INITIALIZE,
+  NODE_LAUNCH_ACQUIRE_PROXY,
+  NODE_LAUNCH_COMPLETE,
+  NODE_LAUNCH_CREATE_INSTANCE,
+  NODE_LAUNCH_DISCOVER_RESOURCES,
+  NODE_LAUNCH_INITIALIZE,
   NODE_OPEN_PAYMENT,
   NODE_OPEN_SIGNUP,
   NODE_OPEN_VERIFICATION,
@@ -83,12 +118,18 @@ import {
   NODE_SOLVE_CAPTCHA,
   NODE_SUBMIT_REGISTRATION,
   NODE_WAIT_FOR_INSPECTION,
+  QUICK_FILL_OCI_CONFIG,
+  RESULT_CODE_ALREADY_LAUNCHED,
+  SIGNAL_ALREADY_LAUNCHED,
   SIGNAL_EMAIL_VERIFICATION_FAILED,
   SIGNAL_POSSIBLE_SUCCESS,
   SIGNAL_REGISTRATION_REJECTED,
   TASK_TYPE_ORACLE,
+  WORKFLOW_LAUNCH_INSTANCE,
   WORKFLOW_REGISTRATION,
 } from './contract.ts';
+import { LAUNCH_OS_PRESETS } from './launch.ts';
+import { ociConfigToQuickFillValues } from './oci_config_parser.ts';
 import { billingCountryOptions, homeRegionOptions } from './options.ts';
 
 export const ORACLE_ACCOUNT_POOLS: string[] = [
@@ -105,8 +146,8 @@ function oracleTaskObservations() {
   return [
     observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['oracle_signup']),
     observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node', 'hcaptcha']),
-    observation(OBSERVATION_SOURCE.REMOTE_API, ['mailbox', 'proxy_binding']),
-    observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['oracle_registration']),
+    observation(OBSERVATION_SOURCE.REMOTE_API, ['mailbox', 'proxy_binding', 'oci_api']),
+    observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['oracle_registration', 'oracle_launch']),
   ];
 }
 
@@ -320,6 +361,289 @@ export function registrationWorkflow(): WorkflowDefinition {
   };
 }
 
+export function launchInstanceSettingsSchema(): TaskSettingSection[] {
+  const armOnlyVisibility = {
+    all: [{ key: `module.${MODULE_SETTING_LAUNCH_SHAPE_TYPE}`, op: VISIBILITY_OP.IN, values: [LAUNCH_SHAPE_TYPE_ARM] }],
+  };
+  const privateKeyField = settingsField({
+    key: `module.${MODULE_SETTING_OCI_PRIVATE_KEY}`,
+    label: 'API 私钥 (PEM)',
+    flowLabel: 'API 私钥',
+    controlType: SETTING_CONTROL.SECRET,
+    width: 'wide',
+    placeholder: '粘贴无密码保护的 PEM 私钥',
+    meta: { row: 3, multiline: true },
+  });
+  const sshKeyField = settingsField({
+    key: `module.${MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY}`,
+    label: 'SSH 公钥（留空自动生成）',
+    flowLabel: 'SSH 公钥',
+    controlType: SETTING_CONTROL.TEXTAREA,
+    width: 'wide',
+    meta: {
+      row: 2,
+      splitMode: 'raw',
+      placeholder: 'ssh-ed25519 AAAA...（留空将自动生成 Ed25519 密钥对并在开机成功后导出私钥）',
+    },
+  });
+
+  return [
+    settingsSection({
+      id: 'proxy',
+      label: '代理设置',
+      block: SETTING_BLOCK.PROXY,
+    }),
+    settingsSection({
+      id: 'oracle_oci_credentials',
+      label: 'Oracle API 凭据',
+      layout: 'grouped-inline',
+      quickFills: [
+        {
+          id: QUICK_FILL_OCI_CONFIG,
+          label: '一键填写',
+          title: '识别 Oracle API 配置',
+          placeholder:
+            '[DEFAULT]\nuser=ocid1.user.oc1..xxxx\nfingerprint=xx:xx:...\ntenancy=ocid1.tenancy.oc1..xxxx\nregion=us-sanjose-1',
+          submitLabel: '识别并填写',
+          row: 1,
+        },
+      ],
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_OCI_USER}`,
+          label: '用户 OCID (user)',
+          flowLabel: '用户 OCID',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'wide',
+          placeholder: 'ocid1.user.oc1..',
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_OCI_REGION}`,
+          label: '区域 (region)',
+          flowLabel: '区域',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+          placeholder: 'us-sanjose-1',
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_OCI_FINGERPRINT}`,
+          label: '指纹 (fingerprint)',
+          flowLabel: '指纹',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'wide',
+          placeholder: 'xx:xx:...',
+          meta: { row: 2 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_OCI_TENANCY}`,
+          label: '租户 OCID (tenancy)',
+          flowLabel: '租户 OCID',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'wide',
+          placeholder: 'ocid1.tenancy.oc1..',
+          meta: { row: 2 },
+        }),
+        privateKeyField,
+        settingsField({
+          key: `module.${MODULE_SETTING_OCI_COMPARTMENT_ID}`,
+          label: '区间 OCID（可选）',
+          flowLabel: '区间 OCID',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+          placeholder: '留空默认同 Tenancy',
+          meta: { row: 3 },
+        }),
+      ],
+    }),
+    settingsSection({
+      id: 'oracle_instance_spec',
+      label: '实例配置',
+      layout: 'grouped-inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_SHAPE_TYPE}`,
+          label: '免费机型',
+          flowLabel: '免费机型',
+          controlType: SETTING_CONTROL.SELECT,
+          width: 'medium',
+          options: [
+            { value: LAUNCH_SHAPE_TYPE_ARM, label: 'ARM 免费机型 (A1.Flex)' },
+            { value: LAUNCH_SHAPE_TYPE_AMD, label: 'AMD 免费机型 (E2.1.Micro)' },
+          ],
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_OCPUS}`,
+          label: '核心数 (1-4)',
+          flowLabel: '核心数',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: armOnlyVisibility,
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_MEMORY_GB}`,
+          label: '内存 GB (6-24)',
+          flowLabel: '内存 GB',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: armOnlyVisibility,
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB}`,
+          label: '硬盘 GB (47-200)',
+          flowLabel: '硬盘 GB',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_OS_PRESET}`,
+          label: '系统镜像',
+          flowLabel: '系统镜像',
+          controlType: SETTING_CONTROL.SELECT,
+          width: 'medium',
+          options: LAUNCH_OS_PRESETS.map((preset) => ({ value: preset.id, label: preset.label })),
+          meta: { row: 2 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_DISPLAY_NAME}`,
+          label: '实例名称（可选）',
+          flowLabel: '实例名称',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+          placeholder: '留空自动命名',
+          meta: { row: 2 },
+        }),
+      ],
+    }),
+    settingsSection({
+      id: 'oracle_instance_advanced',
+      label: '资源覆盖（可选）',
+      layout: 'grouped-inline',
+      items: [
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_AD}`,
+          label: '指定可用区 AD',
+          flowLabel: '可用区 AD',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+          placeholder: '留空自动探测并缓存',
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_SUBNET_ID}`,
+          label: '指定子网 OCID',
+          flowLabel: '子网 OCID',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'wide',
+          placeholder: '留空自动查首个公网子网并缓存',
+          meta: { row: 1 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_IMAGE_ID}`,
+          label: '指定镜像 OCID',
+          flowLabel: '镜像 OCID',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'wide',
+          placeholder: '留空按系统与机型自动拉取并缓存',
+          meta: { row: 1 },
+        }),
+        sshKeyField,
+      ],
+    }),
+  ];
+}
+
+const LAUNCH_WORKFLOW_NODES = [
+  { id: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE },
+  { id: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY },
+  { id: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES },
+  { id: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE },
+  { id: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE },
+] as const;
+
+export function launchInstanceWorkflow(): WorkflowDefinition {
+  const statistics = [
+    { code: 'success', label: '开机成功', resultCodes: ['success'] },
+    { code: RESULT_CODE_ALREADY_LAUNCHED, label: '已开机跳过', resultCodes: [RESULT_CODE_ALREADY_LAUNCHED] },
+    { code: 'failure', label: '失败', resultCodes: ['failure'] },
+  ];
+
+  const transitions = workflowTransitions([
+    { from: NODE_LAUNCH_INITIALIZE, to: NODE_LAUNCH_ACQUIRE_PROXY, signal: 'default', intent: 'normal' },
+    {
+      from: NODE_LAUNCH_INITIALIZE,
+      to: NODE_LAUNCH_COMPLETE,
+      signal: SIGNAL_ALREADY_LAUNCHED,
+      intent: 'jump',
+      skipNodeIds: [NODE_LAUNCH_ACQUIRE_PROXY, NODE_LAUNCH_DISCOVER_RESOURCES, NODE_LAUNCH_CREATE_INSTANCE],
+    },
+    {
+      from: NODE_LAUNCH_INITIALIZE,
+      to: NODE_LAUNCH_COMPLETE,
+      signal: 'failed',
+      intent: 'failed',
+      skipNodeIds: [NODE_LAUNCH_ACQUIRE_PROXY, NODE_LAUNCH_DISCOVER_RESOURCES, NODE_LAUNCH_CREATE_INSTANCE],
+      failFlow: true,
+    },
+    { from: NODE_LAUNCH_ACQUIRE_PROXY, to: NODE_LAUNCH_DISCOVER_RESOURCES, signal: 'default', intent: 'normal' },
+    {
+      from: NODE_LAUNCH_ACQUIRE_PROXY,
+      to: NODE_LAUNCH_COMPLETE,
+      signal: 'failed',
+      intent: 'failed',
+      skipNodeIds: [NODE_LAUNCH_DISCOVER_RESOURCES, NODE_LAUNCH_CREATE_INSTANCE],
+      failFlow: true,
+    },
+    { from: NODE_LAUNCH_DISCOVER_RESOURCES, to: NODE_LAUNCH_CREATE_INSTANCE, signal: 'default', intent: 'normal' },
+    {
+      from: NODE_LAUNCH_DISCOVER_RESOURCES,
+      to: NODE_LAUNCH_COMPLETE,
+      signal: 'failed',
+      intent: 'failed',
+      skipNodeIds: [NODE_LAUNCH_CREATE_INSTANCE],
+      failFlow: true,
+    },
+    { from: NODE_LAUNCH_CREATE_INSTANCE, to: NODE_LAUNCH_COMPLETE, signal: 'default', intent: 'normal' },
+    {
+      from: NODE_LAUNCH_CREATE_INSTANCE,
+      to: NODE_LAUNCH_COMPLETE,
+      signal: 'failed',
+      intent: 'failed',
+      failFlow: true,
+    },
+    { from: NODE_LAUNCH_COMPLETE, signal: 'default', endFlow: true },
+    { from: NODE_LAUNCH_COMPLETE, signal: 'failed', endFlow: true, failFlow: true },
+  ]);
+
+  return {
+    id: WORKFLOW_LAUNCH_INSTANCE,
+    moduleId: MODULE_ORACLE,
+    name: '实例开机',
+    label: '实例开机',
+    executionKind: EXECUTION_KIND.API,
+    runtimeRequirements: {
+      proxy: true,
+    },
+    settingsSchema: launchInstanceSettingsSchema(),
+    nodes: LAUNCH_WORKFLOW_NODES.map((n) => ({ id: n.id, handler: n.handler })),
+    lifecycle: {
+      initializeNodeId: NODE_LAUNCH_INITIALIZE,
+      finalizeNodeId: NODE_LAUNCH_COMPLETE,
+    },
+    transitions,
+    runStatistics: statistics,
+    runInfo: statistics.map((stat) => ({ code: stat.code, label: stat.label })),
+    runPolicy: {
+      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+    },
+  };
+}
+
 export function modules(): ModuleDefinition[] {
   const tt = taskTypeDefinition();
   return [
@@ -329,7 +653,7 @@ export function modules(): ModuleDefinition[] {
       type: tt.id,
       typeDefinition: tt,
       defaultWorkflow: WORKFLOW_REGISTRATION,
-      workflows: [registrationWorkflow()],
+      workflows: [registrationWorkflow(), launchInstanceWorkflow()],
     },
   ];
 }
@@ -363,6 +687,78 @@ function makeOracleNodeDef(id: string, name: string, handler: string): TaskNodeR
   });
 }
 
+function launchNodes(): TaskNodeRegistration[] {
+  const launchResultCodes = [
+    { code: 'success', label: '开机成功' },
+    { code: RESULT_CODE_ALREADY_LAUNCHED, label: '已开机跳过' },
+    { code: 'failure', label: '失败' },
+  ];
+  return [
+    nodeDefinition({
+      id: NODE_LAUNCH_INITIALIZE,
+      taskType: TASK_TYPE_ORACLE,
+      name: '检查本地开机记录与参数',
+      group: 'Oracle 开机',
+      handler: HANDLER_LAUNCH_INITIALIZE,
+      capabilities: [],
+      observations: [observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['oracle_launch'])],
+      dataContract: {
+        resultCodes: launchResultCodes,
+        dataFields: [
+          { key: 'instanceId', label: '实例 ID' },
+          { key: 'publicIp', label: '公网 IP' },
+        ],
+      },
+    }),
+    nodeDefinition({
+      id: NODE_LAUNCH_ACQUIRE_PROXY,
+      taskType: TASK_TYPE_ORACLE,
+      name: '获取代理',
+      group: 'Oracle 开机',
+      handler: HANDLER_LAUNCH_ACQUIRE_PROXY,
+      capabilities: [CAPABILITY.PROXY],
+      observations: [observation(OBSERVATION_SOURCE.REMOTE_API, ['proxy_binding'])],
+      dataContract: { resultCodes: launchResultCodes },
+    }),
+    nodeDefinition({
+      id: NODE_LAUNCH_DISCOVER_RESOURCES,
+      taskType: TASK_TYPE_ORACLE,
+      name: '探测并缓存区域资源',
+      group: 'Oracle 开机',
+      handler: HANDLER_LAUNCH_DISCOVER_RESOURCES,
+      capabilities: [CAPABILITY.PROXY],
+      observations: [observation(OBSERVATION_SOURCE.REMOTE_API, ['oci_api'])],
+      dataContract: { resultCodes: launchResultCodes },
+    }),
+    nodeDefinition({
+      id: NODE_LAUNCH_CREATE_INSTANCE,
+      taskType: TASK_TYPE_ORACLE,
+      name: '创建免费实例',
+      group: 'Oracle 开机',
+      handler: HANDLER_LAUNCH_CREATE_INSTANCE,
+      capabilities: [CAPABILITY.PROXY],
+      observations: [observation(OBSERVATION_SOURCE.REMOTE_API, ['oci_api'])],
+      dataContract: {
+        resultCodes: launchResultCodes,
+        dataFields: [
+          { key: 'instanceId', label: '实例 ID' },
+          { key: 'publicIp', label: '公网 IP' },
+        ],
+      },
+    }),
+    nodeDefinition({
+      id: NODE_LAUNCH_COMPLETE,
+      taskType: TASK_TYPE_ORACLE,
+      name: '结束开机并归还代理',
+      group: 'Oracle 开机',
+      handler: HANDLER_LAUNCH_COMPLETE,
+      capabilities: [CAPABILITY.PROXY],
+      observations: [observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['oracle_launch'])],
+      dataContract: { resultCodes: launchResultCodes },
+    }),
+  ];
+}
+
 export function nodes(): TaskNodeRegistration[] {
   return [
     makeOracleNodeDef(NODE_INITIALIZE, '初始化注册', HANDLER_INITIALIZE),
@@ -382,6 +778,7 @@ export function nodes(): TaskNodeRegistration[] {
     makeOracleNodeDef(NODE_CHECK_RESULT, '检查邮箱验证失败、ABC 错误及注册结果', HANDLER_CHECK_RESULT),
     makeOracleNodeDef(NODE_WAIT_FOR_INSPECTION, '疑似成功，保留现场等待手动停止', HANDLER_WAIT_FOR_INSPECTION),
     makeOracleNodeDef(NODE_COMPLETE, '结束注册', HANDLER_COMPLETE),
+    ...launchNodes(),
   ];
 }
 
@@ -389,8 +786,29 @@ export function describe(): DescribeResponse {
   return {
     modules: modules(),
     taskTypes: [taskTypeDefinition()],
-    workflows: [registrationWorkflow()],
+    workflows: [registrationWorkflow(), launchInstanceWorkflow()],
     nodes: nodes(),
+  };
+}
+
+export function defaultLaunchModule(): Record<string, unknown> {
+  return {
+    [MODULE_SETTING_OCI_USER]: '',
+    [MODULE_SETTING_OCI_FINGERPRINT]: '',
+    [MODULE_SETTING_OCI_TENANCY]: '',
+    [MODULE_SETTING_OCI_REGION]: '',
+    [MODULE_SETTING_OCI_PRIVATE_KEY]: '',
+    [MODULE_SETTING_OCI_COMPARTMENT_ID]: '',
+    [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+    [MODULE_SETTING_LAUNCH_OCPUS]: LAUNCH_DEFAULT_ARM_OCPUS,
+    [MODULE_SETTING_LAUNCH_MEMORY_GB]: LAUNCH_DEFAULT_ARM_MEMORY_GB,
+    [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: LAUNCH_DEFAULT_BOOT_VOLUME_GB,
+    [MODULE_SETTING_LAUNCH_OS_PRESET]: LAUNCH_OS_UBUNTU_24_04,
+    [MODULE_SETTING_LAUNCH_DISPLAY_NAME]: '',
+    [MODULE_SETTING_LAUNCH_AD]: '',
+    [MODULE_SETTING_LAUNCH_SUBNET_ID]: '',
+    [MODULE_SETTING_LAUNCH_IMAGE_ID]: '',
+    [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: '',
   };
 }
 
@@ -439,6 +857,36 @@ export function defaultConfig(): TaskConfig {
   };
 }
 
+function selectedWorkflowId(rawObj: Record<string, unknown>): string {
+  const runtime =
+    rawObj.runtime && typeof rawObj.runtime === 'object' && !Array.isArray(rawObj.runtime)
+      ? (rawObj.runtime as Record<string, unknown>)
+      : {};
+  const wf = typeof runtime.workflow === 'string' ? runtime.workflow.trim().toLowerCase() : '';
+  return wf || WORKFLOW_REGISTRATION;
+}
+
+function normalizeMultilineText(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+}
+
+function normalizeNumberSetting(val: unknown, fallback: number): number {
+  if (val === undefined || val === null || val === '') {
+    return fallback;
+  }
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : fallback;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return fallback;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  return fallback;
+}
+
 export function normalizeConfig(rawCfg: unknown): TaskConfig {
   const rawObj =
     rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? (rawCfg as Record<string, unknown>) : {};
@@ -446,6 +894,63 @@ export function normalizeConfig(rawCfg: unknown): TaskConfig {
     rawObj.module && typeof rawObj.module === 'object' && !Array.isArray(rawObj.module)
       ? (rawObj.module as Record<string, unknown>)
       : {};
+  const workflow = selectedWorkflowId(rawObj);
+
+  if (workflow === WORKFLOW_LAUNCH_INSTANCE) {
+    const launchDefault: TaskConfig = {
+      runtime: {
+        workflow: WORKFLOW_LAUNCH_INSTANCE,
+        executionRange: 'full',
+      },
+      proxy: {
+        source: 'none',
+        rotationInterval: 1,
+      },
+      module: defaultLaunchModule(),
+    };
+    const cfg = normalizeCommonConfig(rawCfg, launchDefault);
+    delete cfg.account;
+    delete cfg.webSession;
+    cfg.runtime = {
+      ...(cfg.runtime ?? {}),
+      workflow: WORKFLOW_LAUNCH_INSTANCE,
+    };
+
+    const moduleOut: Record<string, unknown> = defaultLaunchModule();
+    const multilineKeys = new Set<string>([
+      MODULE_SETTING_OCI_PRIVATE_KEY,
+      MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
+    ]);
+    const numericDefaults: Record<string, number> = {
+      [MODULE_SETTING_LAUNCH_OCPUS]: LAUNCH_DEFAULT_ARM_OCPUS,
+      [MODULE_SETTING_LAUNCH_MEMORY_GB]: LAUNCH_DEFAULT_ARM_MEMORY_GB,
+      [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: LAUNCH_DEFAULT_BOOT_VOLUME_GB,
+    };
+    for (const key of Object.keys(moduleOut)) {
+      if (rawMod[key] === undefined) {
+        continue;
+      }
+      if (key in numericDefaults) {
+        moduleOut[key] = normalizeNumberSetting(rawMod[key], numericDefaults[key]);
+      } else if (multilineKeys.has(key)) {
+        moduleOut[key] = normalizeMultilineText(rawMod[key]);
+      } else if (key === MODULE_SETTING_OCI_REGION || key === MODULE_SETTING_LAUNCH_SHAPE_TYPE) {
+        moduleOut[key] = typeof rawMod[key] === 'string' ? rawMod[key].trim().toLowerCase() : rawMod[key];
+      } else {
+        const v = rawMod[key];
+        moduleOut[key] = typeof v === 'string' ? v.trim() : v;
+      }
+    }
+    if (moduleOut[MODULE_SETTING_LAUNCH_SHAPE_TYPE] === '') {
+      moduleOut[MODULE_SETTING_LAUNCH_SHAPE_TYPE] = LAUNCH_SHAPE_TYPE_ARM;
+    }
+    if (moduleOut[MODULE_SETTING_LAUNCH_OS_PRESET] === '') {
+      moduleOut[MODULE_SETTING_LAUNCH_OS_PRESET] = LAUNCH_OS_UBUNTU_24_04;
+    }
+    cfg.module = moduleOut;
+    return cfg;
+  }
+
   const cfg = normalizeCommonConfig(rawCfg, defaultConfig());
   const acc = (cfg.account ?? {}) as Record<string, unknown>;
   const timeout = configHelpers.getInt(acc, 'emailCodeTimeoutSeconds', 0);
@@ -476,10 +981,22 @@ export function normalizeConfig(rawCfg: unknown): TaskConfig {
 }
 
 export function validateConfig(rawCfg: unknown): void {
-  const cfg = normalizeCommonConfig(rawCfg, defaultConfig());
+  const rawObj =
+    rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? (rawCfg as Record<string, unknown>) : {};
+  const cfg = normalizeConfig(rawObj);
   if (!cfg.module || typeof cfg.module !== 'object') {
     throw new AmError('MISSING_MODULE_CONFIG', 'Oracle 模块配置缺失');
   }
+}
+
+export function quickFill(req: QuickFillRequest): QuickFillResponse {
+  if (String(req?.quickFillId ?? '').trim() !== QUICK_FILL_OCI_CONFIG) {
+    return { handled: false, values: {} };
+  }
+  return {
+    handled: true,
+    values: ociConfigToQuickFillValues(String(req?.text ?? '')),
+  };
 }
 
 export function settingConfigValues(
@@ -502,6 +1019,15 @@ export function settingConfigValues(
 export function runtimeRequirements(rawCfg?: unknown): { requirements: RuntimeRequirements; handled: boolean } {
   const cfg =
     rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? (rawCfg as Record<string, unknown>) : {};
+  const workflow = selectedWorkflowId(cfg);
+  if (workflow === WORKFLOW_LAUNCH_INSTANCE) {
+    return {
+      requirements: {
+        proxy: true,
+      },
+      handled: true,
+    };
+  }
   const ws = (cfg.webSession as Record<string, unknown> | undefined) ?? {};
   const mode = String(ws.persistenceMode ?? 'task').trim().toLowerCase() || 'task';
   return {
