@@ -60,6 +60,7 @@ const DEFAULT_BROWSER_ACTIONS = new Set([
   'capture_frame_screenshot',
   'fetch_in_frame',
   'eval_main_world',
+  'get_loaded_resource',
   'submit_hcaptcha_answer',
   'refresh_hcaptcha_challenge',
   'click_point_native',
