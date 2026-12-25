@@ -7,7 +7,6 @@ import {
   ACCOUNT_FIELD_APPLY_STATUS,
   ACCOUNT_FIELD_FIRST_NAME,
   ACCOUNT_FIELD_STUDENT_EMAIL,
-  ACCOUNT_FIELD_TOTP_SECRET,
   ACCOUNT_FILTER_MODE_INCLUDE,
   ACCOUNT_POOL_OUTLOOK,
   ACCOUNT_POOL_UMGC,
@@ -122,11 +121,11 @@ describe('umgc manifest, describe, config & pure utilities', () => {
       assert.doesNotMatch(text, /\brequire\(['"]/, `forbidden require() in ${file}`);
       assert.doesNotMatch(text, /\bBuffer\./, `forbidden Buffer usage in ${file}`);
       assert.doesNotMatch(text, /\bprocess\./, `forbidden process usage in ${file}`);
-      assert.doesNotMatch(text, /twofa/i, `forbidden twofa reference in ${file}`);
+      assert.doesNotMatch(text, /\btwofa\b/i, `forbidden twofa reference in ${file}`);
     }
   });
 
-  it('describes 1 module, 4 workflows, 35 nodes, and all UMGC account fields including hidden totp_secret', () => {
+  it('describes 1 module, 4 workflows, 35 nodes, and all UMGC account fields', () => {
     const desc = umgcPlugin.describe();
     assert.equal(desc.modules?.length, 1);
     assert.equal(desc.modules?.[0].id, MODULE_UMGC);
@@ -169,17 +168,17 @@ describe('umgc manifest, describe, config & pure utilities', () => {
 
     // Ensure node capabilities only declare canonical task-runner capabilities (totp stays in manifest.json)
     const signInNode = desc.nodes?.find((n) => n.handler === 'umgc.select_course.sign_in');
-    assert.deepEqual(signInNode?.capabilities, ['browser']);
+    assert.deepEqual(signInNode?.capabilities, ['browser', 'account_pool']);
     assert.ok(!signInNode?.capabilities?.includes('totp'));
     assert.ok(!signInNode?.capabilities?.includes('twofa'));
 
-    // Ensure totp_secret is registered as hidden sideloaded field across UMGC pools
-    const totpField = desc.accountFields?.find((f) => f.key === ACCOUNT_FIELD_TOTP_SECRET);
-    assert.ok(totpField);
-    assert.equal(totpField.defaultVisible, false);
-    assert.equal(totpField.group, 'UMGC');
-    assert.ok(totpField.pools?.includes(ACCOUNT_POOL_UMGC));
-    assert.ok(totpField.pools?.includes(ACCOUNT_POOL_OUTLOOK));
+    const setupAuthNode = desc.nodes?.find((n) => n.handler === 'umgc.select_course.setup_authenticator');
+    assert.deepEqual(setupAuthNode?.capabilities, ['browser', 'account_pool']);
+    assert.ok(!setupAuthNode?.capabilities?.includes('totp'));
+    assert.ok(!setupAuthNode?.capabilities?.includes('twofa'));
+
+    // Ensure totp_secret is no longer declared as a sideloaded account field
+    assert.ok(!desc.accountFields?.some((f) => f.key === 'totp_secret'));
     assert.ok(desc.accountFields?.some((f) => f.key === ACCOUNT_FIELD_APPLY_STATUS));
     assert.ok(desc.accountFields?.some((f) => f.key === ACCOUNT_FIELD_STUDENT_EMAIL));
   });

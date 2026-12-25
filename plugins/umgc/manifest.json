@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "umgc",
   "name": "UMGC",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "UMGC 校园账号申请、开户状态同步、选课与邮箱转发自动化工作流。",
   "runtime": "js",
   "entry": "plugin.js",

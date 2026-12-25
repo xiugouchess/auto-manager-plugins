@@ -136,7 +136,6 @@ export const ACCOUNT_FIELD_APPROVED_AT_UNIX_MILLI = 'umgcApprovedAtUnixMilli';
 export const ACCOUNT_FIELD_ENROLLED_CLASS = 'umgcEnrolledClass';
 export const ACCOUNT_FIELD_ENROLLED_AT_UNIX_MILLI = 'umgcEnrolledAtUnixMilli';
 export const ACCOUNT_FIELD_FORWARDED_AT_UNIX_MILLI = 'umgcForwardedAtUnixMilli';
-export const ACCOUNT_FIELD_TOTP_SECRET = 'totp_secret';
 
 export const UMGC_APPLY_PENDING = 'pending';
 export const UMGC_APPLY_REGISTERED = 'registered';

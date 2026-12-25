@@ -3,7 +3,6 @@ import zlib from 'node:zlib';
 import { describe, it } from 'node:test';
 import { withMockAm } from '@am/sdk/testing';
 import {
-  ACCOUNT_FIELD_TOTP_SECRET,
   HANDLER_SELECT_COURSE_COMPLETE,
   HANDLER_SELECT_COURSE_INITIALIZE,
   HANDLER_SETUP_AUTHENTICATOR,
@@ -15,12 +14,12 @@ import {
   MODULE_UMGC,
   NODE_COMPLETE,
   SIGNAL_PORTAL_READY,
-  TASK_TYPE_UMGC,
   WORKFLOW_UMGC_SELECT_COURSE,
   umgcPlugin,
 } from '../src/index.ts';
 import {
   courseLabelFromPlannerAria,
+  extractAndPersistLocalTotpSecret,
   extractAuthenticatorQRCodeBytes,
   portalPageForProbe,
   umgcCartItemCount,
@@ -364,10 +363,12 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
     const reversedHtml = `<div><img src="data:image/png;base64,${bmpBytes.toString('base64').replace(/(.{40})/g, '$1\n')}" data-testid="reskin-step-image" /></div>`;
     assert.deepEqual(extractAuthenticatorQRCodeBytes(reversedHtml), new Uint8Array(bmpBytes));
 
-    // Full setupAuthenticator flow using PNG QR + subsequent signIn OTC using stored pluginData
+    // Full setupAuthenticator flow using PNG QR + subsequent signIn OTC using core twoFactorSecret via findUMGC
     type MockPage = 'auth_qrcode' | 'auth_enter_otp' | 'auth_done' | 'home' | 'signin_otc';
     const state = new Map<string, string>();
     const pluginDataUpdates: Array<Record<string, string>> = [];
+    const savedUMGCInputs: Array<Record<string, unknown>> = [];
+    const findUMGCIds: string[] = [];
     const filledValues: Array<{ selector: string; value: string }> = [];
     let currentPage: MockPage = 'auth_qrcode';
 
@@ -431,15 +432,41 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
             pool: 'umgc',
             email: 'student@student.umgc.edu',
             password: 'SecretPassword!',
-            pluginData: storedSecret ? { [TASK_TYPE_UMGC]: { [ACCOUNT_FIELD_TOTP_SECRET]: storedSecret } } : {},
+            pluginData: {},
           },
         }),
+        'accountPool.saveUMGC': (p) => {
+          const inp = (p as { input?: Record<string, unknown> }).input ?? {};
+          savedUMGCInputs.push(inp);
+          if (typeof inp.twoFactorSecret === 'string') {
+            storedSecret = inp.twoFactorSecret;
+          }
+          return {
+            id: 'umgc-acc-1',
+            pool: 'umgc',
+            email: String(inp.email ?? 'student@student.umgc.edu'),
+            twoFactorSecret: storedSecret,
+          };
+        },
+        'accountPool.findUMGC': (p) => {
+          const id = String((p as { id?: string }).id ?? '');
+          findUMGCIds.push(id);
+          if (id === 'umgc-acc-1') {
+            return {
+              found: true,
+              account: {
+                id: 'umgc-acc-1',
+                pool: 'umgc',
+                email: 'student@student.umgc.edu',
+                twoFactorSecret: storedSecret,
+              },
+            };
+          }
+          return { found: false, account: {} };
+        },
         'accountPool.setPluginData': (p) => {
           const values = (p as { values?: Record<string, string> }).values ?? {};
           pluginDataUpdates.push(values);
-          if (values[ACCOUNT_FIELD_TOTP_SECRET]) {
-            storedSecret = values[ACCOUNT_FIELD_TOTP_SECRET];
-          }
           return {};
         },
         'accountPool.releaseTaskAccounts': () => ({}),
@@ -494,7 +521,7 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         };
         const request = { task, workerId: 'w-course', executionId: 'e-course', parentTaskId: 't-course' };
 
-        // 1. Initialize & bind local QR -> TOTP secret
+        // 1. Initialize & bind local QR -> saveUMGC core twoFactorSecret (no pluginData sideload write)
         const initOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE });
         assert.equal(initOut?.status, 'complete', initOut?.resultMessage);
 
@@ -502,7 +529,13 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         assert.equal(bindOut?.status, 'complete', bindOut?.resultMessage);
         assert.equal(bindOut?.signal, SIGNAL_PORTAL_READY);
         assert.equal(storedSecret, 'JBSWY3DPEHPK3PXP');
-        assert.ok(pluginDataUpdates.some((u) => u[ACCOUNT_FIELD_TOTP_SECRET] === 'JBSWY3DPEHPK3PXP'));
+        assert.deepEqual(savedUMGCInputs, [
+          {
+            email: 'student@student.umgc.edu',
+            twoFactorSecret: 'JBSWY3DPEHPK3PXP',
+          },
+        ]);
+        assert.ok(pluginDataUpdates.every((u) => !('totp_secret' in u)));
         assert.ok(filledValues.some((f) => f.value === '654321'));
 
         const completeOut = umgcPlugin.executeNode?.({
@@ -512,24 +545,66 @@ describe('umgc portal classifier, outlook helpers & local QR TOTP flow', () => {
         });
         assert.equal(completeOut?.resultCode, 'success');
 
-        // 2. Subsequent run signs in on signin_otc reading persisted totp_secret from pluginData
+        // 2. Subsequent run signs in on signin_otc reading persisted twoFactorSecret via findUMGC
         state.clear();
+        findUMGCIds.length = 0;
         filledValues.length = 0;
         currentPage = 'signin_otc';
         assert.equal(umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE })?.status, 'complete');
         const signOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SIGN_IN });
         assert.equal(signOut?.status, 'complete');
         assert.equal(signOut?.signal, SIGNAL_PORTAL_READY);
+        assert.ok(findUMGCIds.includes('umgc-acc-1'));
         assert.ok(filledValues.some((f) => f.selector === '#idTxtBx_SAOTCC_OTC' && f.value === '654321'));
 
-        // 3. Missing totp_secret yields a clear localized error
+        // 3. Missing twoFactorSecret yields a clear localized error
         storedSecret = '';
         state.clear();
         currentPage = 'signin_otc';
         assert.equal(umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SELECT_COURSE_INITIALIZE })?.status, 'complete');
         const missingOut = umgcPlugin.executeNode?.({ ...request, handler: HANDLER_SIGN_IN });
         assert.equal(missingOut?.status, 'failed');
-        assert.match(String(missingOut?.resultMessage ?? ''), /totp_secret|TOTP/);
+        assert.match(String(missingOut?.resultMessage ?? ''), /twoFactorSecret/);
+
+        // 4. Invalid binding (non-umgc pool or empty email) throws explicitly instead of skipping persistence
+        const fakeRt = {
+          getHTML: () => ({
+            html: `<html><body><img src="data:image/png;base64,${pngBytes.toString('base64')}" data-testid="reskin-step-image"></body></html>`,
+            truncated: false,
+          }),
+        };
+        assert.throws(
+          () =>
+            extractAndPersistLocalTotpSecret(
+              fakeRt as never,
+              {
+                setStateValue() {},
+                data: {
+                  account: {
+                    pool: 'outlook',
+                    account: { id: 'ol-1', pool: 'outlook', email: 'a@outlook.com' },
+                  },
+                },
+              } as never,
+            ),
+          /当前绑定账号无效/,
+        );
+        assert.throws(
+          () =>
+            extractAndPersistLocalTotpSecret(
+              fakeRt as never,
+              {
+                setStateValue() {},
+                data: {
+                  account: {
+                    pool: 'umgc',
+                    account: { id: 'umgc-1', pool: 'umgc', email: '  ' },
+                  },
+                },
+              } as never,
+            ),
+          /当前绑定账号无效/,
+        );
       },
     );
   });

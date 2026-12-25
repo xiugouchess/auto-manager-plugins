@@ -30,7 +30,7 @@ export type AccountGroup = {
   }
 export type OutlookAccount = Account & { clientId: string; token: string; tokenRefreshedAt: number; recoveryEmail: string; aliasCount: number; lastAliasGeneratedAt: number };
 export type GoogleAccount = Account & { clientId: string; clientSecret: string; token: string; phoneCodeUrl: string; twoFactorSecret: string; phoneNumber: string; recoveryEmail: string };
-export type UMGCAccount = Account & { applyEmail: string; studentId: string; clientId: string; token: string; tokenRefreshedAt: number };
+export type UMGCAccount = Account & { applyEmail: string; studentId: string; twoFactorSecret: string; clientId: string; token: string; tokenRefreshedAt: number };
 export type OutlookAliasAccount = { ownerScope: string; id: string; pool: string; email: string; parentAccountId: string; parentEmail: string; generatedAt: number; provider: string; status: string; pluginData: Record<string, Record<string, string>>; groupIds: number[]; createdAt: number; updatedAt: number };
 export type ProfileMeta = { pool: string; accountId: string; note: string; lastLaunchAt: number; proxyHistory: Array<Record<string, unknown>>; sortKey?: string; sortUpdatedAt?: number; updatedAt: number };
 export type CryptoAesGcmEncryptResult = { ciphertext: string; iv: string; nonce: string; tag: string; encoding: string };

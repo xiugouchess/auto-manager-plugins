@@ -34,7 +34,7 @@ UMGC（University of Maryland Global Campus）学生账号申请、开户邮件�
 
 3. **`umgc_select_course`** 与 **`umgc_set_forwarding`**：
    - 共用 Entra ID 登录段（`sign-in`、`setup-authenticator`），支持页面驱动信号互跳：`portal_needs_sign_in`、`portal_needs_authenticator`、`portal_needs_profile`、`portal_ready`。
-   - **本地二维码识别与 TOTP 验证**：进入 `setup-authenticator` 扫码页（`auth_qrcode`）时，插件通过 `browser.getHTML` 截取内联 base64 二维码字节，在本地调用 PNG/BMP 解码提取 `otpauth://totp/...` 中的 Base32 `secret`，写入 `umgc` 账号侧载 `totp_secret` 与临时运行状态；随后的绑定确认（`auth_enter_otp`）及后续轮次登录（`signin_otc`）直接读取账号 `totp_secret` 并调用 `am.totp.generate` 生成 6 位动态口令。
+   - **本地二维码识别与 TOTP 验证**：进入 `setup-authenticator` 扫码页（`auth_qrcode`）时，插件通过 `browser.getHTML` 截取内联 base64 二维码字节，在本地调用 PNG/BMP 解码提取 `otpauth://totp/...` 中的 Base32 `secret`，通过 `accountPool.saveUMGC` 写入 `umgc` 账号池核心字段 `twoFactorSecret` 并写入临时运行状态；随后的绑定确认（`auth_enter_otp`）及后续轮次登录（`signin_otc`）通过 `accountPool.findUMGC` 读取核心 `twoFactorSecret` 并调用 `am.totp.generate` 生成 6 位动态口令。
    - `umgc_select_course` 在搜课前检测购物车角标，已有待结课则发 `portal_cart_ready` 直接跳转 `register-classes`；发现资料校验遮罩则发 `portal_needs_profile` 回跳 `complete-profile`（最多 3 次防死循环）。
    - `umgc_set_forwarding` 读取 `umgc` 账号的 `applyEmail` 作为转发目标；若 Outlook 返回 `Something went wrong`（无邮箱许可），先写回 `umgcApplyStatus = "mailbox_unavailable"` 再失败退出。
 
@@ -57,7 +57,6 @@ UMGC（University of Maryland Global Campus）学生账号申请、开户邮件�
 | `umgcAppliedAtUnixMilli` | 申请时间 | `UMGC` | 否 | 提交申请的 Unix 毫秒时间戳 |
 | `umgcStudentEmail` | 学生邮箱 | `UMGC` | 是 | 门户开户下发的 `@student.umgc.edu` 邮箱 |
 | `umgcStudentPassword` | 学生密码 | `UMGC` | 否 | 密码框隐藏，开户初始密码 |
-| `totp_secret` | TOTP密钥 | `UMGC` | 否 | 密码框隐藏，本地解码并持久化保存的 Entra ID 验证器 Base32 密钥 |
 | `umgcStudentId` | 学号 | `UMGC` | 否 | UMGC EmplID |
 | `umgcApprovedAtUnixMilli` | 通过时间 | `UMGC` | 否 | 开户审核通过写入 Unix 毫秒时间戳 |
 | `umgcEnrolledClass` | 已选课程 | `UMGC` | 否 | 已注册课程班号 |
@@ -120,7 +119,7 @@ node ./scripts/build-plugins.mjs umgc
 | `umgc-update-status-complete` | `umgc.update_status.complete` | `account_pool` | `default` / `failed` | `success` / `failure` |
 | `umgc-select-course-initialize` | `umgc.select_course.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed` | `failure` |
 | `resolve-portal-entry` | `umgc.select_course.resolve_portal_entry` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
-| `sign-in` | `umgc.select_course.sign_in` | `browser` | `portal_ready` / `portal_needs_profile` / `portal_needs_authenticator` / `failed` | `failure` |
+| `sign-in` | `umgc.select_course.sign_in` | `browser`, `account_pool` | `portal_ready` / `portal_needs_profile` / `portal_needs_authenticator` / `failed` | `failure` |
 | `setup-authenticator` | `umgc.select_course.setup_authenticator` | `browser`, `account_pool` | `portal_ready` / `portal_needs_profile` / `portal_needs_sign_in` / `failed` | `failure` |
 | `complete-profile` | `umgc.select_course.complete_profile` | `browser` | `default` / `failed` | `failure` |
 | `search-classes` | `umgc.select_course.search_classes` | `browser` | `default` / `portal_cart_ready` / `portal_needs_profile` / `failed` | `failure` |

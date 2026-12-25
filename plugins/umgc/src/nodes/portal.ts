@@ -2,8 +2,10 @@ import type { NodeOutcome } from '@am/sdk';
 import {
   base64ToBytes,
   decodeQRCodeFromImageBytes,
+  findUMGCAccount,
   parseOtpAuthSecret,
   resolveAccountPool,
+  saveUMGCAccount,
   totpGenerate,
 } from '@am/compat';
 import {
@@ -11,7 +13,6 @@ import {
   ACCOUNT_FIELD_ENROLLED_AT_UNIX_MILLI,
   ACCOUNT_FIELD_ENROLLED_CLASS,
   ACCOUNT_FIELD_STATE,
-  ACCOUNT_FIELD_TOTP_SECRET,
   ACCOUNT_POOL_UMGC,
   CLASS_FORMAT_ONSITE,
   SIGNAL_PORTAL_CART_READY,
@@ -284,24 +285,32 @@ export function extractAndPersistLocalTotpSecret(
   const otpauthURI = decodeQRCodeFromImageBytes(qrBytes);
   const secret = parseOtpAuthSecret(otpauthURI);
 
-  // Persist transiently for the immediate next enter-OTP step and permanently in UMGC pluginData.
+  // Persist transiently for the immediate next enter-OTP step and permanently in UMGC core twoFactorSecret.
   savePortalLoginState(resources, { totpSecret: secret });
   const binding = resources.data.account;
-  if (binding?.account?.id?.trim() && binding?.account?.pool?.trim()) {
-    saveAccountPluginData(binding, {
-      [ACCOUNT_FIELD_TOTP_SECRET]: secret,
-    });
+  const email = String(binding?.account?.email ?? '').trim();
+  const pool = String(binding?.account?.pool ?? '').trim();
+  if (email === '' || pool !== ACCOUNT_POOL_UMGC) {
+    throw new Error(`UMGC 绑定 2FA 密钥无法持久化：当前绑定账号无效（pool=${pool || '<empty>'}, email=${email || '<empty>'}）`);
   }
+  saveUMGCAccount({
+    email,
+    twoFactorSecret: secret,
+  });
   return secret;
 }
 
 export function resolveAccountTotpSecret(resources: RuntimeResourceStore): string {
   const binding = resources.data.account;
-  const persisted = String(
-    binding?.account?.pluginData?.[TASK_TYPE_UMGC]?.[ACCOUNT_FIELD_TOTP_SECRET] ?? '',
-  ).trim();
-  if (persisted !== '') {
-    return persisted;
+  const accountId = String(binding?.account?.id ?? '').trim();
+  if (accountId !== '' && String(binding?.account?.pool ?? '').trim() === ACCOUNT_POOL_UMGC) {
+    const foundRes = findUMGCAccount(accountId);
+    const persisted = foundRes?.found
+      ? String((foundRes.account as { twoFactorSecret?: string } | undefined)?.twoFactorSecret ?? '').trim()
+      : '';
+    if (persisted !== '') {
+      return persisted;
+    }
   }
   const transient = String(loadPortalLoginState(resources).totpSecret ?? '').trim();
   if (transient !== '') {
@@ -309,7 +318,7 @@ export function resolveAccountTotpSecret(resources: RuntimeResourceStore): strin
   }
   const email = String(binding?.account?.email ?? '').trim();
   throw new Error(
-    `UMGC 学生账号${email ? ` (${email})` : ''} 未绑定本地 TOTP 密钥（totp_secret），请先完成验证器绑定`,
+    `UMGC 学生账号${email ? ` (${email})` : ''} 未绑定本地 2FA 密钥（twoFactorSecret），请先完成验证器绑定`,
   );
 }
 

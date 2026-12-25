@@ -76,7 +76,7 @@
 - `accountPool.deleteOutlookWithAliases`：`am.accountPool.deleteOutlookWithAliases({ accountId: string })` -> `{ deleted: boolean; deletedAliases: number }`（删除指定 Outlook 账号及其关联别名；`accountId` 为空时返 `INVALID_ARGUMENT`）
 - `accountPool.findGoogleByEmail`：`am.accountPool.findGoogleByEmail({ email: string })` -> `{ account: GoogleAccount; found: boolean }`
 - `accountPool.upsertGoogle`：`am.accountPool.upsertGoogle({ input: { email: string; password?: string; clientId?: string; clientSecret?: string; token?: string; phoneCodeUrl?: string; twoFactorSecret?: string; twoFactorSource?: string; twoFactorUrlHintMissed?: string; phoneNumber?: string; recoveryEmail?: string; status?: string } })` -> `GoogleAccount`
-- `accountPool.saveUMGC`：`am.accountPool.saveUMGC({ input: { email: string; password?: string; applyEmail?: string; studentId?: string; status?: string; pluginData?: Record<string, Record<string, string>> } })` -> `UMGCAccount`
+- `accountPool.saveUMGC`：`am.accountPool.saveUMGC({ input: { email: string; password?: string; applyEmail?: string; studentId?: string; twoFactorSecret?: string; status?: string; pluginData?: Record<string, Record<string, string>> } })` -> `UMGCAccount`
 - `accountPool.findUMGC`：`am.accountPool.findUMGC({ id: string })` -> `{ account: UMGCAccount; found: boolean }`
 - `accountPool.listOAuthClients`：`am.accountPool.listOAuthClients({ provider?: string })` -> `Array<{ ownerScope: string; id: string; projectName: string; clientId: string; clientSecret: string; provider: string; status: string; authorizedCount: number; createdAt: number; updatedAt: number }>`
 - `accountPool.findOAuthClient`：`am.accountPool.findOAuthClient({ id: string })` -> `{ client: OAuthClient; found: boolean }`

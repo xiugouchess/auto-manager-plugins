@@ -272,7 +272,7 @@ export function nodeDefinitions(): TaskNodeRegistration[] {
       NODE_SIGN_IN,
       '登录学生账号',
       HANDLER_SIGN_IN,
-      [CAPABILITY.BROWSER],
+      [CAPABILITY.BROWSER, CAPABILITY.ACCOUNT_POOL],
       [
         observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['microsoft_sign_in']),
         observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['totp']),
