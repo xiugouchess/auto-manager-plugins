@@ -2,7 +2,7 @@
 
 本指南介绍如何创建一个可编译、可单元测试、可直接打包上传至 AutoManager 宿主机的 TypeScript 插件。
 
-> **规范总纲**：全部加载校验红线、唯一性约束、配置预热、运行上下文边界与 `verify-contracts` 自动化门禁详见 [插件严格契约与加载校验规范](plugin-specification.md)。
+> **规范总纲**：全部加载校验规则、唯一性约束、配置预热、运行上下文边界与 `verify-contracts` 自动化门禁详见 [插件严格契约与加载校验规范](plugin-specification.md)。
 
 ## 标准插件目录结构
 
@@ -340,5 +340,5 @@ export const helloDemoPlugin = registerPlugin({
 | `onTick(req)` | `manifest.hooks.tickIntervalSeconds > 0` 时周期调用；返回 `{ sleep: true }` 进入休眠 | `{}` -> `void \| { sleep?: boolean }` |
 | `onTaskFinished(req)` | `manifest.hooks.onTaskFinished === true` 时在任务结束时调用 | `{ task }` -> `{}` 或 `void` |
 
-> - 账号侧载字段（`accountFields`）通过 `describe().accountFields` 或 `describe().taskTypes[].accountPluginFields` 静态声明。`field.pluginId` 必须是本插件 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`，且严禁在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一 `(pluginId, pool, key)`。
+> - 账号侧载字段（`accountFields`）通过 `describe().accountFields` 或 `describe().taskTypes[].accountPluginFields` 静态声明。`field.pluginId` 必须是本插件 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`，且不可在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一 `(pluginId, pool, key)`。
 > - `registerPlugin(def)` 注册后，插件内可直接调用 `am.log.info`、`am.log.warn`、`am.log.error`（需在 `manifest.capabilities` 中声明 `"runtime"`），并用 `AmError` 携带标准错误码。

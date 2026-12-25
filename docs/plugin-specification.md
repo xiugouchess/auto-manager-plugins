@@ -35,8 +35,8 @@
 
 ### 2.2 `.amplugin` 压缩包约束
 
-- 标准确定性 ZIP 包，路径统一使用正斜杠 `/`，禁止前导 `/` 与 `..` 路径穿越。
-- **禁止符号链接（Symlink）**，打包或解包遇到软链接立即失败。
+- 标准确定性 ZIP 包，路径统一使用正斜杠 `/`，不包含前导 `/` 或 `..` 路径穿越片段。
+- **不包含符号链接（Symlink）**，打包或解包遇到软链接立即失败。
 - 单包体积与解压后总体积上限 **`64 MiB`**，文件总数上限 **`2048` 个**。
 - `manifest.assets` 声明的每个文件必须真实存在于包内；未声明的资产文件无法通过 `runtime.readAsset` 读取。
 
@@ -52,7 +52,7 @@
 
 ---
 
-## 3. `describe()` 全局唯一性与归属红线
+## 3. `describe()` 全局唯一性与归属规则
 
 宿主机加载 `describe()` 响应后，在同一个 `ownerScope` 内执行严格唯一性与归属校验，任何冲突均触发 `RegistryConflictError` 并拒载：
 
@@ -69,7 +69,7 @@
 - **`accountFields` 归属与三元组唯一**：
   - `field.pluginId` 必须是本插件的 `manifest.id` 或本插件某 `taskTypes[].accountPluginId`；
   - `(pluginId, pool, key)` 在同一 `ownerScope` 内全局唯一；
-  - **严禁**在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明同一 `(pluginId, pool, key)`。
+  - 同一 `(pluginId, pool, key)` 不可在 `describe().accountFields` 与 `taskTypes[].accountPluginFields` 中重复声明（否则加载期校验失败）。
 
 ---
 
@@ -99,12 +99,12 @@
   - `onMissing: "fail"`（默认）：目标导出节点不存在时拒绝创建/校验工作流；
   - `onMissing: "skip"`：目标导出节点缺失时跳过执行，并触发 `missingSignal`（省略或为空串时触发 `"default"`）。
 
-### 4.4 两套能力枚举严禁混用
+### 4.4 两套能力枚举的区分
 
 - **`TaskNodeRegistration.capabilities`（Runner 节点能力，仅限 10 项蛇形名称）**：
   `account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`。
 - **`manifest.capabilities`（Host 宿主能力命名空间，共 26 命名空间 / 236 项能力）**：
-  如 `http`、`controlNodes`、`totp`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` 等**仅能**写在 `manifest.capabilities` 中，严禁写入 `TaskNodeRegistration.capabilities`。
+  如 `http`、`controlNodes`、`totp`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` 等**仅能**写在 `manifest.capabilities` 中，不可写入 `TaskNodeRegistration.capabilities`（否则加载期校验失败）。
 
 ---
 
@@ -121,7 +121,7 @@
 ### 5.2 转移表（`transitions`）
 
 - 支持边数组（`FlowTransition[]`）或嵌套映射（`Record<nodeId, Record<signal, FlowTransition>>`）两种序列化形态。
-- 严格禁止：
+- 以下声明会在加载期校验失败并拒绝加载：
   - 空 `from`、空 `signal`；
   - 同一工作流内重复的 `(from, signal)` 边；
   - `from`、`to`/`nextNode`、`skipNodeIds`、`resetNodeIds` 引用不在 `workflow.nodes` 中的越界节点；
@@ -135,7 +135,7 @@
 - 若声明，必须为合法数组，每项包含非空 `id` 与非空 `label`，且 `id` 不得重复；格式错误直接拒载。
 - 必须包含 `id: "full"` 的全量区间。
 - 每个区间（无论是 `segments` 还是 `nodeIds`）至少选中一个业务节点，且**不得包含** `lifecycle.initializeNodeId` 或 `lifecycle.finalizeNodeId`。
-- `segments` 中 `fromNode` 必须位于 `toNode` 之前或同一位置（禁止反向区间）。
+- `segments` 中 `fromNode` 必须位于 `toNode` 之前或同一位置，反向区间会触发加载期校验错误。
 
 ### 5.4 步骤输入映射（`inputMapping`）
 
@@ -163,7 +163,7 @@
    - 若运行期触发 `normalizeConfig` 异常，宿主机记录错误并回退到已通过预热验证的默认配置。
 4. **`settingsSchema` 键对齐约束**：
    - `settingsSchema` 中所有 `module.<key>` 必须存在于 `defaultConfig().module` 中，或能被 `normalizeConfig()` 显式保留；
-   - 严禁出现未展开的 `${...}` 模板键名。
+   - 不包含未展开的 `${...}` 模板键名（出现未展开占位符会在加载期报错）。
 5. **启动校验（`validateConfig`）**：
    - 仅校验工作流结构与启动必要项；业务录入内容的细粒度校验交由初始化节点在执行时完成。
 
@@ -204,10 +204,10 @@
 
 ### 7.4 ES2020 同步单 VM 运行约束
 
-- 全同步执行模型（网络与 IO 由宿主能力阻塞完成），禁止 `node:*`、`process.env`、`setTimeout`、顶层 `await`。
+- 全同步执行模型（网络与 IO 由宿主能力阻塞完成），运行时不支持 `node:*`、`process.env`、`setTimeout`、顶层 `await`。
 - 编译目标 `es2020`，避免 ES2022+ 新增方法（如 `Array.prototype.at`、`String.prototype.replaceAll`、`Object.hasOwn`）。
 - 最大调用栈深度 **`1024`**；单次能力 JSON 负载上限 **`16 MiB`**（`MaxJSONBytes`）；单次执行宿主调用上限 **`10,000`**（`DefaultMaxHostCalls`）；Blob 池配额 **`64 MiB`**。
-- 严禁依赖模块级全局变量跨次保存业务状态。
+- 每次钩子调用独立执行，不应依赖模块级全局变量跨次保存业务状态。
 
 ---
 
@@ -234,6 +234,6 @@
 4. 工作流必填项与摘要一致性：`moduleId` 已声明、`executionKind` 合法、`lifecycle.{initializeNodeId,finalizeNodeId}` 显式声明且在 `workflow.nodes` 内、`modules[].workflows[].adminOnly` 与顶层工作流一致。
 5. 步骤与跨插件引用：所有非 `nodeRef` 步骤**显式声明 `handler`** 且匹配同 `id` 节点；所有 `nodeRef` 指向真实已导出的 `publicId`。
 6. `transitions` 闭环：`from`、`to`、`skipNodeIds`、`resetNodeIds` 均在 `workflow.nodes` 内，无重复 `(from, signal)`。
-7. `settingsSchema` 对齐：禁止未展开 `${...}` 模板键；所有 `module.<key>` 须存在于 `defaultConfig().module` 或被 `normalizeConfig()` 保留。
+7. `settingsSchema` 对齐：不包含未展开 `${...}` 模板键;所有 `module.<key>` 须存在于 `defaultConfig().module` 或被 `normalizeConfig()` 保留。
 8. `inputMapping` 检查：`config.module.<key>` 存在；`step.<upId>.<field>` 指向真实前置步骤及其声明的 `outputFields`/`dataFields`。
 9. 源码调用扫描：所有非默认开放的 `am.<ns>.*` 调用均在 `manifest.capabilities` 中声明；所有字面量 `browserExecuteAction("<action>", ...)` 均命中 `firefox_runtime.go` 动作白名单。

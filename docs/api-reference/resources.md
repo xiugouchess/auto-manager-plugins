@@ -39,7 +39,7 @@
     pool: string;
     accountDomain: string;
     total: number;
-    account: Record<string, unknown>;
+    account: Account;
   }
   ```
 - `accountPool.listAccounts`：
@@ -61,19 +61,7 @@
         values: string[];
       }>;
     };
-  }): Array<{
-    ownerScope?: string;
-    id: string;
-    pool: string;
-    email: string;
-    password?: string;
-    provider?: string;
-    status: string;
-    groupIds?: number[];
-    pluginData?: Record<string, Record<string, string>>;
-    createdAt?: number;
-    updatedAt?: number;
-  }>
+  }): Account[]
   ```
 - `accountPool.listOutlookAccounts`：`am.accountPool.listOutlookAccounts(params?: Record<string, never>)` -> `OutlookAccount[]`
 - `accountPool.listGroups`：`am.accountPool.listGroups(params: { pool: string })` -> `Array<{ id: number; name: string; description: string; color: string; sortOrder: number; memberCount: number; createdAt: number; updatedAt: number }>`
@@ -130,20 +118,7 @@
       includeBody?: boolean;
       messageId?: string;
     };
-  }): Array<{
-    id: string;
-    driver: string;
-    accountId: string;
-    direction: string;
-    mailbox: string;
-    from: string;
-    to: string;
-    subject: string;
-    preview?: string;
-    body: string;
-    bodyHtml?: string;
-    timestamp: number;
-  }>
+  }): MailMessage[]
   ```
 - `mail.getMessage`：
   ```ts
@@ -155,7 +130,7 @@
       includeBody?: boolean;
     };
   }): {
-    message: Record<string, unknown>;
+    message: MailMessage;
     found: boolean;
   }
   ```
@@ -262,7 +237,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
       candidateCells?: number[];
       timeoutSeconds?: number;
     };
-  }): Record<string, unknown>
+  }): RecaptchaGridResult
   ```
 
 - **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
@@ -274,23 +249,23 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 需声明 `"emulator"`。运行期操作统一接收 `acquire` 返回的 `node` 对象（`emulator.Node`）。
 
 ### 节点与实例生命周期管理（7 项）
-- `emulator.listAgents`：`am.emulator.listAgents(params?: Record<string, never>)` -> `AgentInfo[]`
-- `emulator.listReadyAgents`：`am.emulator.listReadyAgents(params?: Record<string, never>)` -> `AgentInfo[]`
-- `emulator.listInstances`：`am.emulator.listInstances({ targetAgentId?: string })` -> `Array<{ agentId: string; agentName: string; instance: InstanceInfo }>`
-- `emulator.manageInstance`：`am.emulator.manageInstance({ agentId: string; request: { agentId?: string; action: string; vmIndex?: number; templateIndex?: number; name?: string; androidVersion?: string; miniDisk?: boolean; settings?: Record<string, string>; display?: Record<string, unknown>; identity?: Record<string, unknown> } })` -> `{ agentId?: string; action: string; vmIndex: number; instance?: InstanceInfo }`
+- `emulator.listAgents`：`am.emulator.listAgents(params?: Record<string, never>)` -> `EmulatorAgentInfo[]`
+- `emulator.listReadyAgents`：`am.emulator.listReadyAgents(params?: Record<string, never>)` -> `EmulatorAgentInfo[]`
+- `emulator.listInstances`：`am.emulator.listInstances({ targetAgentId?: string })` -> `Array<{ agentId: string; agentName: string; instance: EmulatorInstanceInfo }>`
+- `emulator.manageInstance`：`am.emulator.manageInstance({ agentId: string; request: { agentId?: string; action: string; vmIndex?: number; templateIndex?: number; name?: string; androidVersion?: string; miniDisk?: boolean; settings?: Record<string, string>; display?: Record<string, unknown>; identity?: Record<string, unknown> } })` -> `{ agentId?: string; action: string; vmIndex: number; instance?: EmulatorInstanceInfo }`
 - `emulator.acquire`：`am.emulator.acquire({ request: { ownerScope?: string; targetAgentId?: string; nodeId?: string; name?: string; scopeId?: string; ownerId?: string; workerIndex?: number; runIndex?: number; mode: 'clone_template' | 'reuse_instance' | 'create_fresh'; templateIndex?: number; vmIndex?: number; androidVersion?: string; display?: Record<string, unknown>; identity?: Record<string, unknown>; hideWindow?: boolean; proxy?: Record<string, unknown>; waitReadyTimeoutMs?: number } })` -> `EmulatorNode`
 - `emulator.release`：`am.emulator.release({ node: EmulatorNode; release: { action?: 'keep_running' | 'shutdown_keep' | 'shutdown_delete' } })` -> `null`
 - `emulator.releaseScope`：`am.emulator.releaseScope({ scopeId: string; release: { action?: 'keep_running' | 'shutdown_keep' | 'shutdown_delete' } })` -> `{ released: number }`
 
 ### UI 树检查与交互动作（13 项）
 - `emulator.executeAction`：`am.emulator.executeAction({ node: EmulatorNode; request: { type: string; params?: Record<string, unknown>; waitMillis?: number } })` -> `Record<string, unknown>`
-- `emulator.dumpUI`：`am.emulator.dumpUI({ node: EmulatorNode })` -> `{ nodes: UINode[]; count: number; durationMs: number }`
-- `emulator.queryNodes`：`am.emulator.queryNodes({ node: EmulatorNode; selector: EmulatorSelector })` -> `UINode[]`
-- `emulator.waitNode`：`am.emulator.waitNode({ node: EmulatorNode; selector: EmulatorSelector; timeoutMs?: number })` -> `UINode`
-- `emulator.waitAny`：`am.emulator.waitAny({ node: EmulatorNode; branches: Array<{ name: string; selector: EmulatorSelector }>; timeoutMs?: number })` -> `{ branch: string; node: UINode }`
-- `emulator.clickNode`：`am.emulator.clickNode({ node: EmulatorNode; selector: EmulatorSelector; timeoutMs?: number })` -> `UINode`
-- `emulator.fillNode`：`am.emulator.fillNode({ node: EmulatorNode; selector: EmulatorSelector; text: string; timeoutMs?: number })` -> `UINode`
-- `emulator.scrollToNode`：`am.emulator.scrollToNode({ node: EmulatorNode; selector: EmulatorSelector; maxSwipes?: number; direction?: string })` -> `UINode`
+- `emulator.dumpUI`：`am.emulator.dumpUI({ node: EmulatorNode })` -> `{ nodes: EmulatorUINode[]; count: number; durationMs: number }`
+- `emulator.queryNodes`：`am.emulator.queryNodes({ node: EmulatorNode; selector: EmulatorSelector })` -> `EmulatorUINode[]`
+- `emulator.waitNode`：`am.emulator.waitNode({ node: EmulatorNode; selector: EmulatorSelector; timeoutMs?: number })` -> `EmulatorUINode`
+- `emulator.waitAny`：`am.emulator.waitAny({ node: EmulatorNode; branches: Array<{ name: string; selector: EmulatorSelector }>; timeoutMs?: number })` -> `{ branch: string; node: EmulatorUINode }`
+- `emulator.clickNode`：`am.emulator.clickNode({ node: EmulatorNode; selector: EmulatorSelector; timeoutMs?: number })` -> `EmulatorUINode`
+- `emulator.fillNode`：`am.emulator.fillNode({ node: EmulatorNode; selector: EmulatorSelector; text: string; timeoutMs?: number })` -> `EmulatorUINode`
+- `emulator.scrollToNode`：`am.emulator.scrollToNode({ node: EmulatorNode; selector: EmulatorSelector; maxSwipes?: number; direction?: string })` -> `EmulatorUINode`
 - `emulator.screenshot`：`am.emulator.screenshot({ node: EmulatorNode; method?: string; format?: string; quality?: number })` -> `{ format: string; method: string; width: number; height: number; imageBase64: string; durationMs: number }`
 - `emulator.tap`：`am.emulator.tap({ node: EmulatorNode; x: number; y: number })` -> `null`
 - `emulator.swipe`：`am.emulator.swipe({ node: EmulatorNode; x1: number; y1: number; x2: number; y2: number; durationMs?: number })` -> `null`
@@ -306,7 +281,7 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 - `emulator.pushFile`：`am.emulator.pushFile({ node: EmulatorNode; remotePath: string; contentBase64: string })` -> `null`
 - `emulator.pullFile`：`am.emulator.pullFile({ node: EmulatorNode; remotePath: string })` -> `{ contentBase64: string }`
 - `emulator.shell`：`am.emulator.shell({ node: EmulatorNode; command: string })` -> `{ output: string }`
-- `emulator.setProxy`：`am.emulator.setProxy({ node: EmulatorNode; binding: Record<string, unknown>; mode?: 'none' | 'transparent' | 'http_proxy' })` -> `EmulatorNode`
+- `emulator.setProxy`：`am.emulator.setProxy({ node: EmulatorNode; binding: BrowserProxy; mode?: string })` -> `EmulatorNode`
 - `emulator.clearProxy`：`am.emulator.clearProxy({ node: EmulatorNode })` -> `EmulatorNode`
 - `emulator.probeNetwork`：`am.emulator.probeNetwork({ node: EmulatorNode; targetUrl: string })` -> `{ result: string }`
 
@@ -318,10 +293,10 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 需声明 `"nexbrowser"`。对接 NexBrowser 账号身份准备、订单权益同步及代理节点提取。
 
-- `nexbrowser.ensureIdentity`：`am.nexbrowser.ensureIdentity({ account: NexBrowserAccount })` -> `NexBrowserAccount`
-- `nexbrowser.prepareAccount`：`am.nexbrowser.prepareAccount({ request: { account: NexBrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; reportDevice?: boolean; requireDeviceReport?: boolean } })` -> `NexBrowserAccount`
-- `nexbrowser.syncEntitlement`：`am.nexbrowser.syncEntitlement({ request: { account: NexBrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; allowClaim?: boolean; orderTimeout?: number; orderPoll?: number } })` -> `{ account: NexBrowserAccount; order: { id?: number; state?: string; quantity?: number; quantitySuccess?: number; resources?: unknown }; alreadyClaimed: boolean }`
-- `nexbrowser.extract`：`am.nexbrowser.extract({ request: { account: NexBrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; countryCode?: string; requestedCount?: number; allowClaim?: boolean; reuseOrderResources?: boolean; fallbackToOrderResources?: boolean; reportDevice?: boolean; orderTimeout?: number; orderPoll?: number } })` -> `{ account: NexBrowserAccount; order: { id?: number; state?: string; quantity?: number; quantitySuccess?: number; resources?: unknown }; proxies: Array<{ host?: string; port?: number; username?: string; password?: string; protocol?: string; expireAt?: string; countryCode?: string }>; pullCount: number; reusedResources: boolean }`
+- `nexbrowser.ensureIdentity`：`am.nexbrowser.ensureIdentity({ account: NexbrowserAccount })` -> `NexbrowserAccount`
+- `nexbrowser.prepareAccount`：`am.nexbrowser.prepareAccount({ request: { account: NexbrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; reportDevice?: boolean; requireDeviceReport?: boolean } })` -> `NexbrowserAccount`
+- `nexbrowser.syncEntitlement`：`am.nexbrowser.syncEntitlement({ request: { account: NexbrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; allowClaim?: boolean; orderTimeout?: number; orderPoll?: number } })` -> `{ account: NexbrowserAccount; order: { id?: number; state?: string; quantity?: number; quantitySuccess?: number; resources?: unknown }; alreadyClaimed: boolean }`
+- `nexbrowser.extract`：`am.nexbrowser.extract({ request: { account: NexbrowserAccount; client: { apiBaseUrl?: string; appVersion?: string; proxyUrl?: string }; countryCode?: string; requestedCount?: number; allowClaim?: boolean; reuseOrderResources?: boolean; fallbackToOrderResources?: boolean; reportDevice?: boolean; orderTimeout?: number; orderPoll?: number } })` -> `{ account: NexbrowserAccount; order: { id?: number; state?: string; quantity?: number; quantitySuccess?: number; resources?: unknown }; proxies: Array<{ host?: string; port?: number; username?: string; password?: string; protocol?: string; expireAt?: string; countryCode?: string }>; pullCount: number; reusedResources: boolean }`
 
 - **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
@@ -331,10 +306,10 @@ am.log.info('生成动态验证码', { password: code.password, ttl: code.remain
 
 需声明 `"whatsapp"`。对接后台 wa-app 服务控制 WhatsApp 注册与登录状态检查。`config` 为 `{ baseUrl: string; basicAuthPassword?: string; proxyUrl?: string }`。
 
-- `whatsapp.health`：`am.whatsapp.health({ config })` -> `Record<string, unknown>`
-- `whatsapp.probePhoneSMS`：`am.whatsapp.probePhoneSMS({ config, phone: { e164_number?: string; country_calling_code?: string; national_number?: string; country_iso2?: string } })` -> `Record<string, unknown>`
-- `whatsapp.startRegistration`：`am.whatsapp.startRegistration({ config, phone: { e164_number?: string; country_calling_code?: string; national_number?: string; country_iso2?: string } })` -> `Record<string, unknown>`
-- `whatsapp.submitRegistrationOTP`：`am.whatsapp.submitRegistrationOTP({ config, waAccountId: string; verificationRequestId: string; otp: string })` -> `Record<string, unknown>`
-- `whatsapp.checkLoginState`：`am.whatsapp.checkLoginState({ config, payload: Record<string, unknown> })` -> `Record<string, unknown>`
+- `whatsapp.health`：`am.whatsapp.health({ config })` -> `WhatsappWorkflowResponse`
+- `whatsapp.probePhoneSMS`：`am.whatsapp.probePhoneSMS({ config, phone: { e164_number?: string; country_calling_code?: string; national_number?: string; country_iso2?: string } })` -> `WhatsappWorkflowResponse`
+- `whatsapp.startRegistration`：`am.whatsapp.startRegistration({ config, phone: { e164_number?: string; country_calling_code?: string; national_number?: string; country_iso2?: string } })` -> `WhatsappWorkflowResponse`
+- `whatsapp.submitRegistrationOTP`：`am.whatsapp.submitRegistrationOTP({ config, waAccountId: string; verificationRequestId: string; otp: string })` -> `WhatsappWorkflowResponse`
+- `whatsapp.checkLoginState`：`am.whatsapp.checkLoginState({ config, payload: Record<string, unknown> })` -> `WhatsappWorkflowResponse`
 
 - **常见错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`

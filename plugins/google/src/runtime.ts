@@ -1985,7 +1985,7 @@ export function requireProtocolClient(): ProtocolClientHandle {
       },
       replaceWebSession(nextSnap: unknown): void {
         try {
-          am.protocol.replaceWebSession({ handle, snapshot: nextSnap });
+          am.protocol.replaceWebSession({ handle, snapshot: nextSnap as Record<string, unknown> });
         } catch (err) {
           if (errorMessage(err).includes('PROTOCOL_HANDLE_NOT_FOUND') || errorMessage(err).includes('not active')) {
             const reopened = openProtocolClientForTask(
@@ -2090,7 +2090,7 @@ function openProtocolClientRebind(handle: string): ProtocolClientHandle {
       return am.protocol.snapshot({ handle }) as T;
     },
     replaceWebSession(snapshot: unknown): void {
-      am.protocol.replaceWebSession({ handle, snapshot });
+      am.protocol.replaceWebSession({ handle, snapshot: snapshot as Record<string, unknown> });
     },
     close(): void {
       am.protocol.close({ handle });

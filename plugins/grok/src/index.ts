@@ -25,7 +25,7 @@ const grokPlugin: PluginDefinition = {
       workflows: workflows(),
       nodes: nodeDefinitions(),
       accountFields: accountPluginFieldDefinitions(),
-      metadata: { id: 'grok', name: 'Grok / xAI', version: '1.0.0' },
+      metadata: { id: 'grok', name: 'Grok / xAI', version: '1.0.1' },
     };
   },
 

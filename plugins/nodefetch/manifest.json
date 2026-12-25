@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "node_fetch",
   "name": "获取节点",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "ProxyScrape 自动注册、Resin 本地订阅同步与 NexBrowser 代理额度领取及提取工作流插件。",
   "runtime": "js",
   "entry": "plugin.js",

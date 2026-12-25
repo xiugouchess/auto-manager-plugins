@@ -275,7 +275,9 @@ export function openProtocolClient(config: ProtocolClientConfig = {}): ProtocolC
     typeof snapshot === 'object' &&
     Object.keys(snapshot).length > 0;
   const opened = am.protocol.open(
-    hasSnapshot ? { config: openConfig, snapshot } : { config: openConfig },
+    hasSnapshot
+      ? { config: openConfig as Record<string, unknown>, snapshot: snapshot as Record<string, unknown> }
+      : { config: openConfig as Record<string, unknown> },
   ) as { handle?: string; id?: string } | null;
   const handle = String(opened?.handle ?? opened?.id ?? '').trim();
   if (!handle) {
@@ -306,7 +308,7 @@ export function openProtocolClient(config: ProtocolClientConfig = {}): ProtocolC
         body,
         bodyBase64,
         followRedirects: options.followRedirects,
-        cookieContext: options.cookieContext,
+        cookieContext: options.cookieContext as Record<string, unknown> | undefined,
         timeoutMs: options.timeoutMs,
       }) as {
         status?: number;
@@ -353,7 +355,7 @@ export function openProtocolClient(config: ProtocolClientConfig = {}): ProtocolC
       return am.protocol.snapshot({ handle }) as T;
     },
     replaceWebSession(snapshot: unknown): void {
-      am.protocol.replaceWebSession({ handle, snapshot });
+      am.protocol.replaceWebSession({ handle, snapshot: snapshot as Record<string, unknown> });
     },
     close(): void {
       am.protocol.close({ handle });

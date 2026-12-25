@@ -72,7 +72,7 @@
 - **签名**：
   ```ts
   am.crypto.generateKeyPair(params?: {
-    algorithm?: 'ed25519' | 'ecdsa-p256' | 'rsa';
+    algorithm?: 'ed25519' | 'ecdsa' | 'ecdsa-p256' | 'p256' | 'rsa';
     modulusLength?: 2048 | 3072 | 4096;
   }): {
     algorithm: string;
@@ -165,13 +165,7 @@
     dataHex?: string;
     inputEncoding?: 'utf8' | 'base64' | 'hex';
     outputEncoding?: 'base64' | 'hex' | 'utf8';
-  }): {
-    ciphertext: string;
-    iv: string;
-    nonce: string;
-    tag: string;
-    encoding: string;
-  }
+  }): CryptoAesGcmEncryptResult | CryptoAesGcmDecryptResult
 
   // 解密
   am.crypto.aesGcm(params: {
@@ -196,11 +190,7 @@
     tagBase64?: string;
     inputEncoding?: 'base64' | 'hex' | 'utf8';
     outputEncoding?: 'utf8' | 'base64' | 'hex';
-  }): {
-    data: string;
-    plaintext: string;
-    encoding: string;
-  }
+  }): CryptoAesGcmEncryptResult | CryptoAesGcmDecryptResult
   ```
 - **说明**：
   - 密钥须为 16 / 24 / 32 字节（AES-128/192/256）；仅传 `key` 时 `keyEncoding` 默认 `"base64"`。

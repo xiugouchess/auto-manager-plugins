@@ -10,7 +10,7 @@
 
 **根因与排查处理**：
 1. **代理可用性与租约核查**：先从 `req.task` 提取 `task = req.task as { id?: string; config?: { proxy?: Record<string, unknown> } } | undefined`（`taskId = task?.id ?? ''`），确认已通过 `am.proxy.resolveBrowser({ request: { taskId, workerId: req.workerId, ...(task?.config?.proxy ?? {}) } })` 获取有效的 `ProxyBinding`；向 `am.http.request` 传 `proxy` 时必须传有效代理字符串（proxy URL 或绑定代理引用串），否则会触发 `INVALID_PROXY_REF`。
-2. **有界首跳重连与出口冷却**：对浏览器首跳导航或协议初始请求遇到明确的瞬态网络重置码时，允许在节点内做有限次退避重试（例如 `am.runtime.sleep({ ms: 1000 })` 后重试 1 次）；若连续失败则调用 `am.proxy.cooldownExit({ request: { taskId, workerId: req.workerId, source: binding.source, ipAddress: binding.ipAddress } })` 冷却当前出口，并通过 `am.proxy.switchWorker({ request: { taskId, workerId: req.workerId, candidate } })` 切换代理节点，切勿死循环无限刷新消耗 `HOST_CALL_LIMIT`。
+2. **有界首跳重连与出口冷却**：对浏览器首跳导航或协议初始请求遇到明确的瞬态网络重置码时，允许在节点内做有限次退避重试（例如 `am.runtime.sleep({ ms: 1000 })` 后重试 1 次）；若连续失败则调用 `am.proxy.cooldownExit({ request: { taskId, workerId: req.workerId, source: binding.source, ipAddress: binding.ipAddress } })` 冷却当前出口，并通过 `am.proxy.switchWorker({ request: { taskId, workerId: req.workerId, candidate } })` 切换代理节点，调用时应避免死循环无限刷新消耗 `HOST_CALL_LIMIT`。
 
 ## 2. 冷启动浏览器就绪与延迟加载 DOM
 
@@ -19,7 +19,7 @@
 - 单页应用（React/Next/Angular）在文档初始挂载后仍需数秒异步渲染输入框。
 
 **解决策略**：
-- 对关键交互控件**禁止裸查一次就断言失败**，使用 `@am/compat` 的 `waitUntil(timeoutMs, pollMs, () => ...)` 轮询 `browser.queryElements({ node, query: { selector } })`（从返回值 `.elements` 读取元素列表）或多分支页面状态探针，同时兼顾检测是否直接跳转到了已登录态、异常风控页或人机验证分支。
+- 对关键交互控件**应先通过状态轮询确认就绪后再判定**，使用 `@am/compat` 的 `waitUntil(timeoutMs, pollMs, () => ...)` 轮询 `browser.queryElements({ node, query: { selector } })`（从返回值 `.elements` 读取元素列表）或多分支页面状态探针，同时兼顾检测是否直接跳转到了已登录态、异常风控页或人机验证分支。
 
 ## 3. 导航超时（Navigation Timeout）
 
@@ -56,10 +56,10 @@
 
 - **排查与修正**：
   - 工作台与后台钩子的跨调用状态统一使用 `state.*`（KV/CAS/锁）和 `documents.*`。
-  - 被工作台和任务节点复用的共享协议辅助函数（如 `batchexecute`、页面解析、请求序号生成）**严禁**依赖 `runtime.stateGet`/`stateSet` 或 `am.log.*`；递增序列号应使用模块内计数器，会话同步由各自外层（工作台 `cleanup` 或任务运行态）负责。
+  - 被工作台和任务节点复用的共享协议辅助函数（如 `batchexecute`、页面解析、请求序号生成）**不可**依赖 `runtime.stateGet`/`stateSet` 或 `am.log.*`（非任务上下文调用会返回 `CAPABILITY_UNAVAILABLE`）；递增序列号应使用模块内计数器，会话同步由各自外层（工作台 `cleanup` 或任务运行态）负责。
 
 ### 4.4 `browser.clearCookies` 拒绝清空全部 Cookie
-- **典型报错**：`任务中禁止清空全部 Cookie，clearCookies 必须指定明确的 http(s) 目标站点 URL` / `任务中禁止清空全部或通配 Cookie`。
+- **典型报错**：`clearCookies 需要指定明确的 http(s) 目标站点 URL；全量清空请在档案管理中执行` / `clearCookies 需要指定明确的 http(s) 目标站点 URL（不支持通配域名）` / `clear_web_session 全量清空请在档案管理中执行；任务中按站点清理请使用 browser.clearCookies、browser.removeLocalStorage 或 webSession.saveWithRemovedSites`。
 - **根因与修正**：为避免任务误伤账号档案（尤其是 `bound_account` 绑定账号模式）里其他站点的登录态，宿主机在 `browser.clearCookies` 硬拦截空 `url`、非 `http(s)` 或含 `*` 通配主机。任务中必须传入明确的站点 URL（例如 `https://anyrouter.top`）；如需清空整个档案数据，由用户在档案管理页面手动操作。
 
 ### 4.5 `fs.*` 权限拒绝与路径校验失败
@@ -141,6 +141,6 @@
 
 插件编译目标是 ES2020，编写插件与复用包代码时注意避开以下陷阱：
 1. **避免 ES2022+ 新增实例方法**：如 `Array.prototype.at()`、`String.prototype.replaceAll()` 在未 polyfill 时应优先改用下标访问 `[arr.length - 1]`、`split(...).join(...)` 或正则 `/g`；避免使用 `Object.hasOwn()`，统一使用 `Object.prototype.hasOwnProperty.call(obj, key)`。
-2. **禁止依赖异步/定时器/Node 原生模块**：插件主流程与 `executeNode` 为**全同步执行模型**（网络与 IO 阻塞由宿主能力内部完成），不得使用 `import fs from 'node:fs'`、`process.env`、`setTimeout` 或顶层 `await`（`async/await` 仅限于工作台浏览器前端 `ui/` 代码）。
+2. **执行模型不包含异步/定时器/Node 原生模块**：插件主流程与 `executeNode` 为**全同步执行模型**（网络与 IO 阻塞由宿主能力内部完成），不得使用 `import fs from 'node:fs'`、`process.env`、`setTimeout` 或顶层 `await`（`async/await` 仅限于工作台浏览器前端 `ui/` 代码）。
 3. **控制调用栈深度**：运行时最大调用栈限制为 **1024 帧**；解析深层嵌套 HTML/JSON 树时使用迭代栈（`while` 循环）代替深层递归。
-4. **不要依赖全局变量跨次缓存**：切勿将业务数据缓存在模块级全局变量里期望下次 `executeNode` 自动读取，跨节点或跨次状态统一通过 `runtime.stateGet`/`stateSet`、`state.*`、`documents.*` 或 `persistentData.*` 存取。
+4. **不要依赖全局变量跨次缓存**：调用时应避免将业务数据缓存在模块级全局变量里期望下次 `executeNode` 自动读取，跨节点或跨次状态统一通过 `runtime.stateGet`/`stateSet`、`state.*`、`documents.*` 或 `persistentData.*` 存取。

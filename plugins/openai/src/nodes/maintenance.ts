@@ -142,22 +142,20 @@ export function executeSelectDeactivatedCheckAccount(rt: OpenAIRuntimeSession): 
     for (const acc of accounts) {
       if (!acc.pool || !acc.id) continue;
       if (processed.has(accountRefKey(acc.pool, acc.id))) continue;
-      let claimRes: { claimed?: boolean; inUse?: boolean } | undefined;
       try {
-        claimRes = am.accountPool.claimAccount({
+        am.accountPool.claimAccount({
           request: {
             taskType: TASK_TYPE_OPENAI,
             taskId: rt.taskLeaseId(),
             leaseScope: TASK_TYPE_OPENAI,
             accountRef: { pool: acc.pool, id: acc.id },
           },
-        }) as { claimed?: boolean; inUse?: boolean } | undefined;
+        });
       } catch (claimErr) {
         const msg = (claimErr instanceof Error ? claimErr.message : String(claimErr)).toLowerCase();
         if (msg.includes('in use') || msg.includes('占用')) continue;
         throw claimErr;
       }
-      if (claimRes && claimRes.inUse) continue;
       claimedAccount = acc;
       break;
     }

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { createMockAm } from '@am/sdk/testing';
 import {
   accountWebSessionKey,
@@ -357,4 +360,106 @@ test('mock capability surface matches the host wire contract', () => {
   assert.equal(namespaces.length, 26);
   assert.equal(capabilityCount, 236);
   assert.equal('accountPool' in mock.am, true);
+});
+
+test('SDK declarations exactly cover the 26 mock capabilities and 236 methods', () => {
+  const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
+  const source = ts.createSourceFile(
+    declarationPath,
+    readFileSync(declarationPath, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const interfaces = source.statements.filter(ts.isInterfaceDeclaration);
+  assert.equal(interfaces.length, 26);
+  assert.ok(interfaces.every((declaration) => declaration.name.text.endsWith('Capability')));
+
+  const interfaceByName = new Map(interfaces.map((declaration) => [declaration.name.text, declaration]));
+  const capabilitiesType = source.statements.find(
+    (statement): statement is ts.TypeAliasDeclaration =>
+      ts.isTypeAliasDeclaration(statement) && statement.name.text === 'AMCapabilities',
+  );
+  assert.ok(capabilitiesType && ts.isTypeLiteralNode(capabilitiesType.type));
+  const declaredMethods = new Map<string, { returnType: string; typeNode: ts.TypeNode | undefined }>();
+  const collectMethods = (members: readonly ts.TypeElement[], prefix: string): void => {
+    for (const member of members) {
+      if ((ts.isMethodSignature(member) || ts.isMethodDeclaration(member)) && member.name) {
+        const methodName = member.name.getText(source).replace(/[\"']/g, '');
+        const returnType = member.type?.getText(source) ?? 'void';
+        declaredMethods.set(`${prefix}.${methodName}`, { returnType, typeNode: member.type });
+      } else if (ts.isPropertySignature(member) && member.name && member.type) {
+        const key = member.name.getText(source).replace(/[\"']/g, '');
+        const typeName = ts.isTypeReferenceNode(member.type) ? member.type.typeName.getText(source) : '';
+        const capability = interfaceByName.get(typeName);
+        if (capability) collectMethods(capability.members, prefix ? `${prefix}.${key}` : key);
+        else if (ts.isTypeLiteralNode(member.type)) collectMethods(member.type.members, `${prefix}.${key}`);
+      }
+    }
+  };
+  collectMethods(
+    capabilitiesType.type.members.filter((member) =>
+      ts.isPropertySignature(member) && member.type && ts.isTypeReferenceNode(member.type),
+    ),
+    '',
+  );
+
+  const mock = createMockAm();
+  const runtimeMethods = new Set<string>();
+  const collectRuntimeMethods = (value: unknown, prefix: string): void => {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (typeof child === 'function') runtimeMethods.add(path);
+      else collectRuntimeMethods(child, path);
+    }
+  };
+  collectRuntimeMethods(mock.am, '');
+  runtimeMethods.delete('call');
+  runtimeMethods.delete('register');
+  runtimeMethods.delete('log.info');
+  runtimeMethods.delete('log.warn');
+  runtimeMethods.delete('log.error');
+  assert.equal(declaredMethods.size, 236);
+  assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
+
+  const dynamicReturns = new Set([
+    'persistentData.get',
+    'persistentData.update',
+    'runtime.stepOutputGet',
+    'emulator.executeAction',
+  ]);
+  const expectedDynamicReturns = new Map([
+    ['persistentData.get', 'Record<string, unknown>'],
+    ['persistentData.update', 'Record<string, unknown>'],
+    ['runtime.stepOutputGet', 'Record<string, unknown> | null'],
+    ['emulator.executeAction', 'Record<string, unknown>'],
+  ]);
+  for (const [method, { returnType, typeNode }] of declaredMethods) {
+    if (dynamicReturns.has(method)) {
+      assert.equal(returnType, expectedDynamicReturns.get(method), `${method} has an unexpected dynamic return type`);
+      continue;
+    }
+    assert.ok(typeNode, `${method} has no return type AST node`);
+    let unwrappedType = typeNode;
+    while (ts.isParenthesizedTypeNode(unwrappedType)) unwrappedType = unwrappedType.type;
+    const branches = ts.isUnionTypeNode(unwrappedType) ? unwrappedType.types : [unwrappedType];
+    for (const branch of branches) {
+      let branchNode = branch;
+      while (ts.isParenthesizedTypeNode(branchNode)) branchNode = branchNode.type;
+      const normalizedType = branchNode.getText(source).replace(/\s+/g, ' ').trim();
+      assert.notEqual(branchNode.kind, ts.SyntaxKind.UnknownKeyword, `${method} returns unknown`);
+      assert.notEqual(branchNode.kind, ts.SyntaxKind.AnyKeyword, `${method} returns any`);
+      assert.doesNotMatch(
+        normalizedType,
+        /^(?:unknown|any|JsonValue|SDKObject|Record\s*<\s*string\s*,\s*unknown\s*>|Record\s*<\s*string\s*,\s*unknown\s*>\s*\[\s*\]|Array\s*<\s*Record\s*<\s*string\s*,\s*unknown\s*>\s*>)(?:\s*\[\s*\])?$/,
+        `${method} has an overly broad return branch`,
+      );
+      if (ts.isTypeLiteralNode(branchNode)) {
+        assert.ok(
+          branchNode.members.some((member) => ts.isPropertySignature(member) && member.name),
+          `${method} returns an empty or index-only object`,
+        );
+      }
+    }
+  }
 });

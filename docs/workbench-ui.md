@@ -43,7 +43,7 @@
 
 ### 前端沙箱与通信约定
 
-工作台页面运行在受限隔离 iframe 中，页面内禁止直接发起外部网络或宿主机 `fetch` / `XMLHttpRequest` 请求（`connect-src 'none'`）。**页面与宿主机、后端动作的所有数据通信必须通过 `am-plugin` postMessage 桥接协议完成。**
+工作台页面运行在受限隔离 iframe 中，页面内不具备直接发起外部网络或宿主机 `fetch` / `XMLHttpRequest` 请求的能力（`connect-src 'none'`）。**页面与宿主机、后端动作的所有数据通信必须通过 `am-plugin` postMessage 桥接协议完成。**
 
 ---
 

@@ -63,7 +63,7 @@ OpenAI 插件提供 7 条工作流（`registration_authorization`、`registratio
 - **基础账号 (`account`)**：支持邮箱池与平台虚拟源（`authorization_platform` 授权平台账号、`k12_unlinked_platform` 未授权至平台账号）；`deactivated_account_check` 强制 `accountSelectionMode = "auto"` 并剔除手工列表；`emailCodeTimeoutSeconds` 默认 `120` 秒。
 - **账号状态筛选 (`module.statusFilterMode`, `registrationStatusFilters`, `authorizationStatusFilters`, `phoneBindingStatusFilters`, `freeRefreshDaysFilters`, `deactivationCheckStatusFilters`)**：支持 `include` / `exclude` 模式及多选枚举筛选；`deactivated_account_check` 通过 `resetTaskState` 在未显式过滤 `deactivationCheckStatusFilters` 时自动重置符合条件的已选账号 `deactivationCheckStatus` 字段。
 - **登录与工作区策略 (`module.loginMode`, `ssoLoginMethod`, `ssoAuthCode`, `workspaceMode`, `authWorkspace`, `workspaceOnError`, `targetWorkspaceId`, `k12CompareAccountPools`)**：
-  - `loginMode`：`email`（邮箱 OTP/密码）或 `sso`（支持 `password` 与 `auth_code`，`registration_only` 与 `registration_pro_price` 范围禁止 `sso`）；
+  - `loginMode`：`email`（邮箱 OTP/密码）或 `sso`（支持 `password` 与 `auth_code`，`registration_only` 与 `registration_pro_price` 范围仅支持 `email` 登录模式）；
   - `workspaceMode`：`direct_confirm` / `personal` / `all` / `specified`，配合 `workspaceOnError`（`direct_confirm` / `none`）。
 - **代理与提链分域代理 (`proxy`, `linkProxy`, `shortLinkPaymentProxy`, `module.proxyMode`, `module.linkCountry`, `module.linkAttemptCount`)**：
   - 主代理 `proxy` 服务于注册、授权与常规 AT 操作（记录粘性 `proxySource` / `proxyIdentity`）；

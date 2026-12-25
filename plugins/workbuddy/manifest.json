@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "workbuddy",
   "name": "WorkBuddy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "WorkBuddy 授权工作流与可复用授权节点插件：支持配置网关、访问令牌与注册地区，完成浏览器 OAuth 授权并写入账号授权状态。",
   "runtime": "js",
   "entry": "plugin.js",

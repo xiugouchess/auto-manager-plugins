@@ -8,7 +8,7 @@ AutoManager 通过声明式配置系统驱动前端表单渲染、显隐联动�
 
 1. **加载期按模块预热**：`NewExternalPlugin` 初始化时会针对 `describe().modules` 中的每个模块调用一次 `defaultConfig({ module })` 与 `normalizeConfig({ module, config })`；若返回非 `UNSUPPORTED_OPERATION` 异常或非法 JSON，插件直接拒载。预热验证后的默认配置会被缓存在适配器的 `defaultConfigCache` 中；运行期 `normalizeConfig` 失败时，宿主机记录错误并回退到已验证的默认配置。
 2. **创建与保存阶段**：由 `defaultConfig` 提供初始默认配置，保存时经 `DefaultConfig + MergeCommonTaskConfig + Normalize + Prune` 整份覆盖保存。保存阶段**不做业务阻断校验**，且不会清空已存在的 `persistentData`、WebSession 会话数据或未变更筛选条件下的代理状态。
-3. **`settingsSchema` 键对齐约束**：工作流 `settingsSchema` 中声明的所有 `module.<key>` 必须存在于 `defaultConfig().module` 中或能被 `normalizeConfig()` 显式保留，且严禁出现未展开的 `${...}` 模板键名。
+3. **`settingsSchema` 键对齐约束**：工作流 `settingsSchema` 中声明的所有 `module.<key>` 必须存在于 `defaultConfig().module` 中或能被 `normalizeConfig()` 显式保留，且不包含未展开的 `${...}` 模板键名。
 4. **启动校验阶段**：任务启动时触发 `validateConfig` 检查工作流结构与必要配置项；录入内容的细粒度字段校验交由初始化节点在执行时完成。
 
 ---

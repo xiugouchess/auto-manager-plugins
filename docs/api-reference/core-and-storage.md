@@ -11,7 +11,7 @@
 - **默认开放方法**（仅此 3 项，无需在 `manifest.capabilities` 声明 `"runtime"`，且在任务节点、工作台 `action`、`onTick` 等任意钩子均可用）：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
 - **受控方法（仅任务节点 `executeNode` 可用）**（以下 14 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`，且**依赖任务运行态上下文**）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
 
-> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 14 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数**禁止**调用 `runtime.stateGet`/`stateSet`。
+> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 14 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数调用 `runtime.stateGet`/`stateSet` 会返回 `CAPABILITY_UNAVAILABLE`。
 
 ### `runtime.log`
 - **能力名**：`runtime.log`
@@ -81,14 +81,14 @@
 ### `runtime.setRunProxy`
 - **能力名**：`runtime.setRunProxy`
 - **权限**：需声明 `"runtime"`
-- **签名**：`am.runtime.setRunProxy(params: { binding: Record<string, unknown> }): null`
+- **签名**：`am.runtime.setRunProxy(params: { binding: BrowserProxy }): null`
 - **说明**：设置当前线程正在使用的代理绑定信息（支持直接传入 `proxy.*` 返回的 `ProxyBinding` 对象，包括不透明代理引用）。
 - **错误码**：`INVALID_PROXY_REF`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.setLastProxy`
 - **能力名**：`runtime.setLastProxy`
 - **权限**：需声明 `"runtime"`
-- **签名**：`am.runtime.setLastProxy(params: { binding: Record<string, unknown> }): null`
+- **签名**：`am.runtime.setLastProxy(params: { binding: BrowserProxy }): null`
 - **说明**：记录本任务最近一次使用的代理绑定信息（支持直接传入 `proxy.*` 返回的 `ProxyBinding` 对象，包括不透明代理引用）。
 - **错误码**：`INVALID_PROXY_REF`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
@@ -157,7 +157,7 @@
 ### `runtime.stepOutputGet`
 - **能力名**：`runtime.stepOutputGet`
 - **权限**：需声明 `"runtime"`
-- **签名**：`am.runtime.stepOutputGet(params: { stepId: string }): Record<string, unknown> | undefined`
+- **签名**：`am.runtime.stepOutputGet(params: { stepId: string }): Record<string, unknown> | null`
 - **说明**：读取当前工作流指定前置节点 `stepId` 的完整输出映射。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
@@ -408,12 +408,12 @@ am.persistentData.update({ set: { lastOffset: cursor } });
         module?: Record<string, unknown>;
       };
     };
-  }): Task
+  }): TaskRecord
   ```
 
 ### `tasks.getTask`
 - **能力名**：`tasks.getTask`
-- **签名**：`am.tasks.getTask(params: { id: string }): Task`
+- **签名**：`am.tasks.getTask(params: { id: string }): TaskRecord`
 
 ### `tasks.updateTask`
 - **能力名**：`tasks.updateTask`
@@ -432,7 +432,7 @@ am.persistentData.update({ set: { lastOffset: cursor } });
         module?: Record<string, unknown>;
       };
     };
-  }): Task
+  }): TaskRecord
   ```
 
 ### `tasks.deleteTask`
@@ -449,16 +449,16 @@ am.persistentData.update({ set: { lastOffset: cursor } });
       runCount?: number;
       concurrency?: number;
     };
-  }): Task
+  }): TaskRecord
   ```
 
 ### `tasks.stopTask`
 - **能力名**：`tasks.stopTask`
-- **签名**：`am.tasks.stopTask(params: { id: string }): Task`
+- **签名**：`am.tasks.stopTask(params: { id: string }): TaskRecord`
 
 ### `tasks.forceStopTask`
 - **能力名**：`tasks.forceStopTask`
-- **签名**：`am.tasks.forceStopTask(params: { id: string }): Task`
+- **签名**：`am.tasks.forceStopTask(params: { id: string }): TaskRecord`
 
 ### `tasks.snapshot`
 - **能力名**：`tasks.snapshot`
@@ -466,9 +466,9 @@ am.persistentData.update({ set: { lastOffset: cursor } });
   ```ts
   am.tasks.snapshot(params?: Record<string, never>): {
     nodes: Array<Record<string, unknown>>;
-    modules: Array<Record<string, unknown>>;
-    tasks: Array<Record<string, unknown>>;
-    groups: Array<Record<string, unknown>>;
+    modules: ModuleDefinition[];
+    tasks: TaskRecord[];
+    groups: TaskGroup[];
   }
   ```
 
@@ -481,14 +481,14 @@ am.persistentData.update({ set: { lastOffset: cursor } });
     sessionId?: string;
     workerIndex?: number;
   }): {
-    sessions: Array<Record<string, unknown>>;
-    session?: Record<string, unknown>;
-    workers: Array<Record<string, unknown>>;
+    sessions: TaskRuntimeLogSession[];
+    session?: TaskRuntimeLogSession;
+    workers: TaskRuntimeLogWorker[];
     selectedWorkerIndex: number;
     version: number;
     reset?: boolean;
-    logs: Array<Record<string, unknown>>;
-    exportedOutputs?: Array<Record<string, unknown>>;
+    logs: TaskRuntimeLogEntry[];
+    exportedOutputs?: TaskRuntimeExportedOutput[];
   }
   ```
 
@@ -504,7 +504,7 @@ const created = am.tasks.createTask({
       runtime: { workflow: 'browser_login', concurrency: 3 },
     },
   },
-}) as { id: string };
+});
 am.tasks.startTask({ id: created.id });
 ```
 ---
@@ -514,10 +514,10 @@ am.tasks.startTask({ id: created.id });
 需在 `manifest.capabilities` 声明 `"fs"`。提供受限的宿主机本地文件系统写入与状态查询能力，专用于管理员任务的数据集采集与结果落盘。
 
 > **安全边界与权限硬门禁**：
-> - 网关层无条件校验调用者为管理员且非个人插件（`Admin && ownerScope == admin && !PersonalPlugin`）；普通用户与个人插件即使运行未标记 `adminOnly` 的工作流也会直接返回 `FORBIDDEN`，绝不能向宿主机写盘。
+> - 网关层无条件校验调用者为管理员且非个人插件（`Admin && ownerScope == admin && !PersonalPlugin`）；普通用户与个人插件即使运行未标记 `adminOnly` 的工作流也会直接返回 `FORBIDDEN`，无法向宿主机写盘。
 > - 涉及 `fs.*` 写盘的工作流应同时在 `WorkflowDefinition` 上标记 `adminOnly: true`，使普通用户不可见、不可创建或启动。
 > - 普通用户需要交付下载文件时应走流式传输；调试截图/HTML 快照应统一走 `runtime.saveDebugArtifact`（受控隔离空间），而非 `fs.*`。
-> - 所有路径必须为**绝对路径**且不得包含 NUL 字节；`fs.mkdir`、`fs.writeFile`、`fs.appendFile` 禁止指向文件系统根目录。
+> - 所有路径必须为**绝对路径**且不得包含 NUL 字节；`fs.mkdir`、`fs.writeFile`、`fs.appendFile` 目标不得是文件系统根目录。
 
 ### `fs.mkdir`
 - **能力名**：`fs.mkdir`

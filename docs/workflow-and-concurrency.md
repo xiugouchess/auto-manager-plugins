@@ -2,7 +2,7 @@
 
 AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType（任务类型）**、**Workflow（工作流）** 与 **Node（节点）** 四层构成，支持单线程步进、多线程并发、执行区间裁剪及跨插件节点复用。
 
-> **严格校验红线**：完整加载校验规则、唯一性约束、拓扑闭环与自动化门禁详见 [插件严格契约与加载校验规范](plugin-specification.md)。
+> **严格校验规则**：完整加载校验规则、唯一性约束、拓扑闭环与自动化门禁详见 [插件严格契约与加载校验规范](plugin-specification.md)。
 
 ## 模块、任务类型与工作流
 
@@ -37,7 +37,7 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
 
 ## 节点能力 vs 清单能力边界（重要）
 
-插件开发中存在**两套用途完全不同的能力枚举**，切勿混用：
+插件开发中存在**两套用途完全不同的能力枚举**，调用时应避免混用：
 
 | 维度 | `TaskNodeRegistration.capabilities`（Runner 节点能力） | `manifest.json` 的 `capabilities`（Host 宿主能力命名空间） |
 |------|---------------------------------------------------------|-------------------------------------------------------------|
@@ -46,8 +46,8 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
 | **规范写法** | 蛇形命名（`@am/compat` 的 `CAPABILITY.*`） | 驼峰命名（除全小写词外） |
 | **完整枚举（数量）** | **仅限以下 10 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 26 个命名空间（236 项能力）**：<br>• 20 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
 
-> **严禁混用提示**：
-> - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` **仅能**写在 `manifest.json` 的 `capabilities` 中，**绝不能**写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
+> **能力枚举边界说明**：
+> - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` **仅能**写在 `manifest.json` 的 `capabilities` 中，不可写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
 > - `TaskNodeRegistration.capabilities` 必须使用蛇形 `account_pool`、`web_session`，不要写成驼峰 `accountPool`、`webSession`。
 
 ---
@@ -147,7 +147,7 @@ nodeDefinition({
 
 ## 信号与流程转移（`transitions`）
 
-工作流图通过 `transitions[nodeId][signal]` 驱动（在 TypeScript 中可使用 `workflowTransitions([...])` 传入边数组，适配器会自动按 `from` 和 `signal` 组装为嵌套映射）。**无论数组或对象形态，均严禁空 `from`、空 `signal`、重复 `(from, signal)` 以及 `from`/`to`/`skipNodeIds`/`resetNodeIds` 越界节点引用**。宿主机不再为无出边节点自动补 `endFlow: true`，终结边必须显式声明 `endFlow: true`；此外，**`FlowTransition` 本身不承载 `resultCode`**，节点结果码统一由节点返回的 `NodeOutcome.resultCode` 控制，宿主机仅消费转移字段 `nextNode`、`intent`、`skipNodeIds`、`resetNodeIds`、`endFlow`、`failFlow`。
+工作流图通过 `transitions[nodeId][signal]` 驱动（在 TypeScript 中可使用 `workflowTransitions([...])` 传入边数组，适配器会自动按 `from` 和 `signal` 组装为嵌套映射）。**无论数组或对象形态，加载期校验均会拒绝空 `from`、空 `signal`、重复 `(from, signal)` 以及 `from`/`to`/`skipNodeIds`/`resetNodeIds` 越界节点引用**。宿主机不再为无出边节点自动补 `endFlow: true`，终结边必须显式声明 `endFlow: true`；此外，**`FlowTransition` 本身不承载 `resultCode`**，节点结果码统一由节点返回的 `NodeOutcome.resultCode` 控制，宿主机仅消费转移字段 `nextNode`、`intent`、`skipNodeIds`、`resetNodeIds`、`endFlow`、`failFlow`。
 
 - **`NodeSignalDefault` (`"default"`)**：节点正常完成且未显式返回 `signal` 时的默认转移键（对应 `NODE_SIGNAL.DEFAULT`）。
 - **`NodeSignalFailed` (`"failed"`)**：节点状态为 `"failed"` 且未显式指定其他信号时的默认失败转移键（对应 `NODE_SIGNAL.FAILED`）。
@@ -169,7 +169,7 @@ nodeDefinition({
 | `to` / `nextNode` | `string` | 目标节点 ID（使用 `workflowTransitions` 写法时可用 `to`，序列化映射键为 `nextNode`） |
 | `signal` | `string` | 触发信号名；`workflowTransitions` 中省略时默认填 `"default"` |
 | `intent` | `"normal" \| "jump" \| "retry" \| "exit" \| "failed"` | 转移意图（数组写法省略时由适配器按 `signal`/`to`/`endFlow`/`failFlow` 自动推断） |
-| `skipNodeIds` | `string[]` | 跳转过程中标记为 `skipped` 的中间节点 ID 列表（`intent === "normal"` 时禁止设置 `skipNodeIds`） |
+| `skipNodeIds` | `string[]` | 跳转过程中标记为 `skipped` 的中间节点 ID 列表（`intent === "normal"` 时不设置 `skipNodeIds`） |
 | `resetNodeIds` | `string[]` | 回环重试时重置为 `idle` 状态的节点 ID 列表 |
 | `endFlow` | `boolean` | 为 `true` 时直接终止流程 |
 | `failFlow` | `boolean` | 为 `true` 时以失败终止流程 |

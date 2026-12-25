@@ -25,7 +25,7 @@ const internPlugin: PluginDefinition = {
       workflows: workflows(),
       nodes: nodeDefinitions(),
       accountFields: accountPluginFieldDefinitions(),
-      metadata: { id: 'intern', name: 'Intern', version: '1.0.0' },
+      metadata: { id: 'intern', name: 'Intern', version: '1.0.1' },
     };
   },
 

@@ -52,7 +52,7 @@ Mirasim 插件提供两条注册与授权工作流：基于浏览器的 `registr
 ## 2. 运行与配置
 
 ### 任务设置项
-- **账号 (`account`)**：支持常规邮箱池与 `manual`（`registration_authorization` 可用）；`emailCodeTimeoutSeconds` 默认 `90` 秒；当执行范围为 `token` 或 `own_invite_code` 时禁止 `accountSelectionMode = "generate"`。
+- **账号 (`account`)**：支持常规邮箱池与 `manual`（`registration_authorization` 可用）；`emailCodeTimeoutSeconds` 默认 `90` 秒；`token` 与 `own_invite_code` 范围仅支持已有账号模式。
 - **状态筛选 (`status_filter`，`registration_new` 专用)**：支持按 `mirasimRegistrationStatus`（`registrationStatusFilters`）与 `mirasimAuthorizationStatus`（`authorizationStatusFilters`）进行多选过滤。
 - **平台设置 (`authorization_platform`)**：当执行范围为 `authorization` 时显示并必填 `module.authPlatformUrl` 与 `module.authPlatformAdminKey`。插件通过私有 HTTP 客户端以 `X-Api-Key` 调用 `codex2api`。
 - **邀请码设置 (`invite`)**：包含 `module.inviteEnabled`（开关）、`module.inviteLimit`（大于 0 的整数）、`module.inviteCodeFetchEnabled`（读取自身邀请码开关）。开启 `inviteEnabled` 时会从已注册账号池占用一个 `invitedCount < inviteLimit` 的账号作为邀请人并原子递增计数。

@@ -67,14 +67,14 @@ const res = am.http.request({
       identity?: Record<string, unknown>;
       environment?: Record<string, unknown>;
     };
-    snapshot?: Record<string, unknown>;
+    snapshot?: WebSessionSnapshot | Record<string, unknown>;
   }): {
     handle: string;
   }
   ```
 - **强校验与最佳实践**：
-  - 宿主机严禁伪造缺失的客户端身份。调用 `protocol.open` 时**必须提供包含有效 `identity` 的 `snapshot`**（宿主机自动走 `NewClientWithSnapshot` 一步初始化身份、解析当前代理环境并导入会话），或在纯无会话场景下显式传入有效的 `config.identity`；否则立即报错 `protocol client identity is not initialized`。
-  - **换代理时切勿把旧 `snapshot.environment` 塞入 `config.environment`**——只有在需要与正在运行的浏览器共享同一出口（如 `initBrowserProtocol`）时才传入 `config.environment`，否则旧出口 IP 与新代理不一致会触发 `browser and protocol client have different network exits`。
+  - 宿主机不会自动伪造缺失的客户端身份。调用 `protocol.open` 时**必须提供包含有效 `identity` 的 `snapshot`**（宿主机自动走 `NewClientWithSnapshot` 一步初始化身份、解析当前代理环境并导入会话），或在纯无会话场景下显式传入有效的 `config.identity`；否则立即报错 `protocol client identity is not initialized`。
+  - **换代理时应避免把旧 `snapshot.environment` 塞入 `config.environment`**——只有在需要与正在运行的浏览器共享同一出口（如 `initBrowserProtocol`）时才传入 `config.environment`，否则旧出口 IP 与新代理不一致会触发 `browser and protocol client have different network exits`。
   - 使用 `@am/compat` 的 `openProtocolClient({ proxy, snapshot })` 会自动将 `snapshot` 透传到 `am.protocol.open({ config, snapshot })`。
 
 ### `protocol.request`
@@ -120,17 +120,17 @@ const res = am.http.request({
     headers: Record<string, string[]>;
     bodyBase64: string;
     finalUrl: string;
-    cookies: Array<Record<string, unknown>>;
+    cookies: Cookie[];
   }
   ```
 
 ### `protocol.snapshot`
 - **能力名**：`protocol.snapshot`
-- **签名**：`am.protocol.snapshot(params: { handle?: string; id?: string }): Record<string, unknown>`
+- **签名**：`am.protocol.snapshot(params: { handle?: string; id?: string }): WebSessionSnapshot`
 
 ### `protocol.replaceWebSession`
 - **能力名**：`protocol.replaceWebSession`
-- **签名**：`am.protocol.replaceWebSession(params: { handle?: string; id?: string; snapshot: Record<string, unknown> }): null`
+- **签名**：`am.protocol.replaceWebSession(params: { handle?: string; id?: string; snapshot: WebSessionSnapshot | Record<string, unknown> }): null`
 
 ### `protocol.close`
 - **能力名**：`protocol.close`
@@ -193,7 +193,7 @@ try {
       preferredProxyIdentity?: string;
       validationTargets?: string[];
     };
-  }): Record<string, unknown>
+  }): ProxyBinding
   ```
 - **说明**：按请求参数解析并返回 `ProxyBinding` 对象。
 
@@ -291,7 +291,7 @@ try {
       resinSelectedIp?: string;
       nexCountryCode?: string;
     };
-  }): Record<string, unknown>
+  }): ProxyBinding
   ```
 
 ### `proxy.resolveEphemeralResin`
@@ -299,9 +299,9 @@ try {
 - **签名**：
   ```ts
   am.proxy.resolveEphemeralResin(params: {
-    countryCode: string;
+    countryCode?: string;
     validationTargets?: string[];
-  }): Record<string, unknown>
+  }): ProxyBinding
   ```
 - **说明**：返回 `ProxyBinding` 对象。
 
@@ -378,7 +378,7 @@ try {
 - `browser.prepareChallengePageContext`：`am.browser.prepareChallengePageContext({ node?, pageMode?: string; url?: string })` -> `{ pageMode, requestedUrl, currentUrl, origin, status }`
 
 ### 代理、扩展动作与坐标操作（7 项）
-- `browser.setProxy`：`am.browser.setProxy({ node?, proxy: Record<string, unknown> })` -> `null`
+- `browser.setProxy`：`am.browser.setProxy({ node?, proxy: BrowserProxy })` -> `null`
 - `browser.clearProxy`：`am.browser.clearProxy({ node? })` -> `null`
 - `browser.executeAction`：`am.browser.executeAction({ node?, commandType: string; params?: Record<string, unknown>; waitMs?: number })` -> `{ id, nodeId?, type, params, status, createdAt, startedAt?, completedAt?, result?, error? }`（浏览器 Agent 对未知 `commandType` 会直接拒绝并返回 `当前浏览器 Agent 不支持未知动作: <action>`，不会静默回退为页面 JS 执行）
 - `browser.clickPoint`：`am.browser.clickPoint({ node?, request: { x: number; y: number; coordinateSpace?: 'viewport' | 'screen'; method?: 'dom' | 'native' | 'human' | 'vnc' } })` -> `{ url, title, status, followedContext }`
@@ -393,8 +393,8 @@ try {
 - `browser.getRecaptchaToken`：`am.browser.getRecaptchaToken({ node? })` -> `{ url?, token?, tokenLength?, frameCount?, challengeFrameCount?, selector? }`
 - `browser.clickRecaptchaCheckbox`：`am.browser.clickRecaptchaCheckbox({ node? })` -> `{ url?, frameUrl?, state?, clicked?, frameCount?, timing? }`
 - `browser.captureRecaptchaGrid`：`am.browser.captureRecaptchaGrid({ node? })` -> `BrowserRecaptchaGridChallenge`（包含 `found, status?, challengeId?, gridId?, tileURLs?: string[], url?, frameUrl?, prompt?, errorText?, errorType?, rows?, cols?, selected?, dynamic?, imageBase64?, imageSource?, imageWidth?, imageHeight?, timing?`）
-- `browser.clickRecaptchaGridCells`：`am.browser.clickRecaptchaGridCells({ node?, challenge: BrowserRecaptchaGridChallenge; cells: number[]; clickVerify?: boolean; dynamic?: boolean })` -> `BrowserRecaptchaGridClickResult`
-- `browser.reloadRecaptchaGrid`：`am.browser.reloadRecaptchaGrid({ node?, challenge: BrowserRecaptchaGridChallenge })` -> `BrowserRecaptchaGridClickResult`
+- `browser.clickRecaptchaGridCells`：`am.browser.clickRecaptchaGridCells({ node?, challenge: BrowserRecaptchaGridChallenge | Record<string, unknown>; cells: number[]; clickVerify?: boolean; dynamic?: boolean })` -> `BrowserRecaptchaGridClickResult`
+- `browser.reloadRecaptchaGrid`：`am.browser.reloadRecaptchaGrid({ node?, challenge: BrowserRecaptchaGridChallenge | Record<string, unknown> })` -> `BrowserRecaptchaGridClickResult`
 - `browser.solveRecaptchaV2`：`am.browser.solveRecaptchaV2({ node?, request: { siteKey?: string; pageMode?: 'current_page' | 'navigate_page' | 'loopback_page'; pageUrl?: string; timeoutMs?: number; initialWaitMs?: number; pollIntervalMs?: number; maxRounds?: number; maxAttempts?: number; stopAfterRounds?: number; allowNotPresent?: boolean }; profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ provider?, completionReason?, rejectReason?, message?, pageMode?, requestedUrl?, currentUrl?, currentOrigin?, token?, tokenLength?, interacted?, frameCount?, rounds?, attempts?, pageDurationMs?, prepareDurationMs?, inferenceDurationMs?, durationMs?, timing? }`
 - `browser.getHcaptchaToken`：`am.browser.getHcaptchaToken({ node? })` -> `{ url, token, checked, present, challengeVisible }`
 - `browser.captureHcaptchaChallenge`：`am.browser.captureHcaptchaChallenge({ node? })` -> `HcaptchaChallenge`
@@ -436,15 +436,15 @@ am.browser.frames.click({
 - `controlNodes.acquire`：`am.controlNodes.acquire({ request: { ownerScope?: string; requireUpstreamProxy?: boolean; allowPrivateUpstreamProxy?: boolean; nodeId?: string; name?: string; scopeId: string; ownerId?: string; workerIndex?: number; runIndex?: number; image?: string; serverUrl?: string; startUrl?: string; runtimeMode?: string; blockResources?: boolean; places?: Record<string, unknown>; proxy?: Record<string, unknown>; session?: Record<string, unknown> } })` -> `ControlNode`
 - `controlNodes.release`：`am.controlNodes.release({ node: ControlNode })` -> `null`
 - `controlNodes.releaseScope`：`am.controlNodes.releaseScope({ scopeId: string })` -> `{ released: number }`
-- `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: SessionContext }`
-- `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: SessionContext; webSessionKey: string; persistenceMode: string; snapshot: Record<string, unknown> }`
-- `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: Record<string, unknown> }`
+- `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext }`
+- `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext; webSessionKey: string; persistenceMode: string; snapshot: WebSessionSnapshot }`
+- `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: string; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: WebSessionSnapshot }`
 - `controlNodes.borrowBrowserForProtocol`：`am.controlNodes.borrowBrowserForProtocol({})` -> `ControlNode`
 - `controlNodes.finalizeProtocol`：`am.controlNodes.finalizeProtocol({})` -> `null`
 - `controlNodes.releaseBrowser`：`am.controlNodes.releaseBrowser({ node?: ControlNode })` -> `{ released: boolean }`
 
 ### reCAPTCHA 图像网格识别（3 项）
-- `controlNodes.recaptchaReady`：`am.controlNodes.recaptchaReady({ profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ ready: boolean }`
+- `controlNodes.recaptchaReady`：`am.controlNodes.recaptchaReady(params?: { profile?: { provider?: string; device?: string; nimboTask?: boolean } })` -> `{ ready: boolean }`
 - `controlNodes.recognizeRecaptchaGrid`：`am.controlNodes.recognizeRecaptchaGrid({ profile?: { provider?: string; device?: string; nimboTask?: boolean }; request: { type?: string; prompt: string; rows?: number; cols?: number; imageBase64: string; imageSource?: string; imageWidth?: number; imageHeight?: number; candidateCells?: number[]; timeoutSeconds?: number } })` -> `RecaptchaGridResult`（含 `provider?, status?, prompt?, cells?, error?, confidence?, cellConfidences?, detections?, durationMs?, queueWaitMs?, commandRunMs?, device?, gpuProof?, inferenceStats?`）
 - `controlNodes.recognizeRecaptchaGridBatch`：
   ```ts
@@ -466,7 +466,7 @@ am.browser.frames.click({
     durationMs: number;
     results: Array<{
       index: number;
-      result?: Record<string, unknown>;
+      result?: RecaptchaGridResult;
       error?: string;
     }>;
   }
@@ -482,7 +482,7 @@ am.browser.frames.click({
 需声明 `"webSession"`。按会话键 `key` 管理账号或任务关联的浏览器 Cookie / Storage / Identity 持久快照与排他租约。
 
 - `webSession.acquire`：
-  - 获取租约：`am.webSession.acquire({ key: string })` -> `{ acquired: true; leaseId: string }`
+  - 获取租约：`am.webSession.acquire({ key: string })` -> `{ acquired: boolean; leaseId: string }`
   - 释放租约：`am.webSession.acquire({ action: 'release'; leaseId: string })` -> `{ released: boolean }`
 - `webSession.tryAcquire`：
   - 尝试获取：`am.webSession.tryAcquire({ key: string })` -> `{ acquired: boolean; leaseId: string }`
@@ -490,7 +490,7 @@ am.browser.frames.click({
 - `webSession.prepare`：`am.webSession.prepare({ key: string })` -> `WebSessionSnapshot`
 - `webSession.load`：`am.webSession.load({ key: string })` -> `{ snapshot: WebSessionSnapshot; found: boolean }`
 - `webSession.save`：`am.webSession.save({ key: string; snapshot: WebSessionSnapshot })` -> `null`
-- `webSession.saveWithRemovedSites`：`am.webSession.saveWithRemovedSites({ key: string; snapshot: WebSessionSnapshot; removedSites: string[] })` -> `null`
+- `webSession.saveWithRemovedSites`：`am.webSession.saveWithRemovedSites({ key: string; snapshot: WebSessionSnapshot | Record<string, unknown>; removedSites: string[] })` -> `null`
 - `webSession.create`：`am.webSession.create({ key: string; snapshot: WebSessionSnapshot })` -> `null`
 - `webSession.exists`：`am.webSession.exists({ key: string })` -> `{ exists: boolean }`
 - `webSession.syncIdentity`：`am.webSession.syncIdentity({ key: string; identity: { seed: string; createdAt: number; deviceId: string; generatorVersion: number; hardware: Record<string, unknown> } })` -> `null`
@@ -502,7 +502,7 @@ am.browser.frames.click({
 // 示例：获取租约并在保存会话时清除指定站点状态
 const lease = am.webSession.acquire({ key: sessionKey });
 try {
-  const snap = am.browser.exportWebSession({ node }) as Record<string, unknown>;
+  const snap = am.browser.exportWebSession({ node });
   am.webSession.saveWithRemovedSites({
     key: sessionKey,
     snapshot: snap,
