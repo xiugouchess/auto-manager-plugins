@@ -50,7 +50,7 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 | `workbuddy` | `plugins/workbuddy` | `all` | 网关 OAuth 授权，暴露可被其他插件复用的授权节点 | [plugins/workbuddy/README.md](../plugins/workbuddy/README.md) |
 | `whatsapp` | `plugins/whatsapp` | `all` | `whatsapp.*` + `sms.*` 驱动 wa-app 注册与接码 | [plugins/whatsapp/README.md](../plugins/whatsapp/README.md) |
 | `x` | `plugins/x` | `all` | 多模式代理切换、邮箱收码与 X 自动注册 | [plugins/x/README.md](../plugins/x/README.md) |
-| `oracle` | `plugins/oracle` | `all` | 浏览器自动填表、hCaptcha 识别与账单区号配置 | [plugins/oracle/README.md](../plugins/oracle/README.md) |
+| `oracle` | `plugins/oracle` | `all` | 云账号注册（hCaptcha / 账单区号）与免费实例 API 自动开机（资源缓存、多 AD 防并发、本地防重复开机与成功回灌） | [plugins/oracle/README.md](../plugins/oracle/README.md) |
 | `intern` | `plugins/intern` | `all` | 注册激活、邮件链接解析与 API Key 提取 | [plugins/intern/README.md](../plugins/intern/README.md) |
 | `mirasim` | `plugins/mirasim` | `all` | 注册后由插件经 `http.request` 自行对接平台 | [plugins/mirasim/README.md](../plugins/mirasim/README.md) |
 | `grok` | `plugins/grok` | `all` | 协议/浏览器注册、`authorizeGrokSSO` 与 Turnstile 诊断 | [plugins/grok/README.md](../plugins/grok/README.md) |

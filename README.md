@@ -42,7 +42,7 @@ node scripts/build-plugins.mjs --rebuild-ui
 | 1 | `plugins/workbuddy` | `workbuddy` | `dist/workbuddy.amplugin` | WorkBuddy 授权工作流与可复用授权节点 | [README](plugins/workbuddy/README.md) |
 | 2 | `plugins/whatsapp` | `whatsapp` | `dist/whatsapp.amplugin` | WhatsApp 自动化注册工作流 | [README](plugins/whatsapp/README.md) |
 | 3 | `plugins/x` | `x` | `dist/x.amplugin` | X 自动化注册与代理切换工作流 | [README](plugins/x/README.md) |
-| 4 | `plugins/oracle` | `oracle` | `dist/oracle.amplugin` | Oracle 云账号注册与 hCaptcha 验证工作流 | [README](plugins/oracle/README.md) |
+| 4 | `plugins/oracle` | `oracle` | `dist/oracle.amplugin` | Oracle 云账号注册与免费实例（AMD/ARM）API 自动开机、防重复开机与多区域防并发工作流 | [README](plugins/oracle/README.md) |
 | 5 | `plugins/intern` | `intern` | `dist/intern.amplugin` | Intern 账号注册与 API Key 提取工作流 | [README](plugins/intern/README.md) |
 | 6 | `plugins/mirasim` | `mirasim` | `dist/mirasim.amplugin` | Mirasim 账号注册、邮箱验证与平台授权 | [README](plugins/mirasim/README.md) |
 | 7 | `plugins/grok` | `grok` | `dist/grok.amplugin` | Grok / xAI 注册、SSO 授权与 Turnstile 诊断 | [README](plugins/grok/README.md) |

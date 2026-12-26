@@ -2,7 +2,7 @@
 
 Oracle 插件包含两个工作流：
 1. `registration`（注册）：Oracle Cloud（`signup.cloud.oracle.com`）云账号注册的浏览器自动化流程。
-2. `launch_instance`（实例开机）：Oracle Cloud 免费实例（AMD `VM.Standard.E2.1.Micro` / ARM `VM.Standard.A1.Flex`）纯 API 自动开机工作流，支持一键填写 OCI `[DEFAULT]` 配置片段、多行遮罩私钥输入、代理池接入、区域资源（AD / 公网子网 / 镜像）持久化缓存、开机成功后本地记录短路跳过及任务重置清理。
+2. `launch_instance`（实例开机）：Oracle Cloud 免费实例（AMD `VM.Standard.E2.1.Micro` / ARM `VM.Standard.A1.Flex`）纯 API 自动开机工作流，支持一键填写 OCI `[DEFAULT]` 配置片段、多行明文私钥输入、代理池接入、多区域防并发随机间隔、区域资源（AD / 公网子网 / 镜像）持久化缓存、开机成功后回灌设置与本地记录防重复开机短路跳过及任务重置清理。
 
 ---
 
@@ -91,7 +91,7 @@ complete
 ### 2.2 动态运行时需求与敏感脱敏
 
 - **动态能力声明**：`runtimeRequirements(config)` 基础包含 `accountPool`、`browser`、`hcaptchaSolver`、`mail`、`proxy`；仅当 `webSession.persistenceMode !== "temporary"` 时动态附带 `webSession: true`。
-- **错误脱敏**：所有节点错误均经过 `redactOracleSecrets`，把 `password`、`cardNumber`、`cardCVN` 替换为 `[敏感资料]`，将验证完整链接替换为 `[Oracle 验证链接]`、`verify_email` 参数值替换为 `[验证令牌]`。
+- **错误脱敏**：所有节点错误均经过 `redactOracleSecrets`，把注册工作流的 `password`、`cardNumber`、`cardCVN` 以及开机工作流的 `ociPrivateKey`、`launchSshPrivateKey` 替换为 `[敏感资料]`，将验证完整链接替换为 `[Oracle 验证链接]`、`verify_email` 参数值替换为 `[验证令牌]`。
 - **统计口径**：工作流仅定义 `failure` 统计指标（`resultCodes: ["failure"]`），人工停在 `wait-for-inspection` 不产生成功计数。
 
 ---
@@ -124,21 +124,78 @@ Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: tru
 
 ## 4. 实例开机工作流（`launch_instance`）
 
-### 4.1 特点与边界
+### 4.1 免费账号额度与工作流定位
 
-- **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession。
-- **一键填写（`quickFillId: "oci_config"`）**：粘贴标准 OCI `[DEFAULT]` INI 配置片段自动识别填充 `user`、`fingerprint`、`tenancy`、`region`（及可选 `compartment_id`），再手动输入无密码 PEM 私钥（多行明文 `textarea` + `splitMode: "raw"`，方便直接粘贴、查看与复制；报错日志中仍自动脱敏）。
-- **机型、系统与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，支持 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），默认系统镜像为 **Ubuntu 24.04 Minimal**（同时提供 Ubuntu 24.04、Ubuntu 22.04 Minimal、Ubuntu 22.04、Oracle Linux 9/8、Debian 12），引导卷硬盘支持 50–200 GB（默认 50 GB）。
-- **多区域防并发（自动识别多 AD 随机间隔）**：提供「多区域防并发」开关（`launchMultiAdDelayEnabled`，默认关闭）及随机最小/最大间隔秒数（`launchMultiAdDelayMinSeconds` / `launchMultiAdDelayMaxSeconds`，默认 3–5 秒，最大 300 秒）。仅当区域实际探测到多个可用区（如凤凰城 3 个 AD）且开关开启时，在相邻可用区尝试之间使用主机真随机等待 `[最小, 最大]` 秒再发下一个 AD 的开机请求；单 AD 区域、最后一个 AD、开机成功或遇到 400/401/403/404 立即终止错误时不产生额外等待。
-- **资源探测与持久化缓存（防刷接口）**：留空 AD / 子网 / 镜像时首次运行自动探测首个公网子网、全部 AD 与严格匹配标准/Minimal 变体及架构的最新官方镜像，按配置指纹缓存在任务 `PersistentData`（`oracle.launch.cachedResources`），后续定时重试（含库存不足 `500`、限流 `429`、配额上限 `LimitExceeded`）一直复用缓存，零远端探测；仅当命中本地缓存后发生资源类报错（HTTP `404` 或涉及子网/镜像/可用区的 `400`）时才重新探测一次——若探测结果变化则当轮立即用新资源重试一次开机，若结果未变化或仍在 10 分钟重查冷却期内则直接报错并保留缓存冷却，严防死循环与高频刷接口。
-- **仅开机成功回灌设置 + 本地记录短路跳过**：失败或重试期间不改写任务设置；仅在开机成功后，才将原表单留空且自动探测/生成的可用区 AD、子网 OCID、镜像 OCID 与自动生成的 OpenSSH Ed25519 公私钥通过 `runtime.patchModuleSettings` 回灌至当前任务自身设置（`launchSshPrivateKey` 为多行明文 `textarea`，便于随时在任务设置中直接查看与复制），同时写入任务 `PersistentData`（`oracle.launch.launchedInstance`）并经 `exportLine` 导出；后续运行由首节点本地读记录直接发出 `already_launched` 信号跳过代理与远端请求，并同步重导实例摘要与自动生成的 SSH 密钥（防止 20 条运行日志会话轮转后丢失）。点击任务「重置」触发 `resetTaskState` 清理本任务开机记录与资源缓存。
+- **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession，适合挂载定时任务（如每 1–2 分钟高频尝试开机）。
+- **机型、系统与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，参数范围保留 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），默认系统镜像为 **Ubuntu 24.04 Minimal**（同时提供 Ubuntu 24.04、Ubuntu 22.04 Minimal、Ubuntu 22.04、Oracle Linux 9/8、Debian 12），引导卷硬盘支持 50–200 GB（默认 50 GB，OCI API 要求引导卷不小于 50 GB）。
+- **免费账号额度说明（仅说明，插件不收紧代码上限）**：当前 Oracle 免费账号的 ARM（`VM.Standard.A1.Flex`）月度免费额度已减半为 **1,500 OCPU 小时**（对应内存免费额度同步砍半，即 9,000 GB 小时；按全月 7×24 小时常开折算相当于 **2 核 / 12 GB**，这也是插件默认配置为 2C / 12G 的原因）；若按上限 4C / 24G 开机虽接口与插件校验允许，但会在半个月内耗尽免费额度。**AMD 免费机型与硬盘总额度不变**，账号总块存储/引导卷免费容量仍为 **200 GB**。
 
-### 4.2 节点清单（5 个）
+### 4.2 任务设置项
+
+| 设置块 | 配置键 | 标签 | 控件类型 | 默认值与说明 |
+| --- | --- | --- | --- | --- |
+| 代理设置（`proxy`） | `proxy.*` | 代理设置 | 标准代理块 | 默认 `source: "none"`，`rotationInterval: 1`；支持关闭、手动代理（`http(s)` / `socks5(h)`）、Resin、Nex 等 |
+| Oracle API 凭据（`oracle_oci_credentials`） | `quickFill: oci_config` | 一键填写 | 快速填充弹窗 | 粘贴标准 OCI `[DEFAULT]` INI 配置片段自动识别填充 `user`、`fingerprint`、`tenancy`、`region` 及可选 `compartment_id` |
+| Oracle API 凭据（`oracle_oci_credentials`） | `module.ociUser` / `ociFingerprint` / `ociTenancy` / `ociRegion` | 用户 / 指纹 / 租户 / 区域 | `input` | 启动校验必填，`ociRegion` 自动转小写（如 `us-sanjose-1`、`us-phoenix-1`） |
+| Oracle API 凭据（`oracle_oci_credentials`） | `module.ociPrivateKey` | API 私钥 (PEM) | `textarea` (`raw`) | 无密码保护的 RSA/PKCS#8 PEM 私钥，明文多行便于粘贴查看，报错日志自动脱敏 |
+| Oracle API 凭据（`oracle_oci_credentials`） | `module.ociCompartmentId` | 区间 OCID（可选） | `input` | 留空默认使用 `ociTenancy` |
+| 实例配置（`oracle_instance_spec`） | `module.launchShapeType` | 免费机型 | `select` | 默认 `arm`（`VM.Standard.A1.Flex`），可选 `amd`（`VM.Standard.E2.1.Micro`） |
+| 实例配置（`oracle_instance_spec`） | `module.launchOcpus` / `launchMemoryInGBs` | 核心数 / 内存 GB | `number` | 仅 ARM 显示；默认 `2` 核 / `12` GB，范围 `1–4` 核、`6–24` GB |
+| 实例配置（`oracle_instance_spec`） | `module.launchBootVolumeGBs` | 硬盘 GB (50-200) | `number` | 默认 `50` GB，范围 `50–200` GB |
+| 实例配置（`oracle_instance_spec`） | `module.launchOsPreset` | 系统镜像 | `select` | 默认 `ubuntu_24_04_minimal`（Ubuntu 24.04 Minimal），另含 Ubuntu 24.04 / 22.04 (Minimal)、Oracle Linux 9/8、Debian 12 |
+| 实例配置（`oracle_instance_spec`） | `module.launchDisplayName` | 实例名称（可选） | `input` | 留空自动命名（如 `oracle-arm-2c12g` / `oracle-amd-micro`） |
+| 实例配置（`oracle_instance_spec`） | `module.launchMultiAdDelayEnabled` | 多区域防并发 | `switch` | 默认关闭；开启后在多可用区区域尝试相邻 AD 间自动插入随机间隔 |
+| 实例配置（`oracle_instance_spec`） | `module.launchMultiAdDelayMinSeconds` / `launchMultiAdDelayMaxSeconds` | 随机最小 / 最大秒数 | `number` | 仅开启「多区域防并发」时显示；默认 `3`–`5` 秒，范围 `0–300` 秒（最大需 `> 0` 且 `>= 最小`） |
+| 资源覆盖（`oracle_instance_advanced`） | `module.launchAvailabilityDomain` / `launchSubnetId` / `launchImageId` | 指定 AD / 子网 / 镜像 | `input` | 留空自动探测并持久化缓存；仅在开机成功后将实际命中的值回灌至对应留空项 |
+| 资源覆盖（`oracle_instance_advanced`） | `module.launchSshPublicKey` / `launchSshPrivateKey` | SSH 公钥 / SSH 私钥 | `textarea` (`raw`) | 公钥留空时自动生成 OpenSSH Ed25519 密钥对；仅开机成功后回灌公私钥到此处供随时查看复制 |
+
+### 4.3 防重复开机、防死循环与防刷接口机制
+
+1. **防重复开机（本地记录短路跳过 + 任务重置重开）**：
+   - 任意一次开机成功后，插件立即将完整实例记录（`launched: true`、`instanceId`、`displayName`、`region`、`availabilityDomain`、`shape`、规格、引导卷大小、`publicIp`、`imageId`/`imageName`、`subnetId`、`sshUsername`、`sshPublicKey`、自动生成时的 `sshPrivateKey` 与 `launchedAt`）持久化到本任务 `PersistentData` 的 `oracle.launch.launchedInstance`。
+   - 后续无论是定时任务自动触发还是手动点击运行，首节点 `launch-initialize` 都会优先检查该本地记录：一旦命中，**不申请代理、不发任何 Oracle 远端 API 请求**，直接记录摘要日志并通过 `runtime.exportLine` 重新导出实例与自动生成的 SSH 密钥（防止运行日志 20 次会话轮转后丢失），随后发出 `already_launched` 信号跳过 `launch-acquire-proxy`、`launch-discover-resources`、`launch-create-instance` 直达收尾（统计码 `already_launched`）。
+   - 如确需同一任务重新开机，需点击任务「重置」（触发 `resetTaskState` 清理本任务的 `oracle.launch.launchedInstance` 与 `oracle.launch.cachedResources`）或新建任务。
+   - 任务间严格隔离：`PersistentData` 与 `runtime.patchModuleSettings` 均按宿主闭包绑定当前任务 ID，任务 A 已开机或回灌设置不会影响任务 B。
+2. **防资源探测刷接口与死循环（指纹缓存 + 单次重探 + 10 分钟冷却）**：
+   - 首次运行时，对留空的可用区 AD、公网子网（优先非 private 公网子网）与严格匹配架构及标准/Minimal 变体的最新官方镜像执行一次探测，按配置指纹（`tenancy` / `compartmentId` / `region` / `shape` / `osPreset` / 手动覆盖项）写入 `oracle.launch.cachedResources`。
+   - 后续高频定时重试期间，只要配置指纹未变，常规开机失败（库存不足 `500 Out of host capacity`、限流 `429`、配额上限 `LimitExceeded` / `QuotaExceeded`、网络波动等）**始终复用本地缓存，零远端探测请求**。
+   - 仅当「命中本地缓存」且 `LaunchInstance` 返回资源失效类错误（HTTP `404`，或涉及子网/镜像/可用区的 `400` 且排除配额上限错误）时，才触发一次受控重探：
+     - **冷却拦截**：若距离上次探测/重探不足 **10 分钟**（`LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 600,000ms`），直接报错跳过重探，防止定时任务每分钟反复刷探测接口；
+     - **新鲜探测失败不二次刷**：若本轮刚新鲜探测出的资源本身就报资源错，记录 `lastRefreshAt` 进入冷却并直接失败，不重复探测；
+     - **结果无变化不重发开机**：重探后若 AD / 子网 / 镜像与缓存一致，直接报错停止，不发起重复 `POST /instances`；
+     - **至多重试 1 次**：仅当重探结果确实变化时，当轮用新资源立即重试 1 次开机；若仍报资源错直接终止，绝不递归死循环。
+3. **防认证/参数错误刷爆所有可用区（4xx 快速熔断）**：
+   - 当 `POST /20160918/instances` 返回 HTTP `400` / `401` / `403` / `404`（如密钥指纹不匹配、权限不足、参数非法、配额超限等）时，首个 AD 即刻中断整轮循环，不再无意义尝试其余 AD，也不进入多区域等待。
+4. **防多区域突发并发（多 AD 自动识别随机间隔）**：
+   - 开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 真随机等待 `[最小, 最大]` 秒后再发起下一次请求，平摊突发并发。
+   - 单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发 4xx 熔断时均不产生多余等待。
+5. **防失败误改写设置（仅开机成功回灌 + 仅填原留空项）**：
+   - 任何失败或库存不足重试期间均不回灌任务设置；仅在开机真正成功后，才将原表单留空且由插件自动探测/生成的 AD、子网 OCID、镜像 OCID 以及自动生成的 Ed25519 SSH 公私钥通过 `runtime.patchModuleSettings` 写回当前任务自身设置，不覆盖用户显式填写的字段。
+
+### 4.4 信号流转与统计口径
+
+```
+launch-initialize
+  ├─ default          -> launch-acquire-proxy -> launch-discover-resources -> launch-create-instance -> launch-complete
+  ├─ already_launched -> launch-complete (跳过代理、探测与创建节点，统计码 already_launched)
+  └─ failed           -> launch-complete (跳过后续业务节点, failFlow=true, 统计码 failure)
+
+launch-acquire-proxy / launch-discover-resources / launch-create-instance
+  └─ failed           -> launch-complete (跳过剩余业务节点并归还代理租约, failFlow=true, 统计码 failure)
+
+launch-complete
+  ├─ default -> 结束流程（success / already_launched / failure）
+  └─ failed  -> 结束流程（含代理清理错误, failFlow=true）
+```
+
+统计项定义三个结果码：`success`（开机成功）、`already_launched`（已开机跳过）、`failure`（失败）。
+
+### 4.5 节点清单（5 个）
 
 | 节点 ID (`node.id`) | 处理器 | 依赖能力 | 说明 |
 | --- | --- | --- | --- |
-| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即重导实例/SSH 信息并发 `already_launched` 跳至收尾），否则校验 OCI 凭据与规格参数 |
+| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即重导实例/SSH 信息并发 `already_launched` 跳过远端），否则校验 OCI 凭据、规格与多区域防并发参数 |
 | `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请代理并记录运行代理 |
-| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存（不回灌设置） |
-| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对），失败返回 `failed` 且不回灌设置；成功后落盘、按需回灌任务设置并导出 |
+| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 指纹缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存（不回灌设置） |
+| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对；支持多 AD 随机防并发间隔、4xx 熔断及缓存资源单次冷却重探）；仅成功后落盘 `launchedInstance`、按需回灌留空设置并导出 |
 | `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约、清理临时状态并输出最终统计码（`success` / `already_launched` / `failure`） |
