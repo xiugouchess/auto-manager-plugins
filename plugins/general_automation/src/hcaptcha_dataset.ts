@@ -734,7 +734,7 @@ function resolveRefUri(baseUri: string, ref: string): string {
 type SampleTaskFile = { relPath: string; bytes: Uint8Array };
 type MediaEntry = { bytes: Uint8Array; mimeType: string };
 
-function buildSampleFiles(
+export function buildSampleFiles(
   payload: Payload,
   payloadBytes: Uint8Array,
   questionPng: Uint8Array,
@@ -759,19 +759,15 @@ function buildSampleFiles(
   const payloadHash = hash(payloadBytes);
   const sampleId = payloadHash.slice(0, 16);
   const sampleRelDir = `${requestType}/${promptDir}/${sampleId}`;
-  const datasetPath = (relPath: string): string => `${sampleRelDir}/${relPath}`;
 
   const files: SampleTaskFile[] = [];
   files.push({ relPath: 'captcha.json', bytes: payloadBytes });
-  files.push({ relPath: 'question.png', bytes: questionPng });
 
-  const resources: Array<Record<string, unknown>> = [];
-  const examples: Array<Record<string, unknown>> = [];
   const tasklist = payload.tasklist ?? [];
-  let tileCount = 0;
-  let entityCount = 0;
-  let backgroundCount = 0;
-  let videoCount = 0;
+  const roundCount = requestType === 'image_label_binary'
+    ? Math.max(1, Math.ceil(tasklist.length / 9))
+    : Math.max(1, tasklist.length);
+  const roundSuffix = (roundIndex: number): string => (roundCount > 1 ? `-${roundIndex + 1}` : '');
 
   const lookupMedia = (rawUri: string): MediaEntry | undefined => {
     if (!rawUri) return undefined;
@@ -779,76 +775,22 @@ function buildSampleFiles(
     return mediaByUri.get(urlKey(resolved)) ?? mediaByUri.get(urlKey(rawUri));
   };
 
-  const addMedia = (
-    bytes: Uint8Array,
-    mimeType: string,
-    relPath: string,
-    role: string,
-    extra: Record<string, unknown> = {},
-  ): void => {
-    files.push({ relPath, bytes });
-    const size = imageSize(bytes);
-    resources.push({
-      role,
-      sha256: hash(bytes),
-      path: datasetPath(relPath),
-      ...(size ? { image_size: [size.width, size.height] } : {}),
-      ...extra,
-    });
+  const qRel0 = `question${roundSuffix(0)}.png`;
+  files.push({ relPath: qRel0, bytes: questionPng });
+  const qSize = imageSize(questionPng);
+  const firstQuestionRef: Record<string, unknown> = {
+    path: qRel0,
+    sha256: hash(questionPng),
+    ...(qSize ? { image_size: [qSize.width, qSize.height] } : {}),
   };
 
-  tasklist.forEach((task, taskIndex) => {
-    const dp = text(task.datapoint_uri);
-    const dpHit = lookupMedia(dp);
-    if (dpHit) {
-      const ext = extension(dpHit.mimeType);
-      if (requestType === 'image_label_binary') {
-        tileCount += 1;
-        addMedia(
-          dpHit.bytes,
-          dpHit.mimeType,
-          `tiles/${String(tileCount).padStart(2, '0')}${ext}`,
-          'tile',
-          { order: tileCount, source_task_index: taskIndex },
-        );
-      } else if (requestType === 'image_drag_drop') {
-        backgroundCount += 1;
-        const rel = backgroundCount === 1 ? `background${ext}` : `background_${String(backgroundCount).padStart(2, '0')}${ext}`;
-        addMedia(dpHit.bytes, dpHit.mimeType, rel, 'background', { source_task_index: taskIndex });
-      } else {
-        const videoMime = dpHit.mimeType.toLowerCase().includes('video') || ext === '.webm' || ext === '.mp4';
-        if (videoMime) {
-          videoCount += 1;
-          const rel = videoCount === 1 ? `video${ext}` : `video_${String(videoCount).padStart(2, '0')}${ext}`;
-          addMedia(dpHit.bytes, dpHit.mimeType, rel, 'video', { source_task_index: taskIndex });
-        } else {
-          backgroundCount += 1;
-          const rel = backgroundCount === 1 ? `background${ext}` : `background_${String(backgroundCount).padStart(2, '0')}${ext}`;
-          addMedia(dpHit.bytes, dpHit.mimeType, rel, 'background', { source_task_index: taskIndex });
-        }
-      }
-    }
-    for (const entity of task.entities ?? []) {
-      const eu = text(entity.entity_uri);
-      const eHit = lookupMedia(eu);
-      if (!eHit) continue;
-      entityCount += 1;
-      addMedia(
-        eHit.bytes,
-        eHit.mimeType,
-        `entities/${String(entityCount - 1).padStart(2, '0')}${extension(eHit.mimeType)}`,
-        'entity',
-        { entity_index: entityCount - 1 },
-      );
-    }
-  });
   const exampleUris = normalizeRequesterExamples(payload.requester_question_example);
-  exampleUris.forEach((uri, idx) => {
+  const buildExampleRef = (uri: string, idx: number, relPath: string): Record<string, unknown> | null => {
     const resolved = baseUri ? resolveRefUri(baseUri, uri) : uri;
     const hit = lookupMedia(uri);
-    if (!hit) return;
-    const rel = `example${idx === 0 ? '' : String(idx + 1)}${extension(hit.mimeType)}`;
-    files.push({ relPath: rel, bytes: hit.bytes });
+    if (!hit) return null;
+    const fullRel = `${relPath}${extension(hit.mimeType)}`;
+    files.push({ relPath: fullRel, bytes: hit.bytes });
     const dim = imageSize(hit.bytes);
     const obs = matchExampleObservation(exampleObservations, resolved, idx, exampleUris.length);
     const domFrames = obs && obs.frameCount > 1 ? obs.frameCount : undefined;
@@ -857,7 +799,7 @@ function buildSampleFiles(
       ? Math.round(dimRatio)
       : undefined;
     const frameCount = domFrames ?? dimFrames;
-    examples.push({
+    return {
       ...(frameCount && frameCount > 1 ? {
         kind: 'vertical_sprite',
         frame_count: frameCount,
@@ -866,12 +808,96 @@ function buildSampleFiles(
         ...(obs?.spriteFrameIndex !== undefined ? { sprite_frame_index: obs.spriteFrameIndex } : {}),
       } : {}),
       ...(dim ? { image_size: [dim.width, dim.height] } : {}),
-      path: datasetPath(rel),
+      path: fullRel,
       sha256: hash(hit.bytes),
-    });
-  });
+    };
+  };
 
-  const qSize = imageSize(questionPng);
+  const tasks: Array<Record<string, unknown>> = [];
+  for (let roundIdx = 0; roundIdx < roundCount; roundIdx += 1) {
+    const sfx = roundSuffix(roundIdx);
+    const resources: Array<Record<string, unknown>> = [];
+    const addMedia = (
+      bytes: Uint8Array,
+      relPath: string,
+      role: string,
+      extra: Record<string, unknown> = {},
+    ): void => {
+      files.push({ relPath, bytes });
+      const size = imageSize(bytes);
+      resources.push({
+        role,
+        ...extra,
+        path: relPath,
+        sha256: hash(bytes),
+        ...(size ? { image_size: [size.width, size.height] } : {}),
+      });
+    };
+
+    if (requestType === 'image_label_binary') {
+      const start = roundIdx * 9;
+      const slice = tasklist.slice(start, start + 9);
+      slice.forEach((task, offset) => {
+        const dpHit = lookupMedia(text(task.datapoint_uri));
+        if (!dpHit) return;
+        const order = offset + 1;
+        const ext = extension(dpHit.mimeType);
+        addMedia(
+          dpHit.bytes,
+          `entities${sfx}/${String(order).padStart(2, '0')}${ext}`,
+          'tile',
+          { order, source_task_index: start + offset },
+        );
+      });
+    } else {
+      const task = tasklist[roundIdx];
+      if (task) {
+        const dpHit = lookupMedia(text(task.datapoint_uri));
+        if (dpHit) {
+          const ext = extension(dpHit.mimeType);
+          if (requestType === 'image_drag_drop') {
+            addMedia(dpHit.bytes, `background${sfx}${ext}`, 'background', { source_task_index: roundIdx });
+          } else {
+            const videoMime = dpHit.mimeType.toLowerCase().includes('video') || ext === '.webm' || ext === '.mp4';
+            if (videoMime) {
+              addMedia(dpHit.bytes, `video${sfx}${ext}`, 'video', { source_task_index: roundIdx });
+            } else {
+              addMedia(dpHit.bytes, `background${sfx}${ext}`, 'background', { source_task_index: roundIdx });
+            }
+          }
+        }
+        (task.entities ?? []).forEach((entity, entityIndex) => {
+          const eHit = lookupMedia(text(entity.entity_uri));
+          if (!eHit) return;
+          addMedia(
+            eHit.bytes,
+            `entities${sfx}/${String(entityIndex).padStart(2, '0')}${extension(eHit.mimeType)}`,
+            'entity',
+            { entity_index: entityIndex },
+          );
+        });
+      }
+    }
+
+    const exUri = exampleUris[roundIdx];
+    const exampleRef = exUri ? buildExampleRef(exUri, roundIdx, `example${sfx}`) : null;
+
+    tasks.push({
+      round: roundIdx + 1,
+      original_task_index: requestType === 'image_label_binary' ? null : (tasklist[roundIdx] ? roundIdx : null),
+      ...(requestType === 'image_label_binary' ? { source_page_index: roundIdx } : {}),
+      question: roundIdx === 0 ? firstQuestionRef : null,
+      example: exampleRef,
+      resources,
+    });
+  }
+
+  const extraExamples: Array<Record<string, unknown>> = [];
+  for (let idx = roundCount; idx < exampleUris.length; idx += 1) {
+    const ref = buildExampleRef(exampleUris[idx], idx, `example-${idx + 1}`);
+    if (ref) extraExamples.push(ref);
+  }
+
   const meta: Record<string, unknown> = {
     schema_version: 2,
     sample_id: sampleId,
@@ -880,19 +906,16 @@ function buildSampleFiles(
     prompt_raw: promptRaw,
     layout: requestType === 'image_label_binary' ? 'grid_3x3' : 'unclassified',
     original_task_count: tasklist.length,
-    question: {
-      path: datasetPath('question.png'),
-      sha256: hash(questionPng),
-      ...(qSize ? { image_size: [qSize.width, qSize.height] } : {}),
-    },
+    round_count: roundCount,
     captcha: {
-      path: datasetPath('captcha.json'),
+      path: 'captcha.json',
       sha256: payloadHash,
     },
-    resources,
-    example: examples.length ? examples[0] : null,
-    ...(examples.length > 1 ? { examples } : {}),
-    capture: captureMetadata,
+    question: tasks[0]?.question ?? null,
+    example: tasks[0]?.example ?? null,
+    tasks,
+    ...(extraExamples.length > 0 ? { extra_examples: extraExamples } : {}),
+    ...(captureMetadata && Object.keys(captureMetadata).length > 0 ? { capture: captureMetadata } : {}),
   };
   files.push({ relPath: 'meta.json', bytes: jsonBytes(meta) });
   return { files, meta, prompt, promptRaw, promptDir, requestType, sampleId, sampleRelDir };

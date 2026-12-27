@@ -38,6 +38,7 @@ import {
   normalizeHcaptchaPromptDir,
   imageSize,
   parseExampleDomObservation,
+  buildSampleFiles,
   executeHcaptchaDatasetCollection,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
@@ -512,8 +513,8 @@ describe('general_automation manifest, describe & config', () => {
         assert.ok(writtenByRel.has(`${expectedDirs[1]}/entities/01.png`));
         assert.ok(writtenByRel.has(`${expectedDirs[2]}/video.webm`));
         assert.ok(writtenByRel.has(`${expectedDirs[3]}/background.jpg`));
-        assert.ok(writtenByRel.has(`${expectedDirs[4]}/tiles/01.jpg`));
-        assert.ok(writtenByRel.has(`${expectedDirs[4]}/tiles/02.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[4]}/entities/01.jpg`));
+        assert.ok(writtenByRel.has(`${expectedDirs[4]}/entities/02.jpg`));
         assert.ok(writtenByRel.has(`${expectedDirs[4]}/example.jpg`));
 
         for (let i = 0; i < expectedDirs.length; i += 1) {
@@ -527,9 +528,24 @@ describe('general_automation manifest, describe & config', () => {
             kind: string;
             prompt: string;
             prompt_raw: string;
+            round_count: number;
             question: { path: string; sha256: string };
             captcha: { path: string; sha256: string };
-            resources: Array<{ role: string; path: string; sha256: string; image_size?: number[] }>;
+            tasks: Array<{
+              round: number;
+              question: { path: string; sha256: string } | null;
+              resources: Array<{ role: string; path: string; sha256: string; image_size?: number[] }>;
+              example: {
+                path: string;
+                sha256: string;
+                kind?: string;
+                frame_count?: number;
+                frame_size?: number[];
+                sprite_frame_index_base?: number;
+                sprite_frame_index?: number;
+                image_size?: number[];
+              } | null;
+            }>;
             example: {
               path: string;
               sha256: string;
@@ -546,16 +562,20 @@ describe('general_automation manifest, describe & config', () => {
           assert.equal(meta.sample_id, expectedHashes[i]);
           assert.equal(meta.kind, specs[i].kind);
           assert.equal(meta.prompt_raw, specs[i].prompt);
-          assert.equal(meta.question.path, `${dir}/question.png`);
-          assert.equal(meta.captcha.path, `${dir}/captcha.json`);
-          const refs = [meta.question, meta.captcha, ...meta.resources, ...(meta.example ? [meta.example] : [])];
+          assert.equal(meta.round_count, 1);
+          assert.equal(meta.tasks.length, 1);
+          assert.equal(meta.question.path, 'question.png');
+          assert.equal(meta.captcha.path, 'captcha.json');
+          const taskResources = meta.tasks.flatMap((t) => t.resources);
+          const refs = [meta.question, meta.captcha, ...taskResources, ...(meta.example ? [meta.example] : [])];
           for (const ref of refs) {
-            const bytes = writtenByRel.get(ref.path);
-            assert.ok(bytes, `meta ref missing on disk: ${ref.path}`);
+            const bytes = writtenByRel.get(`${dir}/${ref.path}`);
+            assert.ok(bytes, `meta ref missing on disk: ${dir}/${ref.path}`);
             assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), ref.sha256);
           }
           if (i === 4) {
-            assert.deepEqual(meta.resources[0]?.image_size, [128, 128]);
+            assert.deepEqual(meta.tasks[0]?.resources[0]?.image_size, [128, 128]);
+            assert.equal(meta.tasks[0]?.resources[0]?.path, 'entities/01.jpg');
             assert.equal(meta.example?.kind, 'vertical_sprite');
             assert.equal(meta.example?.frame_count, 4);
             assert.deepEqual(meta.example?.frame_size, [110, 110]);
@@ -631,6 +651,102 @@ describe('general_automation manifest, describe & config', () => {
     assert.equal(singleFrame.frameCount, 1);
     assert.equal(singleFrame.spriteFrameIndex, undefined);
     assert.equal(singleFrame.aligned, true);
+  });
+
+  it('formats multi-round samples with -1/-2 suffixes and single captcha.json/meta.json', async () => {
+    await withMockAm(
+      {
+        'crypto.hash': (p) => ({
+          digest: crypto.createHash('sha256').update(Buffer.from(String((p as { dataBase64?: string }).dataBase64 ?? ''), 'base64')).digest('hex'),
+        }),
+      },
+      () => {
+        // 1) 2-round 3x3 binary (18 tiles -> entities-1/01..09.jpg, entities-2/01..09.jpg, question-1.png, example-1.jpg)
+        const tileBytes = makeMinimalJpeg(128, 128);
+        const exBytes = makeMinimalJpeg(110, 440);
+        const qBytes = Buffer.from(PNG_1X1_BASE64, 'base64');
+        const tasklist = Array.from({ length: 18 }, (_, i) => ({
+          datapoint_uri: `https://imgs.test/tile-${i}.jpg`,
+          task_key: `tk-${i}`,
+        }));
+        const binaryPayload = {
+          request_type: 'image_label_binary',
+          requester_question: { en: 'Click on items with the same number of wheels as the example' },
+          requester_question_example: 'https://imgs.test/ex.jpg',
+          tasklist,
+        };
+        const mediaBin = new Map<string, { bytes: Uint8Array; mimeType: string }>();
+        for (let i = 0; i < 18; i += 1) {
+          mediaBin.set(`https://imgs.test/tile-${i}.jpg`, { bytes: tileBytes, mimeType: 'image/jpeg' });
+        }
+        mediaBin.set('https://imgs.test/ex.jpg', { bytes: exBytes, mimeType: 'image/jpeg' });
+        const binBuilt = buildSampleFiles(
+          binaryPayload,
+          Buffer.from(JSON.stringify(binaryPayload, null, 2)),
+          qBytes,
+          mediaBin,
+          {},
+          '',
+          [parseExampleDomObservation({
+            index: 0,
+            url: 'https://imgs.test/ex.jpg',
+            boxWidth: 90,
+            boxHeight: 90,
+            imgWidth: 90,
+            imgHeight: 360,
+            boxTop: 20,
+            imgTop: -70,
+            marginTopPx: -135,
+            loadingHidden: true,
+          }, 0)],
+        );
+        const binRelPaths = new Set(binBuilt.files.map((f) => f.relPath));
+        assert.ok(binRelPaths.has('captcha.json'));
+        assert.ok(binRelPaths.has('meta.json'));
+        assert.ok(binRelPaths.has('question-1.png'));
+        assert.ok(binRelPaths.has('example-1.jpg'));
+        assert.ok(binRelPaths.has('entities-1/01.jpg'));
+        assert.ok(binRelPaths.has('entities-1/09.jpg'));
+        assert.ok(binRelPaths.has('entities-2/01.jpg'));
+        assert.ok(binRelPaths.has('entities-2/09.jpg'));
+        assert.equal(binBuilt.meta.schema_version, 2);
+        assert.equal(binBuilt.meta.round_count, 2);
+        assert.equal((binBuilt.meta.tasks as unknown[]).length, 2);
+        assert.equal((binBuilt.meta.example as { sprite_frame_index?: number; path?: string }).sprite_frame_index, 1);
+        assert.equal((binBuilt.meta.example as { path?: string }).path, 'example-1.jpg');
+
+        // 2) 2-round static area_select (background-1.jpg, background-2.jpg, question-1.png)
+        const bgBytes = makeMinimalJpeg(480, 320);
+        const areaPayload = {
+          request_type: 'image_label_area_select',
+          requester_question: { en: 'Please click on the TWO points where the line breaks' },
+          requester_question_example: null,
+          tasklist: [
+            { datapoint_uri: 'https://imgs.test/bg-1.jpg', task_key: 'a1' },
+            { datapoint_uri: 'https://imgs.test/bg-2.jpg', task_key: 'a2' },
+          ],
+        };
+        const mediaArea = new Map<string, { bytes: Uint8Array; mimeType: string }>([
+          ['https://imgs.test/bg-1.jpg', { bytes: bgBytes, mimeType: 'image/jpeg' }],
+          ['https://imgs.test/bg-2.jpg', { bytes: bgBytes, mimeType: 'image/jpeg' }],
+        ]);
+        const areaBuilt = buildSampleFiles(
+          areaPayload,
+          Buffer.from(JSON.stringify(areaPayload, null, 2)),
+          qBytes,
+          mediaArea,
+          {},
+        );
+        const areaRelPaths = new Set(areaBuilt.files.map((f) => f.relPath));
+        assert.ok(areaRelPaths.has('captcha.json'));
+        assert.ok(areaRelPaths.has('meta.json'));
+        assert.ok(areaRelPaths.has('question-1.png'));
+        assert.ok(areaRelPaths.has('background-1.jpg'));
+        assert.ok(areaRelPaths.has('background-2.jpg'));
+        assert.equal(areaBuilt.meta.round_count, 2);
+        assert.equal((areaBuilt.meta.tasks as unknown[]).length, 2);
+      },
+    );
   });
 
   it('decodes encrypted getcaptcha payloads via live globalThis.hsw first and falls back to preloadCapture', async () => {
