@@ -8,7 +8,7 @@
 
 ### `withMockAm` 与 `loadPluginForTest` 用法
 
-`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与回调，并在回调执行期间通过 `AsyncLocalStorage` 与共享属性访问器安装冻结的模拟运行时（覆盖全部 26 个能力命名空间与 245 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
+`withMockAm(handlers, fn, options?)` 接收能力 Mock 映射表与回调，并在回调执行期间通过 `AsyncLocalStorage` 与共享属性访问器安装冻结的模拟运行时（覆盖全部 26 个能力命名空间与 248 项标准方法）；`loadPluginForTest(pluginOrRegisterFn)` 用于加载插件并获取其 `PluginDefinition`：
 
 > **测试运行时契约要点**：
 > - **同步契约**：Mock 处理器与 `loadPluginForTest` 的注册/返回均要求同步执行；返回 Promise/thenable 时分别抛出 `ASYNC_MOCK_UNSUPPORTED` 与 `ASYNC_PLUGIN_UNSUPPORTED`。
@@ -72,9 +72,9 @@ npm run typecheck
 npm test
 ```
 
-`npm test` 会在全部单元测试完成后自动执行全仓语义契约门禁 `node --import tsx ./scripts/verify-contracts.mjs`，校验全部 14 个插件 / 54 个工作流的唯一 ID/handler/`accountPluginId`/`publicId`、显式 `moduleId`/`executionKind`/`lifecycle`、transition 闭环与无重边、`settingsSchema` 与 `defaultConfig().module` 对齐、`inputMapping` 与跨插件 `nodeRef` 导出契约、`accountFields` 归属去重、受控 `am.*` 能力声明及 `browserExecuteAction` 动作白名单。
+`npm test` 会在全部单元测试完成后自动执行全仓语义契约门禁 `node --import tsx ./scripts/verify-contracts.mjs`（以运行时输出的 `loadedPlugins`、`totalWorkflows`、`exportedNodesByPublicId` 实际统计为准），校验全部官方插件的唯一 ID/handler/`accountPluginId`/`publicId`、显式 `moduleId`/`executionKind`/`lifecycle`、transition 闭环与无重边、`settingsSchema` 与 `defaultConfig().module` 对齐、`inputMapping` 与跨插件 `nodeRef` 导出契约、`accountFields` 归属去重、受控 `am.*` 能力声明及 `browserExecuteAction` 动作白名单。
 
-`@am/sdk/testing` 内置与宿主机一致的 26 个命名空间、245 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
+`@am/sdk/testing` 内置与宿主机一致的 26 个命名空间、248 项能力白名单校验，调用未声明名称会抛出 `UNKNOWN_CAPABILITY`，未 Mock 的受控能力默认抛出 `CAPABILITY_UNAVAILABLE`（`runtime.log` / `am.log.*` 会自动收集到 `ctrl.logs`）。
 
 ---
 
@@ -88,7 +88,7 @@ npm test
 | 远程 URL 原地更新 | `POST /api/plugins/install-url` (`{ url, expectedPluginId?, force? }`) | 从 HTTP URL 拉取 `.amplugin` 包并原地升级插件 |
 | 触发重新加载 | `POST /api/plugins/reload` (`{ pluginId, force? }`) | Stage-first 原子重新加载目标插件（可选 `force: true` 中止运行中任务并强制切换）；冲突包隔离入 `loadConflicts` |
 | 卸载删除 | `POST /api/plugins/delete` (`{ pluginId }`) | 卸载非运行中的插件包 |
-| 绑定远程执行节点（管理员） | `POST /api/plugins/runner-node` (`{ pluginId, runnerNodeId }`) | 指定插件任务的默认节点调度归属 |
+| 绑定后台 `onTick` 执行节点（管理员） | `POST /api/plugins/runner-node` (`{ pluginId, runnerNodeId }`) | 设置管理员插件后台 `onTick` 循环的执行节点并唤醒 Tick 调度 |
 
 ### 运行中更新保护与队列双向互斥（`409 PLUGIN_TASKS_RUNNING` / `409 PLUGIN_UPDATE_QUEUED`）
 
@@ -170,6 +170,7 @@ npm test
 1. 任务启动后在关键节点/异常暂停点会进入 **`debug`** / **`paused`** 状态，并保留现场浏览器/协议句柄不立即销毁。
 2. 开发者可在界面或通过控制节点 API 对该活跃控制节点执行 `get_state`、`query_elements`、`screenshot` 查看未闭合的挑战框或报错文本。
 3. 排查完后，在详情页点击「继续」或「终止」，宿主机按 `releaseScreenshot` 策略截图并清理节点资源。
+4. 同一调试任务生命周期内跨单步手动执行时，父运行数字游标（`runtime.claimRunIndex`）会在父 `runState` 中保留，过期步代次的迟到回调会被拒绝；仅在任务完整停止、删除或重新启动后清零。
 
 ---
 

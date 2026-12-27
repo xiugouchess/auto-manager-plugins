@@ -9,7 +9,6 @@ import {
   nexbrowserExtract,
   nexbrowserPrepareAccount,
   nexbrowserSyncEntitlement,
-  persistentDataGet,
   persistentDataUpdate,
   proxyReleaseLease,
   proxyReleaseTask,
@@ -540,23 +539,6 @@ export function socks5URL(item: PersistentProxy): string {
   return `socks5://${item.username}:${item.password}@${item.host}:${item.port}`;
 }
 
-export function mergePersistentNexProxies(
-  existingRoot: Record<string, unknown>,
-  newProxies: PersistentProxy[],
-  nowMs: number,
-): Record<string, unknown> {
-  const prevRaw = existingRoot[PERSISTENT_DATA_KEY_NEXBROWSER];
-  const prevObj =
-    prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw)
-      ? (prevRaw as { proxies?: PersistentProxy[] })
-      : {};
-  const existingList = Array.isArray(prevObj.proxies) ? prevObj.proxies : [];
-  return {
-    proxies: [...existingList, ...newProxies],
-    updatedAtUnixMilli: nowMs,
-  };
-}
-
 function randomAlphaNum(length: number): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let out = '';
@@ -915,9 +897,14 @@ export const executeNexPublishResult = wrapNex(() => {
   if (proxies.length === 0) {
     throw new Error('没有可保存的 NexIP 代理');
   }
-  const existing = persistentDataGet();
-  const next = mergePersistentNexProxies(existing, proxies, runtimeNow().unixMs);
-  persistentDataUpdate({ set: { [PERSISTENT_DATA_KEY_NEXBROWSER]: next } });
+  persistentDataUpdate({
+    append: {
+      key: PERSISTENT_DATA_KEY_NEXBROWSER,
+      field: 'proxies',
+      items: proxies,
+      set: { updatedAtUnixMilli: runtimeNow().unixMs },
+    },
+  });
 
   appendLog('info', `NexIP 代理已保存，数量:${proxies.length}。`);
   for (const item of proxies) {

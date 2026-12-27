@@ -51,7 +51,17 @@
 - 风控与安全：`status`、`security_status`、`security_risk_status`、`gmail_status`
 - 服务状态与凭证：`antigravity_status`、`antigravity_verification_status`、`gcp_verification_status`、`antigravity_rt`（默认隐藏，`password`）、`colab_rt`（默认隐藏，`password`）、`antigravity_ban_count`、`antigravity_banned_at`、`antigravity_appeal_submitted_at`、`appeal_submitted_at`
 - 家庭组与区域：`family_role`、`family_group`、`family_plan`、`account_plan`、`family_joined_at`、`family_history`、`play_region`、`account_region`、`contact_email`
-- 代理记忆：`proxySource`、`proxyIdentity`
+- 代理记忆：`proxySource`、`proxyIdentity`（仅记录显式代理；来自管理员默认出网的 `adminDefault` 绑定在 `finalizeProxy` 中跳过回写与相应日志，保留个人偏好，仍正常释放租约与任务占用）
+
+任务初始化 `resolveProxyForTask` 无条件向宿主透传 `googleProxyValidationTargets()`（包含任务代理为 `none` 或省略的情况），由宿主决定走默认出网策略或返回直连 `{ enabled: false }`；直连时 `executeInitialize` 正常完成且不调用 `runtime.setRunProxy` 或持久化有效绑定。`emulatorProxySpecFromBinding` 在启用时透传封缄引用 `key`（仅宿主解封），且在 `adminDefault` 绑定遇 `mode="none"` 时按 `transparent` 交接同一绑定避免丢弃后重复分配。上述行为由 `test/google_cleanup.test.ts` 合成用例覆盖。
+
+工作台任务档案键（`taskWebSessionKey`）只使用运行期 `parentTaskId` 或本机 `task.id` 搭配模块标识交由宿主解析命名空间，不再回退 `syncUid`；站点文档继续保留 `taskSyncUid` 用于跨节点关联与筛选当前 `google` 模块的绑定任务（`findIntakeSiteTask` 不再吞掉任务列表读取错误）。上号站点列表（`safeIntakeSiteView` / `handleIntakeSitesListWithState`）仅在 `webSessionLoad` 返回 `found` 且含真实会话数据时报告 `hasSession: true`（无任务、缺档、仅初始环境均为 `false`，不再凭站点 `READY` 状态推断），加载错误原样向上抛出，列表读取不调用 `Prepare` / `Save`。站点删除（`handleIntakeSitesDelete`）统一在站点锁下读取原始未补齐文档并按 `taskSyncUid`（无该标识时仅核对本模块 `persistentData.intakeSiteId`）调用宿主 `documents.deleteWithTask`（已删除站点仍以 `expected: null` 触发待清日志重放），仅确认删除后清理检查与冷却状态并记录操作日志；站点修改（`handleIntakeSitesSave`）先完成参数校验与下一份文档构造，用户名变更时不再提前删档，而是调用 `documents.replaceAndClearTaskProfile` 同事务替换文档并清除旧任务会话（同名与新增仍走普通保存）。轮询、检查、状态更新与摘要刷新均在持有站点锁后重读最新文档。上述行为由 `test/workbench_ui_logic.test.ts` 合成用例覆盖。
+
+家庭组子号领取与跨节点计划交接：局部读取器 `createFamilyMemberQueue(task)` 在每次节点调用中通过宿主 `runtime.claimRunIndex` 按预检去重后的 `valid` 零基下标领取子号，并执行排除、预检与顺延补位；游标存活于父运行实例级，随运行树完整停止、重开或进程重启自然清零，`hasRemaining` 通过 `peek: true` 只读探测。管理者节点释放原账号后，仅在转入子号加入节点时经 `setFamilyRunPlan` 将最小计划投影（目标数量、管理者标识与区域、按邀请顺序的 `inputIndex`、规范邮箱及已有项稳定 ID，不复制原始输入、凭据或句柄）写入当前执行独立 `runtime.state` 键，并在原有执行级键还原管理者绑定与补位所需运行态快照。
+
+子号加入节点通过 `takeFamilyRunPlan` 消费计划时，先取走并清除计划键，再核对当前管理者绑定与交接字段，取回后清空本次绑定及交接字段，最后按当前输入与稳定 ID 复原选中项（不领取新序号、不二次筛选）；显式空计划正常结束，缺失或损坏计划在浏览器与协议两个消费入口均明确返回失败。`executeComplete` 与 `executeProtocolComplete` 均在释放前调用 `clearFamilyRunPlan` 清理残留计划键，且不提前清除账号绑定。上述行为由 `test/family_queue.test.ts` 合成用例覆盖。
+
+Gemini 支付卡片按执行序号选择：`src/gemini/cards.ts` 通过无状态纯函数 `selectCardForRunIndex(runIndex, cards)` 按当前一基执行序号取模 `(runIndex - 1) % cards.length` 选卡；单项固定返回索引 `0`，空表或多项缺少、无效 `runIndex` 直接报错而不回退首项。单次执行内所选卡片仅存活于当前执行临时状态并在收尾清理，任务停止重开随 `runIndex` 归位自动重置。上述行为由 `test/iteration_selection.test.ts` 合成用例覆盖。
 
 ### 1.5 五页工作台（`workbench`）
 

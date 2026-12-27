@@ -260,36 +260,37 @@ function executeInitialize(req: NodeRequest): NodeOutcome {
   try {
     const proxyCfg = (config.proxy as Record<string, unknown> | undefined) ?? {};
     const proxySource = configHelpers.getString(proxyCfg, 'source', 'none').toLowerCase();
-    let resolvedProxy: Record<string, unknown> | undefined;
-    if (proxySource !== '' && proxySource !== 'none') {
-      const workerId = taskWorkerId(task);
-      let proxyBinding: Record<string, unknown>;
+    const explicitProxy = proxySource !== '' && proxySource !== 'none';
+    const workerId = taskWorkerId(task);
+    const pId = taskParentId(task) || workerId;
+    let proxyBinding: Record<string, unknown>;
+    try {
+      proxyBinding = proxyResolveBrowser(
+        buildProxyRequest({
+          taskId: workerId,
+          parentTaskId: pId,
+          workerId,
+          allocationScope: pId,
+          proxyConfig: proxyCfg,
+          validationTargets: [
+            'https://accounts.google.com/generate_204',
+            'https://www.workbuddy.ai/login',
+          ],
+        }),
+      );
+    } catch (err) {
       try {
-        const pId = taskParentId(task) || workerId;
-        proxyBinding = proxyResolveBrowser(
-          buildProxyRequest({
-            taskId: workerId,
-            parentTaskId: pId,
-            workerId,
-            allocationScope: pId,
-            proxyConfig: proxyCfg,
-            validationTargets: [
-              'https://accounts.google.com/generate_204',
-              'https://www.workbuddy.ai/login',
-            ],
-          }),
-        );
-      } catch (err) {
-        try {
-          runtimeReportIssue({ code: 'proxy_resolve_failed', message: errorMessageOf(err) });
-        } catch {
-          // Ignore issue report failure
-        }
-        throw err;
+        runtimeReportIssue({ code: 'proxy_resolve_failed', message: errorMessageOf(err) });
+      } catch {
+        // Ignore issue report failure
       }
-      if (!proxyBinding?.enabled) {
-        throw new Error('WorkBuddy 未获取到配置的代理');
-      }
+      throw err;
+    }
+    if (explicitProxy && !proxyBinding?.enabled) {
+      throw new Error('WorkBuddy 未获取到配置的代理');
+    }
+    let resolvedProxy: Record<string, unknown> | undefined;
+    if (proxyBinding?.enabled) {
       runtimeSetRunProxy(proxyBinding);
       saveRuntimeProxyBinding(proxyBinding);
       resolvedProxy = proxyBinding;

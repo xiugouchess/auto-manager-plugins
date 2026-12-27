@@ -94,7 +94,7 @@ node ./scripts/build-plugins.mjs umgc
 
 ## 三、节点与对外调用契约
 
-所有节点通过 `NodeRequest` 接收 `handler` 与 `task` 配置，使用 `runtime.stateGet/stateSet` 键 `umgc.apply.runtime`、`umgc.update_status.queue`、`umgc.update_status.tally`、`umgc.select_course.runtime`、`umgc.set_forwarding.runtime` 与 `umgc.portal_login.runtime` 传递跨节点运行态。
+所有节点通过 `NodeRequest` 接收 `handler` 与 `task` 配置；跨节点实际读写的 `runtime.stateGet/stateSet` 键为 `umgc.apply.runtime`、`umgc.update_status.queue`、`umgc.update_status.tally`、`umgc.select_course.runtime`、`umgc.set_forwarding.runtime` 与 `umgc.portal_login.runtime`。此外，`src/contract.ts:90` 声明了预留键 `umgc.update_status.runtime`（`RUNTIME_STATE_UMGC_UPDATE_STATUS`），当前实现未读写该键。
 
 | 节点 ID (`node.id`) | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
 |---|---|---|---|---|

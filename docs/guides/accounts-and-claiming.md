@@ -8,7 +8,7 @@ AutoManager 统一维护核心账号池基础字段（邮箱、密码、恢复�
 
 1. **自动从账号池取号（`source` 为目标池 ID 如 `"google"` / `"outlook"` / `"umgc"`，`accountSelectionMode: "auto"`）**：按配置中的 `statusFilters`（对应取号请求的 `accountStatusFilters`，常规有效状态为 `"normal"`，支持 `"normal"` / `"disabled"` / `"invalid"`）与 `groupFilters`（对应 `accountGroupFilters`）自动选取可用账号，适合常规连续消费。
 2. **结合插件侧载条件精确过滤（`accountSelectionMode: "auto"` + `pluginDataFilters`）**：在调用 `accountPool.resolvePool({ request })` 或 `accountPool.listAccounts({ request })` 时，除 `accountStatusFilters`、`accountGroupFilters` 外，还可由插件附加侧载字段过滤规则 `pluginDataFilters`（例如筛选未授权且已绑卡的账号）。
-3. **手动批量录入（`source: "manual"`）**：从 `account.manualAccounts` 文本按行解析（常为 `email:password:secret` 等格式），配合 `@am/compat` 提供的批前预处理（如 `preflightBatchAccounts`）在工作流初始化阶段完成格式检查、去重与账号定位。
+3. **手动批量录入（`source: "manual"`）**：从 `account.manualAccounts` 文本按行解析（常为 `email:password:secret` 等格式），配合插件实现的生命周期钩子 `preflightBatchAccounts?(request: unknown): unknown`（定义于 `PluginDefinition`，非 `@am/compat` 导出）在工作流初始化阶段完成格式检查、去重与账号定位。
 4. **运行时新建账号（`accountSelectionMode: "generate"`，或节点内直接创建）**：使用 `cloudflare` / `icloud` 账号源并设置 `accountSelectionMode: "generate"` 自动生成注册邮箱，或在插件节点现场生成资料完成注册后调用对应的 `accountPool` 写入方法保存账号。
 
 ## 取号租约与生命周期操作

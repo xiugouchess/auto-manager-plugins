@@ -271,19 +271,19 @@ export function initialize(req: NodeRequest): NodeOutcome {
     binding.account.email,
   );
 
+  const proxySource = getString((task.config?.proxy ?? {}) as Record<string, unknown>, 'source').trim().toLowerCase();
+  const explicitProxyRequested = Boolean(proxySource && proxySource !== 'none');
+  const proxyRequest = buildProxyRequest(task, binding.account);
+  let resolvedProxy: Record<string, unknown>;
+  try {
+    resolvedProxy = proxyResolveBrowser(proxyRequest);
+  } catch (err) {
+    runtimeReportIssue({ message: err instanceof Error ? err.message : String(err) });
+    throw err;
+  }
   let proxyBinding: Record<string, unknown> = {};
-  const proxySource = getString((task.config?.proxy ?? {}) as Record<string, unknown>, 'source').trim();
-  if (proxySource && proxySource.toLowerCase() !== 'none') {
-    const proxyRequest = buildProxyRequest(task, binding.account);
-    try {
-      proxyBinding = proxyResolveBrowser(proxyRequest);
-    } catch (err) {
-      runtimeReportIssue({ message: err instanceof Error ? err.message : String(err) });
-      throw err;
-    }
-    if (!proxyBinding || !proxyBinding.enabled) {
-      throw new Error('Intern 未获取到配置的代理');
-    }
+  if (resolvedProxy && resolvedProxy.enabled) {
+    proxyBinding = resolvedProxy;
     setStoredProxy(proxyBinding);
     runtimeSetRunProxy(proxyBinding);
     const messages = Array.isArray(proxyBinding.messages) ? proxyBinding.messages : [];
@@ -293,6 +293,8 @@ export function initialize(req: NodeRequest): NodeOutcome {
         appendLog('info', text);
       }
     }
+  } else if (explicitProxyRequested) {
+    throw new Error('Intern 未获取到配置的代理');
   }
 
   const pluginData = accountPluginDataMap(binding.account);

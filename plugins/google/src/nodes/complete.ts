@@ -35,6 +35,7 @@ import {
   type RuntimeTask,
   type TaskNodeItem,
 } from '../runtime.ts';
+import { clearFamilyRunPlan } from './family_queue.ts';
 
 export function googleExceptionStageSummary(task: RuntimeTask, node: TaskNodeItem): string {
   const id = String(node.id ?? '').trim();
@@ -71,6 +72,7 @@ export function executeComplete(req: NodeRequest): NodeOutcome {
   setStateString(STATE_ANTIGRAVITY_VERIFICATION_SKIPPED, '');
   setStateString(STATE_COLAB_REFRESH_TOKEN, '');
   setStateString(STATE_WORKSPACE_CHECKOUT_LOGGED_IN, '');
+  clearFamilyRunPlan(task);
 
   const cleanupErrs: string[] = [];
   try {

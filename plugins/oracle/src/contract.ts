@@ -126,6 +126,7 @@ export const SIGNAL_ALREADY_LAUNCHED = 'already_launched';
 
 export const RESULT_CODE_ALREADY_LAUNCHED = 'already_launched';
 
+export const PERSISTENT_KEY_PENDING_LAUNCH = 'oracle.launch.pendingLaunch';
 export const PERSISTENT_KEY_LAUNCHED_INSTANCE = 'oracle.launch.launchedInstance';
 export const PERSISTENT_KEY_CACHED_RESOURCES = 'oracle.launch.cachedResources';
 

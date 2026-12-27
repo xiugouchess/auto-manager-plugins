@@ -53,7 +53,7 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 - **Intern 状态筛选 (`intern_status_filter`)**：仅非手动、非自动生成模式下显示，包含：
   - `module.statusFilterMode`：`include`（正向，默认） / `exclude`（反向）
   - `module.internRegistrationStatusFilters`：多选侧载注册状态，默认 `["pending", "pending_activation", "pending_login"]`，以便一次任务既注册新号也接续待激活与待登录的账号。
-- **代理设置 (`proxy`)**：通用代理配置块；若配置了代理，初始化阶段会预校验 `sso.openxlab.org.cn/login`、`discovery.intern-ai.org.cn/token-plan/home` 以及微信登录脚本域名 `res.wx.qq.com` 的连通性，并支持基于 `proxyIdentity` 的粘性恢复。
+- **代理设置 (`proxy`)**：通用代理配置块；初始化阶段无论任务配置为显式代理、`none` 还是省略，均会携带 `sso.openxlab.org.cn/login`、`discovery.intern-ai.org.cn/token-plan/home` 以及微信登录脚本域名 `res.wx.qq.com` 三个目标调用 `proxy.resolveBrowser` 交由宿主决定（显式代理未获有效绑定时报错；关闭/省略且宿主返回直连时以空代理初始化，不写运行代理绑定）。支持基于 `proxyIdentity` 的粘性恢复。
 
 ### 依赖能力与运行约束
 - **依赖能力**：`accountPool`、`browser`、`controlNodes`、`mail`、`proxy`、`webSession`、`runtime`，以及宿主内置的 `crypto`（RSA PKCS#1 v1.5 密码加密、安全随机数）与 `html`（激活邮件 HTML 链接解析）。
@@ -67,7 +67,7 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 
 | 节点 ID (`node.id`) | Handler | 主要输入 | 输出字段 / 副作用 | 信号与结果码契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `initialize` | `intern.registration.initialize` | `task.config`（账号池、状态筛选、代理、WebSession 模式） | 占号、绑定代理、初始化浏览器控制节点并初始化运行态 | `default`；若已注册/待登录输出 `already_registered`；异常返回 `failed` |
+| `initialize` | `intern.registration.initialize` | `task.config`（账号池、状态筛选、代理、WebSession 模式） | 占号、统一携带校验目标请求宿主解析代理（仅有效绑定写运行态并传给浏览器，直连传空代理，仅显式请求未获绑定时报错）、初始化浏览器控制节点并初始化运行态 | `default`；若已注册/待登录输出 `already_registered`；异常返回 `failed` |
 | `open-register` | `intern.registration.open_register` | 运行态浏览器节点 | 导航至 `https://sso.openxlab.org.cn/register` 并等待 SSO 同源文档就绪（最多 3 次 × 45 秒重试） | `default` / `failed` |
 | `register` | `intern.registration.register` | `state.accountEmail` | 检查用户名可用性、RSA 加密密码提交 `register/byEmail`（429/5xx 最多退避 4 次），写入 `username`、`password`、`ssoUid`、`registrationRequestedAtUnixMilli`；站点明确拒绝则写账号侧载为 `failed` | `default`；遇到 `B0000` 输出信号 `quota_blocked` 与结果码 `quota_blocked`；其余异常返回 `failed` |
 | `read-activation` | `intern.registration.read_activation` | `account.emailCodeTimeoutSeconds`、`state.registrationRequestedAtUnixMilli` | 轮询收件箱与垃圾箱，校验发件人包含 `openxlab` 且时间晚于注册提交时间，提取含 `token` 与 `sign` 的 `*.openxlab.org.cn` 激活链接写入 `state.activationUrl` | `default` / `failed` |
@@ -78,5 +78,5 @@ Intern（书生·浦语）插件用于驱动浏览器完成 OpenXLab 账号注�
 | `extract-jwt` | `intern.registration.extract_jwt` | `state.jwt` | 导航至 `discovery.intern-ai.org.cn/token-plan/home`，写入 `uaa-token` Cookie，向 `getUserInfo` 核验邮箱一致后保存跨站 WebSession | `default` / `failed` |
 | `claim-grant` | `intern.registration.claim_grant` | `state.jwt` | Bearer 鉴权查询 `free-grant-status`，未领取则调用 `free-grant` 并读取 `credits/balance` | `default` / `failed` |
 | `create-key` | `intern.registration.create_key` | `state.jwt` | 携带 UUID v4 `Idempotency-Key` 调用 `tokenplan/v1/keys` 创建 Key，写入 `state.apiKey`、`state.keyId` | `default` / `failed` |
-| `persist-account` | `intern.registration.persist_account` | 完整运行态及可选代理绑定 | 将 `internRegistrationStatus = "registered"`、凭据、JWT、API Key、Key ID 及 `proxySource`/`proxyIdentity` 批量写入账号侧载 | `default` / `failed` |
+| `persist-account` | `intern.registration.persist_account` | 完整运行态及可选代理绑定 | 将 `internRegistrationStatus = "registered"`、凭据、JWT、API Key、Key ID 及非 `adminDefault` 代理绑定的 `proxySource`/`proxyIdentity` 批量写入账号侧载（`adminDefault` 时保留账号已有个人代理偏好） | `default` / `failed` |
 | `complete` | `intern.registration.complete` | 运行态失败标志、前置节点状态、资源绑定 | 保存并关闭浏览器会话、上报最后成功代理并释放代理租约/任务配额、释放账号占用并清理运行态 | `complete` 搭配 `resultCode`：`success`、`quota_blocked` 或 `failure`；清理失败返回 `failed` |

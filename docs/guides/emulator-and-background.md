@@ -24,6 +24,7 @@ const proxyBinding = am.proxy.resolveBrowser({
 
 // 1. 按作用域与配置获取或克隆模拟器实例
 //    mode 仅支持 'clone_template' | 'reuse_instance' | 'create_fresh'
+//    proxy.enabled 为 false 或省略时，宿主会调用 resolveImplicitDefaultProxy 尝试应用默认代理（acquire 默认转为 transparent 模式；setProxy 省略或关闭 binding 时同理）
 const node = am.emulator.acquire({
   request: {
     scopeId,
@@ -205,7 +206,7 @@ try {
 | 跨调用 KV、CAS 与锁 | `state.get` / `set` / `delete` / `cas` / `lock` / `unlock` | `get({ key }) -> { value, exists }`；`cas({ key, expected, next, ttlMs? }) -> { swapped }`；`lock({ key, ttlMs? }) -> { token, acquired }` |
 | 结构化文档集合 | `documents.get` / `list` / `put` / `delete` | `get({ collection, key }) -> { value, exists }`、`put({ collection, key, value })`、`list({ collection })`、`delete({ collection, key }) -> { deleted }` |
 | 通用持久化配置数据 | `persistentData.get` / `update` | `get({}) -> Record<string, unknown>`；`update({ set?, delete? })` 增量写入与删除持久键 |
-| 后台编排任务接口 | `tasks.listGroups` / `createTask` / `getTask` / `startTask` / `stopTask` / `deleteTask` | 任务标识统一使用字符串 `id`（如 `getTask({ id })`、`startTask({ id, options? })`） |
+| 后台编排任务接口 | `tasks.listGroups` / `createTask` / `getTask` / `startTask` / `stopTask` / `deleteTask` | 任务标识统一使用字符串 `id`（如 `getTask({ id })`）；普通新任务启动须显式传 `startTask({ id, options: { runCount: 1, concurrency: 1 } })`（`runCount` 范围 `1..10000`、`concurrency` 须为正整数）；`paused` 暂停态恢复走 `ResumeFromPause` 复用原运行，批量续跑由宿主重算 `runCount` 但仍须正整数 `concurrency` |
 
 ### 分布式互斥锁与 CAS 示例
 
@@ -217,11 +218,12 @@ const lock = am.state.lock({
 if (lock.acquired) {
   try {
     const cur = am.state.get({ key: 'token_counter' });
-    const prev = cur.exists ? cur.value : 0;
+    const nextVal = Number(cur.exists ? cur.value : 0) + 1;
+    // 键不存在时须省略 expected（或传 null）；仅当键已存在（如值为数字 0）时才传 expected: cur.value
     am.state.cas({
       key: 'token_counter',
-      expected: prev,
-      next: Number(prev) + 1,
+      ...(cur.exists ? { expected: cur.value } : {}),
+      next: nextVal,
       ttlMs: 60000,
     });
   } finally {

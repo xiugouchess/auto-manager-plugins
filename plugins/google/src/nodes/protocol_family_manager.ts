@@ -58,9 +58,10 @@ import {
   type GoogleWizPageContext,
 } from './protocol_client.ts';
 import {
+  createFamilyMemberQueue,
   filterGoogleFamilyInviteBlockedEmails,
-  getOrCreateFamilyMemberQueue,
   setFamilyRunPlan,
+  snapshotManagerAccountState,
   type GoogleFamilyMemberCandidate,
   type GoogleFamilyRunPlan,
 } from './family_queue.ts';
@@ -79,7 +80,6 @@ import {
   createGoogleFamilyGroup,
   inspectGoogleFamilyDetails,
   inviteGoogleFamilyEmailsBatch,
-  snapshotManagerAccountState,
 } from './family_setup.ts';
 
 export function finalizeAndReleaseProtocolAccountWithOutcome(
@@ -195,7 +195,7 @@ function protocolInviteFamilyEmailsWithFallback(
 
 export function protocolInviteFamilyMembersBatch(
   task: RuntimeTask,
-  queue: ReturnType<typeof getOrCreateFamilyMemberQueue>,
+  queue: ReturnType<typeof createFamilyMemberQueue>,
   managerEmail: string,
   wiz: GoogleWizPageContext,
   targetCount: number,
@@ -205,7 +205,7 @@ export function protocolInviteFamilyMembersBatch(
     const need = targetCount - invited.length;
     const batch: GoogleFamilyMemberCandidate[] = [];
     while (batch.length < need) {
-      const claimed = queue.claimNext(task, managerEmail);
+      const claimed = queue.claimNext(managerEmail);
       if (!claimed.hasNext || !claimed.candidate) break;
       batch.push(claimed.candidate);
     }
@@ -423,7 +423,7 @@ export function executeProtocolFamilyManagerSetup(req: NodeRequest): NodeOutcome
     };
   }
 
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   let invited: GoogleFamilyMemberCandidate[];
   try {
     invited = protocolInviteFamilyMembersBatch(

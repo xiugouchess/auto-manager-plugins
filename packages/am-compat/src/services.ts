@@ -1,4 +1,4 @@
-import { AmError } from '@am/sdk';
+import { AmError, type PersistentDataUpdateParams, type SMSCodeResult, type TaskRecord, type TaskStartOptions } from '@am/sdk';
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
 
 export function fsMkdir(path: string): { path: string; created: boolean } {
@@ -51,8 +51,8 @@ export function smsAcquirePhone(): Record<string, unknown> {
   return am.sms.acquirePhone({}) as Record<string, unknown>;
 }
 
-export function smsWaitCode(leaseId: string): { code: string; receivedAt?: number; [key: string]: unknown } {
-  return am.sms.waitCode({ leaseId }) as { code: string; receivedAt?: number; [key: string]: unknown };
+export function smsWaitCode(leaseId: string): SMSCodeResult {
+  return am.sms.waitCode({ leaseId });
 }
 
 export function smsPrepareAdditionalCode(leaseId: string): void {
@@ -594,16 +594,36 @@ export function documentDelete(key: string, collection = 'default'): boolean {
   return Boolean(res?.deleted);
 }
 
+export function documentDeleteWithTask(params: {
+  collection: string;
+  key: string;
+  expected: Record<string, unknown> | null;
+  taskId: string;
+  expectedTaskSyncUid: string;
+}): boolean {
+  const res = am.documents.deleteWithTask(params) as { deleted?: boolean } | null;
+  return Boolean(res?.deleted);
+}
+
+export function documentReplaceAndClearTaskProfile(params: {
+  collection: string;
+  key: string;
+  expected: Record<string, unknown>;
+  taskId: string;
+  expectedTaskSyncUid: string;
+  value: Record<string, unknown>;
+}): boolean {
+  const res = am.documents.replaceAndClearTaskProfile(params) as { updated?: boolean } | null;
+  return Boolean(res?.updated);
+}
+
 // --- PersistentData ---
 
 export function persistentDataGet(): Record<string, unknown> {
   return (am.persistentData.get({}) as Record<string, unknown>) ?? {};
 }
 
-export function persistentDataUpdate(params: {
-  set?: Record<string, unknown>;
-  delete?: string[];
-}): Record<string, unknown> {
+export function persistentDataUpdate(params: PersistentDataUpdateParams): Record<string, unknown> {
   return (am.persistentData.update(params) as Record<string, unknown>) ?? {};
 }
 
@@ -678,7 +698,7 @@ export function tasksDeleteTask(id: string): boolean {
   return Boolean(res?.deleted);
 }
 
-export function tasksStartTask(id: string, options?: Record<string, unknown>): unknown {
+export function tasksStartTask(id: string, options: TaskStartOptions): TaskRecord {
   return am.tasks.startTask({ id, options });
 }
 
@@ -763,6 +783,7 @@ export function runtimeSaveDebugArtifact(
 export function runtimePatchModuleSettings(params: {
   set?: Record<string, unknown>;
   delete?: string[];
+  fillIfEmpty?: Record<string, unknown>[];
 }): Record<string, unknown> {
   return am.runtime.patchModuleSettings(params);
 }
@@ -781,6 +802,10 @@ export function runtimeStateSet(key: string, value: string): void {
 
 export function runtimeStepOutputGet<T = unknown>(stepId: string): T | null {
   return am.runtime.stepOutputGet({ stepId }) as T | null;
+}
+
+export function runtimeClaimRunIndex(key: string, limit: number, peek?: boolean): number {
+  return am.runtime.claimRunIndex(peek === undefined ? { key, limit } : { key, limit, peek });
 }
 
 export function runtimeNow(timezone?: string): {

@@ -5,11 +5,11 @@ AutoManager 官方 TypeScript 插件开发仓库，包含插件 SDK（`@am/sdk`�
 ## 仓库结构
 
 - `packages/am-sdk/`：核心插件 SDK 类型声明与运行时入口（`amplugin.d.ts`、`src/index.ts`、`src/testing.ts`），提供 `registerPlugin`、`AmError`、`outcome*` 结果构造器以及单元测试模拟运行时 `withMockAm` / `createMockAm`。
-- `packages/am-compat/`：高层任务编排与业务封装库（`task.ts`、`account.ts`、`browser.ts`、`http.ts`、`services.ts`、`encoding.ts`），封装节点信号常量、设置项构造、协议客户端、代理与账号池操作。
+- `packages/am-compat/`：高层任务编排与业务封装库（`task.ts`、`account.ts`、`browser.ts`、`http.ts`、`services.ts`、`encoding.ts`、`qrcode.ts`），封装节点信号常量、设置项构造、协议客户端、代理、二维码解码与账号池操作。
 - `plugins/<dir>/`：14 个官方 TypeScript 插件独立源码与资源目录（`manifest.json`、`src/`、`test/`、`assets/`、`ui/`）。
 - `scripts/build-plugins.mjs`：跨平台插件编译与打包脚本，基于 `esbuild` 编译为 ES2020 IIFE 并生成确定性 `.amplugin` ZIP 包。
 - `scripts/verify-contracts.mjs`：全仓语义契约门禁脚本，校验全部官方插件的唯一性、工作流闭环、步骤 `handler`、`settingsSchema`、`inputMapping`、能力声明与浏览器动作白名单。
-- `build-plugins.sh`：一键检查并打包全部官方插件的入口脚本。
+- `build-plugins.sh`：调用 `scripts/build-plugins.mjs` 打包全部（或按参数过滤的）官方插件的 Shell 包装入口（不执行 `typecheck` 或 `npm test`）。
 - `docs/`：完整的插件开发者文档库，详见 [文档中心](docs/README.md)。
 - `dist/`：`.amplugin` 构建产物输出目录（Git 忽略）。
 

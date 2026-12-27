@@ -43,7 +43,6 @@ import {
   WORKFLOW_SHORT_IP,
   extractProxyScrapeVerificationCodeFromText,
   initializeAccountRoute,
-  mergePersistentNexProxies,
   needsRegistrationCaptchaResources,
   nexAccountFromPool,
   nexAccountPluginDataFilters,
@@ -344,12 +343,6 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
       '198.51.100.10',
     );
 
-    const merged = mergePersistentNexProxies(
-      { [PERSISTENT_DATA_KEY_NEXBROWSER]: { proxies: [{ host: 'old.test', port: 1080, username: 'u', password: 'p', protocol: 'socks5' }] } },
-      [{ host: 'new.test', port: 1081, username: 'u2', password: 'p2', protocol: 'socks5' }],
-      1700000000000,
-    );
-    assert.equal((merged.proxies as unknown[]).length, 2);
     assert.equal(
       socks5URL({ host: 'new.test', port: 1081, username: 'u2', password: 'p2', protocol: 'socks5' }),
       'socks5://u2:p2@new.test:1081',
@@ -367,7 +360,15 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
         }),
       ],
     ]);
-    let persistentStore: Record<string, unknown> = {};
+    let persistentStore: Record<string, unknown> = {
+      otherRoot: { keep: true },
+      [PERSISTENT_DATA_KEY_NEXBROWSER]: {
+        proxies: [{ host: 'existing.example.test', port: 1080, username: 'old', password: 'old', protocol: 'socks5' }],
+        unknownSibling: 'keep-me',
+      },
+    };
+    let getCalls = 0;
+    const updateCalls: Array<Record<string, unknown>> = [];
     const exportedLines: string[] = [];
     const logs: string[] = [];
 
@@ -410,10 +411,28 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
             ],
           };
         },
-        'persistentData.get': () => persistentStore,
+        'persistentData.get': () => {
+          getCalls += 1;
+          return persistentStore;
+        },
         'persistentData.update': (params) => {
-          const set = (params as { set?: Record<string, unknown> }).set;
-          persistentStore = { ...persistentStore, ...(set ?? {}) };
+          const p = params as {
+            append?: { key: string; field: string; items: unknown[]; set?: Record<string, unknown> };
+          };
+          updateCalls.push(params as Record<string, unknown>);
+          assert.ok(p.append, 'expected atomic append request');
+          assert.equal(p.append.key, PERSISTENT_DATA_KEY_NEXBROWSER);
+          assert.equal(p.append.field, 'proxies');
+          const prev = (persistentStore[p.append.key] as Record<string, unknown>) ?? {};
+          const prevItems = Array.isArray(prev[p.append.field]) ? (prev[p.append.field] as unknown[]) : [];
+          persistentStore = {
+            ...persistentStore,
+            [p.append.key]: {
+              ...prev,
+              ...(p.append.set ?? {}),
+              [p.append.field]: [...prevItems, ...p.append.items],
+            },
+          };
           return persistentStore;
         },
       },
@@ -479,12 +498,122 @@ describe('nexbrowser routing, validation, filters & runtime nodes', () => {
         stepOutputs: {},
       });
       assert.equal(pub.status, 'complete');
-      const saved = (persistentStore[PERSISTENT_DATA_KEY_NEXBROWSER] as { proxies: Array<{ host: string }> }).proxies;
-      assert.equal(saved.length, 1);
-      assert.equal(saved[0].host, 'proxy.example.test');
+      assert.equal(getCalls, 0);
+      assert.equal(updateCalls.length, 1);
+      assert.deepEqual(updateCalls[0], {
+        append: {
+          key: PERSISTENT_DATA_KEY_NEXBROWSER,
+          field: 'proxies',
+          items: [
+            {
+              host: 'proxy.example.test',
+              port: 1080,
+              username: 'usr',
+              password: 'pwd',
+              protocol: 'socks5',
+              countryCode: 'US',
+              sourceEmail: 'u1@outlook.com',
+              pulledAtUnixMilli: 1700000005000,
+            },
+          ],
+          set: { updatedAtUnixMilli: 1700000005000 },
+        },
+      });
+      const savedObj = persistentStore[PERSISTENT_DATA_KEY_NEXBROWSER] as {
+        proxies: Array<{ host: string }>;
+        unknownSibling?: string;
+        updatedAtUnixMilli?: number;
+      };
+      assert.equal(savedObj.proxies.length, 2);
+      assert.equal(savedObj.proxies[0].host, 'existing.example.test');
+      assert.equal(savedObj.proxies[1].host, 'proxy.example.test');
+      assert.equal(savedObj.unknownSibling, 'keep-me');
+      assert.equal(savedObj.updatedAtUnixMilli, 1700000005000);
+      assert.deepEqual(persistentStore.otherRoot, { keep: true });
       assert.deepEqual(exportedLines, ['socks5://usr:pwd@proxy.example.test:1080']);
       assert.ok(logs.some((m) => m.includes('socks5://proxy.example.test:1080')));
       assert.ok(logs.every((m) => !m.includes('usr:pwd')));
     });
+  });
+
+  it('fails publish-result without exporting or logging success when persistentData.update fails', async () => {
+    const stateMap = new Map<string, string>([
+      [
+        RUNTIME_STATE_SHORT_IP,
+        JSON.stringify({
+          account: { ref: { pool: 'outlook', id: 'a1' }, email: 'u1@outlook.com' },
+          countryCode: 'US',
+          clientConfig: { apiBaseUrl: 'https://api.nexbrowser.com', appVersion: '2.0.7' },
+          proxies: [{ host: 'fail.example.test', port: 1080, username: 'usr', password: 'pwd', protocol: 'socks5' }],
+        }),
+      ],
+    ]);
+    const existingRoot = {
+      [PERSISTENT_DATA_KEY_NEXBROWSER]: {
+        proxies: [{ host: 'kept.example.test', port: 1080, username: 'k', password: 'k', protocol: 'socks5' }],
+      },
+    };
+    const exportedLines: string[] = [];
+    const logs: string[] = [];
+    let getCalls = 0;
+    let updateCalls = 0;
+
+    await withMockAm(
+      {
+        'runtime.exportLine': (params) => {
+          exportedLines.push(String((params as { line?: string }).line ?? ''));
+          return null;
+        },
+        'runtime.log': (params) => {
+          logs.push(String((params as { message?: string }).message ?? ''));
+          return null;
+        },
+        'runtime.stateGet': (params) => {
+          const key = String((params as { key?: string }).key ?? '');
+          return { value: stateMap.get(key) ?? '', exists: stateMap.has(key) };
+        },
+        'runtime.stateSet': (params) => {
+          const { key, value } = params as { key?: string; value?: string };
+          stateMap.set(String(key), String(value));
+          return null;
+        },
+        'runtime.now': () => ({ unixMs: 1700000009000, timezone: 'UTC' }),
+        'persistentData.get': () => {
+          getCalls += 1;
+          return existingRoot;
+        },
+        'persistentData.update': () => {
+          updateCalls += 1;
+          throw new Error('persist failed');
+        },
+      },
+      () => {
+        const pub = nodeFetchPlugin.executeNode!({
+          task: {
+            id: 't1',
+            moduleId: MODULE_NODE_FETCH,
+            config: { runtime: { workflow: WORKFLOW_SHORT_IP, executionRange: 'full' }, module: {} },
+          },
+          nodeId: 'publish-result',
+          handler: HANDLER_NEX_PUBLISH_RESULT,
+          input: {},
+          stepOutputs: {},
+        });
+        assert.equal(pub.status, 'failed');
+        assert.match(String(pub.resultMessage ?? ''), /persist failed/);
+      },
+    );
+    assert.equal(getCalls, 0);
+    assert.equal(updateCalls, 1);
+    const savedState = JSON.parse(stateMap.get(RUNTIME_STATE_SHORT_IP) ?? '{}') as {
+      failed?: boolean;
+      failureMessage?: string;
+    };
+    assert.equal(savedState.failed, true);
+    assert.match(String(savedState.failureMessage ?? ''), /persist failed/);
+    assert.equal(exportedLines.length, 0);
+    assert.equal(logs.filter((m) => m.includes('已保存') || m.includes('SOCKS5(已脱敏)')).length, 0);
+    assert.equal((existingRoot[PERSISTENT_DATA_KEY_NEXBROWSER].proxies as Array<{ host: string }>).length, 1);
+    assert.equal(existingRoot[PERSISTENT_DATA_KEY_NEXBROWSER].proxies[0].host, 'kept.example.test');
   });
 });

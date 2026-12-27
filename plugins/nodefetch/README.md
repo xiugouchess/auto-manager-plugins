@@ -59,6 +59,6 @@
 | `prepare-session` | `nexbrowser.short_ip.prepare_session` | `account`、`nexbrowser` 能力 | 准备 NexBrowser 会话与上报设备 | `default` / `registration_complete` / `failed` |
 | `sync-entitlement` | `nexbrowser.short_ip.sync_entitlement` | `executionRange`、订单超时/轮询配置 | 同步或领取 NexIP 活动权益 | `default` / `claim_complete` / `failed` |
 | `extract-proxies` | `nexbrowser.short_ip.extract_proxies` | `countryCode`、`numPerAccount` | 提取短效 SOCKS5 代理列表 | `default` / `failed` |
-| `publish-result` | `nexbrowser.short_ip.publish_result` | `proxies`、`persistentData` | 追加代理到持久数据 `nexbrowser` 命名空间 | `default` / `failed` |
+| `publish-result` | `nexbrowser.short_ip.publish_result` | `proxies`、`persistentData` | 经单次 `persistentData.update` 的 `append` 原子追加本批代理并更新 `updatedAtUnixMilli`（不预读旧列表；保存失败时保留已有值且不输出成功日志与代理行） | `default` / `failed` |
 | `mark-risk` | `nexbrowser.short_ip.mark_risk` | `pendingRisk` 标记 | 将账号注册状态写为 `risk` 并终止流程 | `failed` |
 | `short-ip-complete` | `nexbrowser.short_ip.complete` | 浏览器、代理、账号租约 | 清理租约并输出最终状态；结果码 `success`/`failure` | `default` / `failed` |

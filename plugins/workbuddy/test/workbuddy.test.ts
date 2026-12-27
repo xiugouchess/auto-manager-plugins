@@ -29,6 +29,7 @@ import {
   SIGNAL_ALREADY_AUTHORIZED,
   SIGNAL_AUTHORIZED,
   SIGNAL_FAILED,
+  SIGNAL_OK,
   SUPPORTED_ACCOUNT_POOLS,
   WORKFLOW_AUTHORIZE,
   buildAuthorizedAccountFields,
@@ -273,6 +274,7 @@ test('initialize, authorize, and complete node handlers handle skip, protocol bo
         },
       });
       assert.equal(initRes.signal, SIGNAL_ALREADY_AUTHORIZED);
+      assert.equal(ctrl.calls.some((c) => c.cap === 'proxy.resolveBrowser'), false);
       assert.equal(ctrl.calls.some((c) => c.cap === 'controlNodes.initBrowser'), false);
 
       const authRes = workbuddyPlugin.executeNode!({
@@ -550,6 +552,165 @@ test('complete treats failed upstream node with empty or non-string resultMessag
         assert.equal(res.signal, 'failed');
         assert.equal(res.resultCode, 'failure');
         assert.equal(res.resultMessage, 'WorkBuddy 授权失败');
+      },
+    );
+  }
+});
+
+test('initialize forwards declared validationTargets for default and explicit proxy modes', async () => {
+  const expectedTargets = [
+    'https://accounts.google.com/generate_204',
+    'https://www.workbuddy.ai/login',
+  ];
+
+  const cases: Array<{
+    name: string;
+    proxyConfig: Record<string, unknown> | undefined;
+    resolveImpl: () => Record<string, unknown>;
+    wantSignal: string;
+    wantError?: string;
+    wantEnabledProxy: boolean;
+    wantReportIssue?: boolean;
+  }> = [
+    {
+      name: 'source=none direct response succeeds without saving binding',
+      proxyConfig: { source: 'none' },
+      resolveImpl: () => ({ enabled: false, source: 'none' }),
+      wantSignal: SIGNAL_OK,
+      wantEnabledProxy: false,
+    },
+    {
+      name: 'omitted proxy with host default binding sets run proxy and saves binding',
+      proxyConfig: undefined,
+      resolveImpl: () => ({
+        enabled: true,
+        source: 'resin',
+        key: 'am-proxy-ref:wb-default-1',
+        ipAddress: '203.0.113.10',
+      }),
+      wantSignal: SIGNAL_OK,
+      wantEnabledProxy: true,
+    },
+    {
+      name: 'explicit proxy returning disabled binding fails',
+      proxyConfig: { source: 'resin' },
+      resolveImpl: () => ({ enabled: false, source: 'none' }),
+      wantSignal: 'failed',
+      wantError: 'WorkBuddy 未获取到配置的代理',
+      wantEnabledProxy: false,
+    },
+    {
+      name: 'proxy resolve error reports issue and fails',
+      proxyConfig: { source: 'none' },
+      resolveImpl: () => {
+        throw new Error('upstream proxy unavailable');
+      },
+      wantSignal: 'failed',
+      wantError: 'upstream proxy unavailable',
+      wantEnabledProxy: false,
+      wantReportIssue: true,
+    },
+  ];
+
+  for (const tc of cases) {
+    let savedProxyBinding = false;
+    let initBrowserRequest: Record<string, unknown> | undefined;
+    let resolveRequest: Record<string, unknown> | undefined;
+    let returnedBinding: Record<string, unknown> | undefined;
+    let reportedIssue: Record<string, unknown> | undefined;
+
+    await withMockAm(
+      {
+        'runtime.stateSet': (params) => {
+          const p = params as { key?: string; value?: string };
+          if (p.key && p.key.includes('proxy') && p.value && p.value !== '') {
+            savedProxyBinding = true;
+          }
+          return null;
+        },
+        'accountPool.resolvePool': () => ({
+          pool: 'google',
+          account: {
+            id: 'acc-wb-proxy',
+            pool: 'google',
+            email: 'wb-proxy@example.invalid',
+            pluginData: {},
+          },
+        }),
+        'runtime.setRunAccount': () => null,
+        'runtime.setRunProxy': () => null,
+        'runtime.reportIssue': (params) => {
+          reportedIssue = params as Record<string, unknown>;
+          return null;
+        },
+        'proxy.resolveBrowser': (params) => {
+          resolveRequest = (params as { request: Record<string, unknown> }).request;
+          returnedBinding = tc.resolveImpl();
+          return returnedBinding;
+        },
+        'controlNodes.initBrowser': (params) => {
+          initBrowserRequest = (params as { request: Record<string, unknown> }).request;
+          return { node: { id: 'node-wb-1' } };
+        },
+      },
+      (ctrl) => {
+        const res = workbuddyPlugin.executeNode!({
+          handler: HANDLER_INITIALIZE,
+          nodeId: NODE_INITIALIZE,
+          workerId: 'task-wb/worker/1',
+          executionId: 'task-wb/run/1',
+          parentTaskId: 'task-wb',
+          task: {
+            id: 'task-wb',
+            config: {
+              module: {
+                [MODULE_SETTING_GATEWAY_URL]: 'https://wb.example.com',
+                [MODULE_SETTING_API_TOKEN]: 'wbt_secret',
+                [MODULE_SETTING_REGION]: 'SG',
+                [MODULE_SETTING_LOGIN_METHOD]: LOGIN_METHOD_GOOGLE,
+              },
+              account: { source: 'google' },
+              ...(tc.proxyConfig ? { proxy: tc.proxyConfig } : {}),
+            },
+          },
+        });
+
+        assert.equal(res.signal, tc.wantSignal, tc.name);
+        if (tc.wantError) {
+          assert.ok(String(res.resultMessage ?? '').includes(tc.wantError), `${tc.name}: ${res.resultMessage}`);
+        }
+        assert.equal(
+          ctrl.calls.filter((c) => c.cap === 'proxy.resolveBrowser').length,
+          1,
+          `${tc.name}: resolveBrowser call count`,
+        );
+        assert.deepEqual(resolveRequest?.validationTargets, expectedTargets, `${tc.name}: validationTargets`);
+        assert.equal(resolveRequest?.workerId, 'task-wb/worker/1', `${tc.name}: workerId`);
+        assert.equal(resolveRequest?.parentTaskId, 'task-wb', `${tc.name}: parentTaskId`);
+        assert.equal(resolveRequest?.taskId, 'task-wb/worker/1', `${tc.name}: taskId`);
+        assert.equal(resolveRequest?.allocationScope, 'task-wb', `${tc.name}: allocationScope`);
+
+        const setRunProxyCalls = ctrl.calls.filter((c) => c.cap === 'runtime.setRunProxy').length;
+        const initBrowserCalls = ctrl.calls.filter((c) => c.cap === 'controlNodes.initBrowser').length;
+        if (tc.wantEnabledProxy) {
+          assert.equal(setRunProxyCalls, 1, `${tc.name}: setRunProxy`);
+          assert.equal(savedProxyBinding, true, `${tc.name}: saved proxy binding`);
+          assert.equal(initBrowserCalls, 1, `${tc.name}: initBrowser call count`);
+          assert.deepEqual(initBrowserRequest?.proxy, returnedBinding, `${tc.name}: initBrowser proxy`);
+        } else {
+          assert.equal(setRunProxyCalls, 0, `${tc.name}: no setRunProxy`);
+          assert.equal(savedProxyBinding, false, `${tc.name}: no saved proxy binding`);
+          if (tc.wantSignal === SIGNAL_OK) {
+            assert.equal(initBrowserCalls, 1, `${tc.name}: direct initBrowser call count`);
+            assert.equal('proxy' in (initBrowserRequest ?? {}), false, `${tc.name}: direct initBrowser without proxy`);
+          } else {
+            assert.equal(initBrowserCalls, 0, `${tc.name}: initBrowser not called on failure`);
+            assert.equal(initBrowserRequest, undefined, `${tc.name}: initBrowser request unset on failure`);
+          }
+        }
+        if (tc.wantReportIssue) {
+          assert.equal(reportedIssue?.code, 'proxy_resolve_failed', `${tc.name}: issue code`);
+        }
       },
     );
   }

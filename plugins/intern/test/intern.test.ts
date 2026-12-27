@@ -423,6 +423,7 @@ test('initialize jumps to open-login when account status is pending_login', asyn
           },
         },
       }),
+      'proxy.resolveBrowser': () => ({ enabled: false }),
       'controlNodes.initBrowser': () => ({
         node: { id: 'node_2' },
         session: { id: 'sess_2' },
@@ -640,6 +641,7 @@ test('register persists pending_activation and initialize resumes at read-activa
         pluginData: {},
       },
     }),
+    'proxy.resolveBrowser': () => ({ enabled: false }),
     'controlNodes.initBrowser': () => ({
       node: { id: 'node_pa' },
       session: { id: 'sess_pa' },
@@ -705,6 +707,7 @@ test('register persists pending_activation and initialize resumes at read-activa
           pluginData: { intern: savedWrites[0] },
         },
       }),
+      'proxy.resolveBrowser': () => ({ enabled: false }),
       'controlNodes.initBrowser': () => ({
         node: { id: 'node_pa_2' },
         session: { id: 'sess_pa_2' },
@@ -886,4 +889,240 @@ test('marks internApiKey account field hidden by default with password display',
   assert.ok(apiKeyField);
   assert.equal(apiKeyField.defaultVisible, false);
   assert.equal((apiKeyField.display as { type?: string } | undefined)?.type, 'password');
+});
+
+test('initialize always passes validationTargets for none, omitted, and explicit proxy modes', async () => {
+  const expectedTargets = [
+    'https://sso.openxlab.org.cn/login',
+    openxlab.TOKEN_PLAN_URL,
+    'https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js',
+  ];
+
+  const cases: Array<{
+    name: string;
+    proxyConfig?: Record<string, unknown>;
+    resolveResult: Record<string, unknown>;
+    expectEnabled: boolean;
+    expectError?: RegExp;
+    resolveError?: Error;
+    expectReported?: string;
+  }> = [
+    {
+      name: 'source=none with host default proxy',
+      proxyConfig: { source: 'none' },
+      resolveResult: { enabled: true, source: 'resin', identity: '1.2.3.4', adminDefault: true, messages: ['default ready'] },
+      expectEnabled: true,
+    },
+    {
+      name: 'source=none with direct return',
+      proxyConfig: { source: 'none' },
+      resolveResult: { enabled: false },
+      expectEnabled: false,
+    },
+    {
+      name: 'omitted proxy with host default proxy',
+      proxyConfig: undefined,
+      resolveResult: { enabled: true, source: 'resin', identity: '5.6.7.8', adminDefault: true, messages: ['default ready'] },
+      expectEnabled: true,
+    },
+    {
+      name: 'omitted proxy with direct return',
+      proxyConfig: undefined,
+      resolveResult: { enabled: false },
+      expectEnabled: false,
+    },
+    {
+      name: 'explicit proxy missing binding fails',
+      proxyConfig: { source: 'resin' },
+      resolveResult: { enabled: false },
+      expectEnabled: false,
+      expectError: /Intern 未获取到配置的代理/,
+    },
+    {
+      name: 'resolveBrowser error reports issue and propagates',
+      proxyConfig: { source: 'none' },
+      resolveResult: { enabled: false },
+      expectEnabled: false,
+      resolveError: new Error('synthetic proxy resolve error'),
+      expectError: /synthetic proxy resolve error/,
+      expectReported: 'synthetic proxy resolve error',
+    },
+  ];
+
+  for (const tc of cases) {
+    let resolveCalls = 0;
+    let capturedTargets: string[] = [];
+    let setRunProxyCalls = 0;
+    let storedProxyRaw = '';
+    let initBrowserProxy: Record<string, unknown> | undefined;
+    const reportedMessages: string[] = [];
+
+    const stateMap = new Map<string, string>();
+    const handlers = baseRuntimeHandlers({
+      'runtime.stateGet': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        return stateMap.has(key) ? { value: stateMap.get(key)!, exists: true } : { value: '', exists: false };
+      },
+      'runtime.stateSet': (params) => {
+        const p = (params ?? {}) as { key?: string; value?: string };
+        stateMap.set(String(p.key ?? ''), String(p.value ?? ''));
+        if (p.key === 'intern.runtime.proxy') {
+          storedProxyRaw = String(p.value ?? '');
+        }
+        return {};
+      },
+      'runtime.reportIssue': (params) => {
+        reportedMessages.push(String((params as { message?: string })?.message ?? ''));
+        return {};
+      },
+      'runtime.setRunProxy': () => {
+        setRunProxyCalls++;
+        return {};
+      },
+      'accountPool.resolvePool': () => ({
+        pool: 'outlook',
+        account: {
+          id: 'acc_t',
+          pool: 'outlook',
+          email: 't@outlook.com',
+          status: 'normal',
+          pluginData: {},
+        },
+      }),
+      'proxy.resolveBrowser': (params) => {
+        resolveCalls++;
+        const req = (params as { request: { validationTargets?: string[] } }).request;
+        capturedTargets = req.validationTargets ?? [];
+        if (tc.resolveError) {
+          throw tc.resolveError;
+        }
+        return tc.resolveResult;
+      },
+      'controlNodes.initBrowser': (params) => {
+        initBrowserProxy = (params as { request?: { proxy?: Record<string, unknown> } }).request?.proxy;
+        return {
+          node: { id: 'node_t' },
+          session: { id: 'sess_t' },
+          persistenceMode: 'account',
+        };
+      },
+    });
+
+    const config: Record<string, unknown> = {
+      module: {
+        statusFilterMode: 'include',
+        internRegistrationStatusFilters: [INTERN_REGISTRATION_PENDING],
+      },
+      account: { source: 'outlook' },
+    };
+    if (tc.proxyConfig !== undefined) {
+      config.proxy = tc.proxyConfig;
+    }
+
+    await withMockAm(handlers, () => {
+      const out = internPlugin.executeNode!({
+        task: {
+          id: 'task_t',
+          moduleId: 'intern',
+          executionId: 'task_t',
+          workerId: 'task_t',
+          parentTaskId: 'task_t',
+          config,
+        },
+        nodeId: NODE_INITIALIZE,
+        handler: HANDLER_INITIALIZE,
+      });
+
+      assert.equal(resolveCalls, 1, `${tc.name}: resolveBrowser call count`);
+      assert.deepEqual(capturedTargets, expectedTargets, `${tc.name}: validationTargets`);
+
+      if (tc.expectError) {
+        assert.equal(out.status, 'failed', `${tc.name}: expected failed status`);
+        assert.match(String(out.resultMessage ?? ''), tc.expectError, `${tc.name}: error message`);
+        if (tc.expectReported) {
+          assert.ok(reportedMessages.some((m) => m.includes(tc.expectReported!)), `${tc.name}: reportIssue`);
+        }
+        assert.equal(setRunProxyCalls, 0, `${tc.name}: setRunProxy should not run on failure`);
+        assert.equal(storedProxyRaw, '', `${tc.name}: proxy state should not be stored on failure`);
+        return;
+      }
+
+      assert.equal(out.status, 'complete', `${tc.name}: expected complete status`);
+      if (tc.expectEnabled) {
+        assert.equal(setRunProxyCalls, 1, `${tc.name}: setRunProxy call count`);
+        assert.equal(Boolean(initBrowserProxy?.enabled), true, `${tc.name}: initBrowser proxy enabled`);
+        assert.equal(JSON.parse(storedProxyRaw).identity, tc.resolveResult.identity, `${tc.name}: stored proxy`);
+      } else {
+        assert.equal(setRunProxyCalls, 0, `${tc.name}: direct must not call setRunProxy`);
+        assert.deepEqual(initBrowserProxy, {}, `${tc.name}: direct passes empty proxy`);
+        assert.equal(storedProxyRaw, '', `${tc.name}: direct must not store valid proxy`);
+      }
+    });
+  }
+});
+
+test('persistAccount excludes proxy fields for adminDefault and records them for explicit proxy', async () => {
+  for (const tc of [
+    {
+      name: 'adminDefault preserves personal preference',
+      proxy: { enabled: true, source: 'resin', identity: 'admin-default-ip', adminDefault: true },
+      expectProxyFields: false,
+    },
+    {
+      name: 'explicit proxy records source and identity',
+      proxy: { enabled: true, source: 'resin', identity: 'own-resin-ip', adminDefault: false },
+      expectProxyFields: true,
+    },
+  ]) {
+    const writes: Array<Record<string, string>> = [];
+    await withMockAm(
+      baseRuntimeHandlers({
+        'accountPool.setPluginData': (params) => {
+          writes.push((params as { values: Record<string, string> }).values);
+          return {};
+        },
+      }),
+      () => {
+        am.runtime.stateSet({
+          key: 'intern.runtime.account',
+          value: JSON.stringify({
+            pool: 'outlook',
+            account: { id: 'acc_p', pool: 'outlook', email: 'p@outlook.com', status: 'normal' },
+          }),
+        });
+        am.runtime.stateSet({
+          key: 'intern.runtime.proxy',
+          value: JSON.stringify(tc.proxy),
+        });
+        am.runtime.stateSet({
+          key: 'intern.registration.runtime',
+          value: JSON.stringify({
+            accountEmail: 'p@outlook.com',
+            username: 'puser',
+            password: 'Pw#123456789',
+            ssoUid: 'u_p',
+            jwt: 'jwt_p',
+            apiKey: 'sk-p',
+            keyId: 'k_p',
+          }),
+        });
+        const out = internPlugin.executeNode!({
+          task: { id: 't_p', moduleId: 'intern' },
+          nodeId: 'persist-account',
+          handler: HANDLER_PERSIST_ACCOUNT,
+        });
+        assert.equal(out.status, 'complete', tc.name);
+        assert.equal(writes.length, 1, tc.name);
+        assert.equal(writes[0][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED, tc.name);
+        assert.equal(writes[0][ACCOUNT_FIELD_API_KEY], 'sk-p', tc.name);
+        if (tc.expectProxyFields) {
+          assert.equal(writes[0].proxySource, 'resin', tc.name);
+          assert.equal(writes[0].proxyIdentity, 'own-resin-ip', tc.name);
+        } else {
+          assert.equal('proxySource' in writes[0], false, tc.name);
+          assert.equal('proxyIdentity' in writes[0], false, tc.name);
+        }
+      },
+    );
+  }
 });

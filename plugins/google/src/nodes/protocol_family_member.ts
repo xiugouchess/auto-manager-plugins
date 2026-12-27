@@ -72,8 +72,8 @@ import {
   syncGoogleFamilyOverviewPeers,
 } from './protocol_family_overview.ts';
 import {
+  createFamilyMemberQueue,
   familyRoleDisplayLabel,
-  getOrCreateFamilyMemberQueue,
   takeFamilyRunPlan,
   type GoogleFamilyMemberCandidate,
   type GoogleFamilyRunPlan,
@@ -528,7 +528,7 @@ function protocolInviteBackfillFromManager(
   req: NodeRequest,
   task: RuntimeTask,
   plan: GoogleFamilyRunPlan,
-  queue: ReturnType<typeof getOrCreateFamilyMemberQueue>,
+  queue: ReturnType<typeof createFamilyMemberQueue>,
   needInput: number,
 ): GoogleFamilyMemberCandidate[] {
   if (needInput <= 0) return [];
@@ -591,8 +591,16 @@ function protocolInviteBackfillFromManager(
 
 export function executeProtocolFamilyMembersJoin(req: NodeRequest): NodeOutcome {
   const task = asTask(req);
-  const plan = takeFamilyRunPlan(task);
-  if (!plan || plan.invited.length === 0) {
+  let plan: GoogleFamilyRunPlan | null;
+  try {
+    plan = takeFamilyRunPlan(task);
+  } catch (err) {
+    return failedOutcome(err);
+  }
+  if (!plan) {
+    return failedOutcome(new Error('家庭组建执行计划缺失，无法继续处理子号接受邀请'));
+  }
+  if (plan.invited.length === 0) {
     return {
       status: 'complete',
       resultCode: 'success',
@@ -601,7 +609,7 @@ export function executeProtocolFamilyMembersJoin(req: NodeRequest): NodeOutcome 
     };
   }
 
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   let pending = [...plan.invited];
   let joined = 0;
   let skipped = 0;
@@ -680,11 +688,11 @@ export function executeProtocolFamilyMemberAccept(req: NodeRequest): NodeOutcome
   if (!managerEmail) return failedOutcome(new Error('Google 母号邮箱为空'));
 
   const targetRegion = lookupGoogleAccountPlayRegion(managerEmail);
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   const members: GoogleFamilyMemberCandidate[] = [];
   try {
     while (true) {
-      const claimed = queue.claimNext(task, managerEmail);
+      const claimed = queue.claimNext(managerEmail);
       if (!claimed.hasNext || !claimed.candidate) break;
       members.push(claimed.candidate);
     }

@@ -40,7 +40,7 @@
 - 单包体积与解压后总体积上限 **`64 MiB`**，文件总数上限 **`2048` 个**。
 - `manifest.assets` 声明的每个文件必须真实存在于包内；未声明的资产文件无法通过 `runtime.readAsset` 读取。
 
-### 2.3 宿主能力命名空间模型（26 个命名空间 / 245 项能力）
+### 2.3 宿主能力命名空间模型（26 个命名空间 / 248 项能力）
 
 - **20 个受控命名空间**（必须在 `manifest.capabilities` 中显式声明，否则调用返回 `CAPABILITY_DENIED`）：
   `http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`。
@@ -106,7 +106,7 @@
 
 - **`TaskNodeRegistration.capabilities`（Runner 节点能力，仅限 10 项蛇形名称）**：
   `account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`。
-- **`manifest.capabilities`（Host 宿主能力命名空间，共 26 命名空间 / 245 项能力）**：
+- **`manifest.capabilities`（Host 宿主能力命名空间，共 26 命名空间 / 248 项能力）**：
   如 `http`、`controlNodes`、`totp`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` 等**仅能**写在 `manifest.capabilities` 中，不可写入 `TaskNodeRegistration.capabilities`（否则加载期校验失败）。
 
 ---
@@ -198,11 +198,12 @@
 ### 7.2 三类钩子上下文边界
 
 - **`executeNode`（任务节点）**：可使用全部已声明受控能力（含 `runtime.*`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol`）及默认开放能力。
-- **`action`（工作台动作）、`onTick`、`onTaskFinished`**：可使用 `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）及默认开放能力；**不可调用**任务运行态专属 `runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`、`runtime.saveDebugArtifact`、`persistentData.*` 等（否则返 `CAPABILITY_UNAVAILABLE`）。
+- **`action`（工作台动作）、`onTick`、`onTaskFinished`、`resetTaskState`**：可使用 `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）及默认开放能力。声明 `"runtime"` 后，这四类回调均挂载 `runtime.log` / `runtime.logEvent`（含 `am.log.*`，经宿主 `adapter.go` 路由至 `onLog(pluginID, ownerScope, level, message)`）；其中 `resetTaskState` 另行挂载 `persistentData.get` / `persistentData.update`（仍需声明 `"persistentData"`）。其余 14 项任务态 `runtime.*` 能力（`runtime.stateGet`/`stateSet`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stepOutputGet`、`runtime.claimRunIndex`）、非 `resetTaskState` 下的 `persistentData.*` 以及 `controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` 均不可调用（返 `CAPABILITY_UNAVAILABLE`）。
 - **`describe` / 配置钩子（`defaultConfig`、`normalizeConfig`、`validateConfig` 等）**：仅限纯计算与默认开放工具能力。
 
 ### 7.3 关键能力调用说明
 
+- **`runtime.claimRunIndex`**：需声明 `"runtime"` 且仅 `executeNode` 可用，接收 `{ key, limit, peek? }`（非空 `key`、非负整数 `limit`），在父运行内存 `runState` 中按宿主 `(pluginID, key)` 隔离维护并原子领取零基游标（`limit === 0` 或耗尽返回 `-1` 且不推进，`peek: true` 只读查看）。宿主仅采信 `call.PluginID`、规范化 `CallContext.OwnerScope` 与 `RuntimeContext.OwnerScope` 及当前运行代次，脚本入参不得覆盖身份或归属；游标跨子执行、串行轮间回收及同一调试任务单步切换保留，随完整停止、父条目删除、新启动或进程重启清零（区分单执行临时状态 `runtime.stateGet`/`stateSet` 与落盘持久化 `persistentData.*`）。
 - **`browser.executeAction`**：仅允许 Agent 白名单内的动作名（未知动作直接报错，不静默回退页面 JS）；返回值为指令信封 `{ id, nodeId?, type, status, result?, error? }`，消费业务载荷前必须先校验 `status` / `error` 并解包 `.result`。
 - **`browser.clearCookies`**：`url` 必填且须为明确的 `http(s)` 站点 URL（不接受空串或 `*` 通配主机）。
 - **`fs.*`**：仅管理员全局插件可用，路径必须为绝对路径且不得为文件系统根目录，写入时 `data` 与 `dataBase64` 二选一。

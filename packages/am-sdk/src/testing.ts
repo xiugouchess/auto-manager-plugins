@@ -173,7 +173,7 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'syncIdentity',
     'delete',
   ],
-  documents: ['get', 'list', 'put', 'delete'],
+  documents: ['get', 'list', 'put', 'delete', 'deleteWithTask', 'replaceAndClearTaskProfile'],
   persistentData: ['get', 'update'],
   runtime: [
     'log',
@@ -191,6 +191,7 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'stateGet',
     'stateSet',
     'stepOutputGet',
+    'claimRunIndex',
     'now',
     'sleep',
     'readAsset',

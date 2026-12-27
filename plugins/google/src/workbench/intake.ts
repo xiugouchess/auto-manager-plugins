@@ -9,6 +9,8 @@ import {
   browserSubmitForm,
   controlNodesAcquire,
   controlNodesRelease,
+  documentDeleteWithTask,
+  documentReplaceAndClearTaskProfile,
   openProtocolClient,
   runtimeSleep,
   stateCas,
@@ -16,10 +18,8 @@ import {
   stateGet,
   stateSet,
   tasksCreateTask,
-  tasksDeleteTask,
   tasksUpdateTask,
   webSessionAcquire,
-  webSessionDelete,
   webSessionLoad,
   webSessionPrepare,
   webSessionRelease,
@@ -173,23 +173,22 @@ function intakeFixedTaskName(doc: IntakeSiteAccountDoc): string {
 }
 
 function findIntakeSiteTask(doc: IntakeSiteAccountDoc): StoredTaskRecord | null {
-  try {
-    const tasks = snapshotTasksList();
-    if (doc.taskSyncUid?.trim()) {
-      const uid = doc.taskSyncUid.trim();
-      const hit = tasks.find((t) => String(t.syncUid ?? '').trim() === uid);
-      if (hit) return hit;
+  const tasks = snapshotTasksList();
+  const uid = String(doc.taskSyncUid ?? '').trim();
+  if (uid) {
+    return (
+      tasks.find(
+        (t) => t.moduleId === MODULE_GOOGLE && String(t.syncUid ?? '').trim() === uid,
+      ) ?? null
+    );
+  }
+  const siteId = doc.id.trim();
+  if (!siteId) return null;
+  for (const item of tasks) {
+    if (item.moduleId !== MODULE_GOOGLE || !item.persistentData) continue;
+    if (String(item.persistentData.intakeSiteId ?? '').trim() === siteId) {
+      return item;
     }
-    const siteId = doc.id.trim();
-    if (!siteId) return null;
-    for (const item of tasks) {
-      if (item.moduleId !== MODULE_GOOGLE || !item.persistentData) continue;
-      if (String(item.persistentData.intakeSiteId ?? '').trim() === siteId) {
-        return item;
-      }
-    }
-  } catch {
-    // ignore snapshot failure
   }
   return null;
 }
@@ -198,8 +197,9 @@ function ensureIntakeSiteTask(doc: IntakeSiteAccountDoc): StoredTaskRecord {
   if (!doc.id.trim()) throw new Error('上号站点账号 ID 不能为空');
   const groupId = ensureWorkbenchGroup();
   const taskName = intakeFixedTaskName(doc);
-  const existing = findIntakeSiteTask(doc);
-  if (existing) {
+  const binding = resolveIntakeSiteTaskBinding(doc as unknown as Record<string, unknown>);
+  if (binding.task) {
+    const existing = binding.task;
     let cur = existing;
     if (existing.name !== taskName && existing.status !== TASK_STATUS_RUNNING && existing.status !== TASK_STATUS_STOPPING) {
       cur = tasksUpdateTask({
@@ -216,6 +216,12 @@ function ensureIntakeSiteTask(doc: IntakeSiteAccountDoc): StoredTaskRecord {
       saveIntakeSiteDoc(doc);
     }
     return cur;
+  }
+  if (binding.expectedTaskSyncUid) {
+    throw workbenchActionError(
+      'CONFLICT',
+      `上号站点 ${doc.id.trim()} 关联任务 ${binding.expectedTaskSyncUid} 不存在，禁止新建覆盖`,
+    );
   }
 
   const fixedCfg = taskConfigWithSections({
@@ -241,15 +247,134 @@ function ensureIntakeSiteTaskAndSessionKey(siteId: string): { task: StoredTaskRe
   return { task, key: taskWebSessionKey(task) };
 }
 
-export function loadIntakeSiteDoc(id: string): IntakeSiteAccountDoc | null {
-  const key = id.trim();
-  if (!key) return null;
-  const res = docGet<IntakeSiteAccountDoc>(key, COLLECTION_INTAKE_SITES);
-  if (!res.exists || !res.value) return null;
-  const doc = { ...res.value };
+function normalizeIntakeSiteDoc(raw: Record<string, unknown>): IntakeSiteAccountDoc {
+  const doc = { ...raw } as unknown as IntakeSiteAccountDoc;
   if (!String(doc.targetChannelName ?? '').trim()) doc.targetChannelName = INTAKE_TARGET_CHANNEL_NAME;
   if (!String(doc.status ?? '').trim()) doc.status = INTAKE_SITE_STATUS_UNCHECKED;
   return doc;
+}
+
+function loadRawIntakeSiteDoc(id: string): Record<string, unknown> | null {
+  const key = id.trim();
+  if (!key) return null;
+  const res = docGet<unknown>(key, COLLECTION_INTAKE_SITES);
+  if (!res.exists || res.value == null) return null;
+  if (typeof res.value !== 'object' || Array.isArray(res.value)) {
+    throw workbenchActionError('CONFLICT', `上号站点文档 ${key} 不是有效 JSON 对象`);
+  }
+  const raw = res.value as Record<string, unknown>;
+  const rawId = String(raw.id ?? '').trim();
+  if (rawId !== key) {
+    throw workbenchActionError('CONFLICT', `上号站点文档键 ${key} 与文档 id (${rawId}) 不一致`);
+  }
+  return raw;
+}
+
+function resolveIntakeSiteTaskBinding(rawDoc: Record<string, unknown>): {
+  taskId: string;
+  expectedTaskSyncUid: string;
+  task: StoredTaskRecord | null;
+} {
+  const tasks = snapshotTasksList();
+  const expectedSyncUid = String(rawDoc.taskSyncUid ?? '').trim();
+  const siteId = String(rawDoc.id ?? '').trim();
+
+  if (expectedSyncUid) {
+    const matches = tasks.filter((t) => String(t.syncUid ?? '').trim() === expectedSyncUid);
+    if (matches.length > 1) {
+      throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 的同步标识 ${expectedSyncUid} 匹配到多个任务`);
+    }
+    if (matches.length === 1) {
+      const hit = matches[0];
+      if (hit.moduleId !== MODULE_GOOGLE) {
+        throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 的同步标识 ${expectedSyncUid} 归属于其他模块`);
+      }
+      const localId = String(hit.id ?? '').trim();
+      if (!localId) {
+        throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 的关联任务缺少本地 ID`);
+      }
+      return { taskId: localId, expectedTaskSyncUid: expectedSyncUid, task: hit };
+    }
+    // Existing taskSyncUid did not match any current task: do NOT fall back to legacy intakeSiteId or recreate;
+    // pass empty taskId + original expectedTaskSyncUid so the host rejects the dangling binding.
+    return { taskId: '', expectedTaskSyncUid: expectedSyncUid, task: null };
+  }
+
+  if (!siteId) {
+    return { taskId: '', expectedTaskSyncUid: '', task: null };
+  }
+  const legacyMatches = tasks.filter(
+    (t) =>
+      t.moduleId === MODULE_GOOGLE &&
+      t.persistentData &&
+      String(t.persistentData.intakeSiteId ?? '').trim() === siteId,
+  );
+  if (legacyMatches.length > 1) {
+    throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 的旧关联匹配到多个任务`);
+  }
+  if (legacyMatches.length === 1) {
+    const hit = legacyMatches[0];
+    const localId = String(hit.id ?? '').trim();
+    const syncUid = String(hit.syncUid ?? '').trim();
+    if (!localId || !syncUid) {
+      throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 的旧关联任务缺少本地 ID 或同步标识`);
+    }
+    return { taskId: localId, expectedTaskSyncUid: syncUid, task: hit };
+  }
+  return { taskId: '', expectedTaskSyncUid: '', task: null };
+}
+
+function buildNextIntakeSiteDoc(
+  siteId: string,
+  req: IntakeSiteSaveRequest,
+  existing: IntakeSiteAccountDoc | null,
+): {
+  doc: IntakeSiteAccountDoc;
+  reqUser: string;
+  reqPass: string;
+  credentialsChanged: boolean;
+  usernameChanged: boolean;
+} {
+  const reqUser = String(req.username ?? '').trim();
+  const reqPass = String(req.password ?? '');
+  const usernameChanged = Boolean(existing && existing.username !== reqUser);
+  if (usernameChanged && !reqPass) {
+    throw new Error('修改站点用户名时请填写对应口令');
+  }
+  const credentialsChanged = !existing || usernameChanged || (reqPass !== '' && reqPass !== existing.password);
+  const doc: IntakeSiteAccountDoc = existing
+    ? {
+        ...existing,
+        id: existing.id,
+        name: String(req.name ?? ''),
+        username: reqUser,
+        taskSyncUid: existing.taskSyncUid,
+      }
+    : {
+        id: siteId,
+        name: String(req.name ?? ''),
+        username: reqUser,
+        password: '',
+        enabled: true,
+        targetChannelName: INTAKE_TARGET_CHANNEL_NAME,
+        status: INTAKE_SITE_STATUS_UNCHECKED,
+        createdAt: 0,
+        updatedAt: 0,
+      };
+  if (reqPass) doc.password = reqPass;
+  if (!doc.password.trim()) throw new Error('请填写站点登录口令');
+  if (req.enabled !== undefined && req.enabled !== null) doc.enabled = req.enabled;
+  if (!doc.name.trim()) doc.name = doc.username;
+  if (!doc.username.trim()) throw new Error('站点用户名不能为空');
+  doc.status = INTAKE_SITE_STATUS_UNCHECKED;
+  doc.lastError = '';
+  return { doc, reqUser, reqPass, credentialsChanged, usernameChanged };
+}
+
+export function loadIntakeSiteDoc(id: string): IntakeSiteAccountDoc | null {
+  const raw = loadRawIntakeSiteDoc(id);
+  if (!raw) return null;
+  return normalizeIntakeSiteDoc(raw);
 }
 
 export function loadIntakeSiteDocs(): IntakeSiteAccountDoc[] {
@@ -1121,6 +1246,17 @@ function intakeRefreshSiteSummary(siteId: string): void {
   if (doc.lastSummary === nextSummary) return;
   doc.lastSummary = nextSummary;
   saveIntakeSiteDoc(doc);
+}
+
+function intakeRefreshSiteSummaryWithLock(siteId: string): void {
+  const id = siteId.trim();
+  if (!id) return;
+  const siteLock = lockIntakeSite(id);
+  try {
+    intakeRefreshSiteSummary(id);
+  } finally {
+    siteLock.release();
+  }
 }
 
 function lockIntakeSite(siteId: string, waitTimeoutMs = 5_000): RenewableStateLockHandle {
@@ -2038,7 +2174,9 @@ function runIntakeOnce(onRunRenew?: () => void): void {
       throw err;
     }
     try {
-      runIntakeForSite(site, () => {
+      const latest = loadIntakeSiteDoc(site.id);
+      if (!latest || !latest.enabled) continue;
+      runIntakeForSite(latest, () => {
         onRunRenew?.();
         siteLock.renew();
       });
@@ -2144,15 +2282,10 @@ function safeIntakeSiteView(doc: IntakeSiteAccountDoc): Record<string, unknown> 
   if (task) {
     view.taskId = task.id;
     view.taskSyncUid = task.syncUid ?? '';
-    try {
-      const key = taskWebSessionKey(task);
-      const loaded = webSessionLoad(key);
-      if (loaded.found) hasSession = snapshotHasSessionData(loaded.snapshot);
-    } catch {
-      // ignore
-    }
+    const key = taskWebSessionKey(task);
+    const loaded = webSessionLoad(key);
+    if (loaded.found) hasSession = snapshotHasSessionData(loaded.snapshot);
   }
-  if (!hasSession && doc.status === INTAKE_SITE_STATUS_READY) hasSession = true;
   view.hasSession = hasSession;
   return view;
 }
@@ -2247,39 +2380,40 @@ export function handleIntakeSitesSave(payload: unknown): Record<string, unknown>
   const siteId = String(req.id ?? '').trim() || newDocID('intake');
   const siteLock = lockIntakeSite(siteId);
   try {
-    const existing = loadIntakeSiteDoc(siteId);
-    const reqUser = String(req.username ?? '').trim();
-    const reqPass = String(req.password ?? '');
-    if (existing && existing.username !== reqUser && !reqPass) {
-      throw new Error('修改站点用户名时请填写对应口令');
-    }
-    const credentialsChanged = !existing || existing.username !== reqUser || (reqPass !== '' && reqPass !== existing.password);
-    if (existing && existing.username !== reqUser) {
-      const t = findIntakeSiteTask(existing);
-      if (t) webSessionDelete(taskWebSessionKey(t));
-    }
+    const rawExisting = loadRawIntakeSiteDoc(siteId);
+    const existing = rawExisting ? normalizeIntakeSiteDoc(rawExisting) : null;
+    const { doc: nextDoc, credentialsChanged, usernameChanged } = buildNextIntakeSiteDoc(siteId, req, existing);
 
-    let doc: IntakeSiteAccountDoc = existing
-      ? { ...existing, name: String(req.name ?? ''), username: reqUser }
-      : {
-          id: siteId,
-          name: String(req.name ?? ''),
-          username: reqUser,
-          password: '',
-          enabled: true,
-          targetChannelName: INTAKE_TARGET_CHANNEL_NAME,
-          status: INTAKE_SITE_STATUS_UNCHECKED,
-          createdAt: 0,
-          updatedAt: 0,
-        };
-    if (reqPass) doc.password = reqPass;
-    if (!doc.password.trim()) throw new Error('请填写站点登录口令');
-    if (req.enabled !== undefined && req.enabled !== null) doc.enabled = req.enabled;
-    if (!doc.name.trim()) doc.name = doc.username;
-    if (!doc.username.trim()) throw new Error('站点用户名不能为空');
-    doc.status = INTAKE_SITE_STATUS_UNCHECKED;
-    doc.lastError = '';
-    doc = saveIntakeSiteDoc(doc);
+    let doc: IntakeSiteAccountDoc;
+    if (existing && usernameChanged) {
+      const binding = resolveIntakeSiteTaskBinding(rawExisting!);
+      const now = nowUnixMs();
+      if (!nextDoc.createdAt) nextDoc.createdAt = existing.createdAt || now;
+      nextDoc.updatedAt = now;
+      const updated = documentReplaceAndClearTaskProfile({
+        collection: COLLECTION_INTAKE_SITES,
+        key: siteId,
+        expected: rawExisting!,
+        taskId: binding.taskId,
+        expectedTaskSyncUid: binding.expectedTaskSyncUid,
+        value: nextDoc as unknown as Record<string, unknown>,
+      });
+      if (!updated) {
+        throw workbenchActionError('CONFLICT', `上号站点 ${siteId} 更新未生效，请重试`);
+      }
+      doc = nextDoc;
+    } else if (existing) {
+      const binding = resolveIntakeSiteTaskBinding(rawExisting!);
+      if (binding.expectedTaskSyncUid && !binding.task) {
+        throw workbenchActionError(
+          'CONFLICT',
+          `上号站点 ${siteId} 关联任务 ${binding.expectedTaskSyncUid} 不存在，禁止保存覆盖`,
+        );
+      }
+      doc = saveIntakeSiteDoc(nextDoc);
+    } else {
+      doc = saveIntakeSiteDoc(nextDoc);
+    }
     ensureIntakeSiteTask(doc);
 
     if (doc.enabled) {
@@ -2327,34 +2461,54 @@ export function handleIntakeSitesDelete(payload: unknown): Record<string, unknow
   if (!id) throw new Error('站点账号 ID 不能为空');
   const siteLock = lockIntakeSite(id);
   try {
-    const existing = loadIntakeSiteDoc(id);
-    if (existing) {
-      const task = findIntakeSiteTask(existing);
-      if (task) {
-        try {
-          webSessionDelete(taskWebSessionKey(task));
-        } catch {
-          // ignore
-        }
-        try {
-          tasksDeleteTask(task.id);
-        } catch {
-          // ignore
-        }
+    const rawExisting = loadRawIntakeSiteDoc(id);
+    const existing = rawExisting ? normalizeIntakeSiteDoc(rawExisting) : null;
+    if (rawExisting) {
+      const binding = resolveIntakeSiteTaskBinding(rawExisting);
+      const deleted = documentDeleteWithTask({
+        collection: COLLECTION_INTAKE_SITES,
+        key: id,
+        expected: rawExisting,
+        taskId: binding.taskId,
+        expectedTaskSyncUid: binding.expectedTaskSyncUid,
+      });
+      if (!deleted) {
+        throw workbenchActionError('CONFLICT', `上号站点 ${id} 删除未生效，请重试`);
       }
+      stateDelete(STATE_PREFIX_INTAKE_SITE_CHECK_AT + id);
+      clearIntakeRefreshCooldown(id);
+      recordOperationLog(
+        'account-intake/sites/delete',
+        existing?.name || id,
+        '删除上号站点账号',
+        'ok',
+        '',
+        '',
+      );
+      return { ok: true, deleted: true };
     }
-    const deleted = docDelete(id, COLLECTION_INTAKE_SITES);
+
+    const deleted = documentDeleteWithTask({
+      collection: COLLECTION_INTAKE_SITES,
+      key: id,
+      expected: null,
+      taskId: '',
+      expectedTaskSyncUid: '',
+    });
+    if (deleted) {
+      throw workbenchActionError('CONFLICT', `上号站点 ${id} 删除状态异常，请刷新后重试`);
+    }
     stateDelete(STATE_PREFIX_INTAKE_SITE_CHECK_AT + id);
     clearIntakeRefreshCooldown(id);
     recordOperationLog(
       'account-intake/sites/delete',
-      existing?.name || id,
-      deleted ? '删除上号站点账号' : '删除上号站点账号（目标已不存在）',
-      deleted ? 'ok' : 'warn',
+      id,
+      '删除上号站点账号（目标已不存在）',
+      'warn',
       '',
       '',
     );
-    return { ok: true, deleted };
+    return { ok: true, deleted: false };
   } finally {
     siteLock.release();
   }
@@ -2362,10 +2516,12 @@ export function handleIntakeSitesDelete(payload: unknown): Record<string, unknow
 
 export function handleIntakeSitesCheck(payload: unknown): Record<string, unknown> {
   const req = parsePayload<{ id?: string }>(payload);
-  let site = loadIntakeSiteDoc(String(req.id ?? ''));
-  if (!site || !site.id.trim()) throw new Error('上号站点账号不存在');
-  const siteLock = lockIntakeSite(site.id);
+  const siteId = String(req.id ?? '').trim();
+  if (!siteId) throw new Error('上号站点账号不存在');
+  const siteLock = lockIntakeSite(siteId);
   try {
+    let site = loadIntakeSiteDoc(siteId);
+    if (!site || !site.id.trim()) throw new Error('上号站点账号不存在');
     let options: IntakeOptionsPayload;
     try {
       siteLock.renew();
@@ -2470,8 +2626,8 @@ export function handleIntakeAssignmentsSave(payload: unknown): Record<string, un
     updatedAt: nowUnixMs(),
   };
   docPut(intakeAssignmentKey(doc.groupId, doc.email), doc, COLLECTION_INTAKE_ASSIGNMENTS);
-  intakeRefreshSiteSummary(doc.siteAccountId);
-  if (prevSiteId && prevSiteId !== doc.siteAccountId) intakeRefreshSiteSummary(prevSiteId);
+  intakeRefreshSiteSummaryWithLock(doc.siteAccountId);
+  if (prevSiteId && prevSiteId !== doc.siteAccountId) intakeRefreshSiteSummaryWithLock(prevSiteId);
   return { item: doc };
 }
 
@@ -2484,7 +2640,7 @@ export function handleIntakeAssignmentsDelete(payload: unknown): Record<string, 
   );
   const prevSiteId = prev ? String(prev.siteAccountId ?? '').trim() : '';
   const deleted = docDelete(intakeAssignmentKey(groupId, email), COLLECTION_INTAKE_ASSIGNMENTS);
-  if (prevSiteId) intakeRefreshSiteSummary(prevSiteId);
+  if (prevSiteId) intakeRefreshSiteSummaryWithLock(prevSiteId);
   recordOperationLog(
     'account-intake/assignments/delete',
     email || groupId,
@@ -2501,10 +2657,10 @@ export function handleIntakePushesUpdate(payload: unknown): Record<string, unkno
   const siteId = String(req.siteAccountId ?? '').trim();
   const email = normalizeIntakeEmail(req.email);
   if (!siteId || !email) throw new Error('站点账号和邮箱不能为空');
-  if (!loadIntakeSiteDoc(siteId)) throw workbenchActionError('NOT_FOUND', '上号站点账号不存在');
 
   const siteLock = lockIntakeSite(siteId);
   try {
+    if (!loadIntakeSiteDoc(siteId)) throw workbenchActionError('NOT_FOUND', '上号站点账号不存在');
     const key = intakePushKey(siteId, email);
     const pushes = loadIntakePushDocs();
     const existing = pushes.find((p) => p.key === key) ?? {

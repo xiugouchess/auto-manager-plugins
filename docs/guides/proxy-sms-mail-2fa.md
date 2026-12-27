@@ -12,9 +12,10 @@
   - **`proxy.releaseLease({ taskId: workerId })`**：仅释放当前 worker 的租约，并在此刻执行出口冷却（`cooldownTaskIP`）与轮换计数 `usage+1`（`markProxyResult`），除非已标记 `BypassCooldown` 或 `SkipUsage`。串行模式与每轮迭代结束时宿主机不会自动调用 `releaseLease`，需由插件显式调用。
   - **`proxy.releaseTask({ taskId })`**：剥离 `/worker/` 后清除整个父任务所有并发 worker 的内存租约/inflight/管理池/分配/计数，**不执行冷却与 `usage+1`**（DB 级持久化冷却/黑名单/搜索游标保留至任务删除）。并发子 worker 不应调用 `releaseTask`。
 - **异常与跳过计数标记（`proxy.reportResult`）**：仅接受 `taskId`、`parentTaskId`、`workerId`、`allocationScope`、`key`、`skipUsage`、`blacklist` 字段（**无 `success` 字段**，未知字段会被 Go 静默忽略）。该接口仅在匹配活跃租约上标记 `blacklist: true` 或 `skipUsage: true`，**不推进轮换计数**（常规路径无需调用 `reportResult`）。
+- **任务关闭、宿主直连、目标声明与隐式查询**：任务配置中 `proxy.source` 省略或为 `"none"` 不等于最终直连。若工作流已声明 `validationTargets`，初始化时仍应调用 `proxy.resolveBrowser` 透传该目标数组，由宿主机按当前用户策略决定返回启用绑定或直连（`enabled: false`）。仅当 `binding.enabled` 为真时才调用 `runtime.setRunProxy`、保存绑定并传给浏览器/协议；仅显式代理模式在 `enabled` 为假时报错。无绑定且未声明目标的 `controlNodes.acquire` / `protocol.open` 等调用才会走宿主机隐式默认查询。
 - **粘性复用**：任务开启 `stickyEnabled` 并在 `resolveBrowser` 传入 `preferredProxySource` / `preferredProxyIdentity`（通常来自账号侧载记录的上次成功出口）时，优先复用原出口以降低账号风控概率。
 - **出口冷却与切换**：遇目标站点限流、封禁或首跳持续失败时，调用 `proxy.cooldownExit` 将当前出口 IP 置入冷却期（按 `cooldownMinutes` / `cooldownMillis` 生效，冷却期内同一作用域自动跳过该出口）；随后可通过 `proxy.listCandidates` 获取可用候选列表，并调用 `proxy.switchWorker` 为当前工作线程切换新出口。
-- **不透明代理引用**：非管理员上下文下，托管代理的 `binding.key` 可能以不透明引用串（如 `am-proxy-ref:...`）形式返回，不直接暴露网关凭据；插件只需将 `ProxyBinding` 或 `binding.key` 原样传入 `http.request`、`protocol.open`、`browser.setProxy`、`runtime.setRunProxy` / `setLastProxy` 即可正常工作。
+- **不透明代理引用**：非管理员上下文下，管理员默认代理（`adminDefault`）或受托管隐藏网关详情的代理（`hideGatewayDetail` / `trustedProxy`）会由宿主机密封为不透明引用串 `am-proxy-ref:...`（内存缓存 **TTL 为 30 分钟**、最大容量 **4096 条**，严格绑定签发时的 `ownerScope`，跨用户或过期返回 `INVALID_PROXY_REF`），不直接暴露网关地址与凭据。`http.request({ proxy })` 需传**字符串**（密封引用直接传 `binding.key`）；`protocol.open`、`browser.setProxy`、`runtime.setRunProxy` / `setLastProxy`、`emulator.setProxy` 传 `ProxyBinding` 对象。
 
 ```ts
 const task = req.task as {
@@ -86,12 +87,16 @@ const ephemeral = am.proxy.resolveEphemeralResin({
   validationTargets: ['https://api.ipify.org'],
 });
 
-// am.http.request 的 proxy 参数接收字符串（proxy URL 或绑定代理引用串）
-const proxyUrl = `${ephemeral.scheme || 'http'}://${ephemeral.username ? `${encodeURIComponent(ephemeral.username)}:${encodeURIComponent(ephemeral.password ?? '')}@` : ''}${ephemeral.host}:${ephemeral.port}`;
+// am.http.request 的 proxy 参数接收字符串：
+// - 非管理员临时借用的管理员 Resin（HideGatewayDetail: true, AdminDefault: false）及 AdminDefault 代理会被密封为 am-proxy-ref:...（见 host_dispatcher.go:42、tenant_egress.go:2219-2240），必须直接传 ephemeral.key
+// - 仅自有或管理员实际未密封绑定（包含真实 host/port）才按 scheme/host/port 与 URL 转义凭据拼装；禁止在日志或输出中打印凭据
+const proxyParam = ephemeral.key.startsWith('am-proxy-ref:')
+  ? ephemeral.key
+  : `${ephemeral.scheme}://${ephemeral.username ? `${encodeURIComponent(ephemeral.username)}:${encodeURIComponent(ephemeral.password)}@` : ''}${ephemeral.host}:${ephemeral.port}`;
 const check = am.http.request({
   method: 'GET',
   url: 'https://api.ipify.org?format=json',
-  proxy: proxyUrl,
+  proxy: proxyParam,
   timeoutMs: 15000,
 });
 ```

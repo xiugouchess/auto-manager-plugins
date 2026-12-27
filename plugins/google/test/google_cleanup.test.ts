@@ -10,6 +10,8 @@ import {
   advanceGcpVerifyLoopGuard,
 } from '../src/nodes/check_gcp.ts';
 import { isSignedInPage } from '../src/nodes/googleauth_compat.ts';
+import { emulatorProxySpecFromBinding } from '../src/nodes/gemini.ts';
+import { executeInitialize } from '../src/nodes/initialize.ts';
 import {
   GOOGLE_LOGIN_PAGE,
   emptyGoogleLoginPageProbe,
@@ -25,8 +27,14 @@ import {
 } from '../src/nodes/phone_verification.ts';
 import { classifyAntigravityDeleteButtonTransition } from '../src/nodes/revoke_antigravity.ts';
 import {
+  STATE_ACCOUNT_BINDING,
+  STATE_PROXY_BINDING,
+  accountPluginProxyValues,
+  finalizeProxy,
+  googleProxyValidationTargets,
   parentTaskId,
   parseGoogleFamilyJoinedAt,
+  resolveProxyForTask,
   taskExecutionId,
   taskLeaseId,
   taskWorkerId,
@@ -272,5 +280,191 @@ describe('google cleanup pure logic', () => {
     assert.equal(parseGoogleFamilyJoinedAt('2026-13-01'), null);
     assert.equal(parseGoogleFamilyJoinedAt('2026-01-01 25:00'), null);
     assert.equal(parseGoogleFamilyJoinedAt('2026-02-31T10:00:00Z'), null);
+  });
+
+  it('resolveProxyForTask always forwards validationTargets for none, omitted, explicit, and direct return', async () => {
+    const wantTargets = googleProxyValidationTargets();
+    const makeTask = (proxyCfg?: Record<string, unknown>): RuntimeTask =>
+      ({
+        id: 'task-g-1',
+        parentTaskId: 'parent-g-1',
+        executionId: 'exec-g-1',
+        workerId: 'worker-g-1',
+        config: {
+          runtime: { workflow: 'browser_login' },
+          module: {},
+          ...(proxyCfg ? { proxy: proxyCfg } : {}),
+        },
+      }) as unknown as RuntimeTask;
+
+    for (const tc of [
+      { label: 'source=none', proxyCfg: { source: 'none' }, resp: { enabled: false } },
+      { label: 'omitted proxy', proxyCfg: undefined, resp: { enabled: true, source: 'admin_default', adminDefault: true, key: 'sealed:1' } },
+      { label: 'explicit manual', proxyCfg: { source: 'manual', manualMode: 'single', manualProxy: 'http://1.2.3.4:8080' }, resp: { enabled: true, source: 'manual', host: '1.2.3.4', port: 8080 } },
+    ]) {
+      const state = new Map<string, string>();
+      await withMockAm(
+        {
+          'runtime.stateGet': (p) => {
+            const key = String((p as Record<string, unknown>).key ?? '');
+            return { exists: state.has(key), value: state.get(key) ?? '' };
+          },
+          'runtime.stateSet': (p) => {
+            const rec = p as Record<string, unknown>;
+            state.set(String(rec.key ?? ''), String(rec.value ?? ''));
+            return {};
+          },
+          'proxy.resolveBrowser': (p) => {
+            const req = ((p as Record<string, unknown>).request ?? {}) as Record<string, unknown>;
+            assert.deepEqual(req.validationTargets, wantTargets, `${tc.label}: validationTargets mismatch`);
+            assert.equal(req.parentTaskId, 'parent-g-1', `${tc.label}: parentTaskId`);
+            assert.equal(req.workerId, 'worker-g-1', `${tc.label}: workerId`);
+            return tc.resp;
+          },
+        },
+        (mock) => {
+          const binding = resolveProxyForTask({ task: makeTask(tc.proxyCfg) }, makeTask(tc.proxyCfg));
+          assert.deepEqual(binding, tc.resp, `${tc.label}: binding mismatch`);
+          const calls = mock.calls.filter((c) => c.cap === 'proxy.resolveBrowser');
+          assert.equal(calls.length, 1, `${tc.label}: expected 1 proxy.resolveBrowser call`);
+        },
+      );
+    }
+  });
+
+  it('executeInitialize succeeds on direct return without setRunProxy or proxyBinding persistence', async () => {
+    const state = new Map<string, string>();
+    const sampleAccount = {
+      id: 'acc-1',
+      pool: 'google',
+      email: 'direct@example.test',
+      password: 'pw',
+      status: 'active',
+      groupIds: [],
+      pluginData: {},
+    };
+    const task = {
+      id: 'task-init-direct',
+      parentTaskId: 'parent-init-direct',
+      executionId: 'parent-init-direct',
+      workerId: 'parent-init-direct',
+      config: {
+        runtime: { workflow: 'browser_login' },
+        module: {},
+        account: { pool: 'google' },
+        proxy: { source: 'none' },
+      },
+    } as unknown as RuntimeTask;
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = String((p as Record<string, unknown>).key ?? '');
+          return { exists: state.has(key), value: state.get(key) ?? '' };
+        },
+        'runtime.stateSet': (p) => {
+          const rec = p as Record<string, unknown>;
+          state.set(String(rec.key ?? ''), String(rec.value ?? ''));
+          return {};
+        },
+        'accountPool.resolvePool': () => ({
+          pool: 'google',
+          account: sampleAccount,
+        }),
+        'accountPool.findGoogleByEmail': () => ({
+          found: true,
+          account: sampleAccount,
+        }),
+        'proxy.resolveBrowser': (p) => {
+          const req = ((p as Record<string, unknown>).request ?? {}) as Record<string, unknown>;
+          assert.deepEqual(req.validationTargets, googleProxyValidationTargets());
+          assert.equal(req.parentTaskId, 'parent-init-direct');
+          assert.equal(req.workerId, 'parent-init-direct');
+          return { enabled: false };
+        },
+        'controlNodes.initBrowser': (p) => {
+          const req = ((p as Record<string, unknown>).request ?? {}) as Record<string, unknown>;
+          assert.ok(req, 'expected request payload on controlNodes.initBrowser');
+          return { node: { id: 'cn-direct-1', name: 'DirectNode' } };
+        },
+        'runtime.setRunAccount': () => ({}),
+        'runtime.setRunProxy': () => {
+          throw new Error('must not call runtime.setRunProxy on direct binding');
+        },
+        'runtime.log': () => ({}),
+      },
+      (mock) => {
+        const outcome = executeInitialize({ task });
+        assert.equal(outcome.status, 'complete');
+        assert.equal(mock.calls.filter((c) => c.cap === 'proxy.resolveBrowser').length, 1);
+        assert.equal(mock.calls.filter((c) => c.cap === 'runtime.setRunProxy').length, 0);
+        assert.equal(state.get(STATE_PROXY_BINDING) ?? '', '');
+      },
+    );
+  });
+
+  it('emulatorProxySpecFromBinding forwards sealed key and keeps adminDefault on mode=none', () => {
+    assert.deepEqual(emulatorProxySpecFromBinding({ enabled: false }, 'transparent'), {});
+    assert.deepEqual(
+      emulatorProxySpecFromBinding({ enabled: true, source: 'manual', host: '1.2.3.4', port: 8080 }, 'none'),
+      {},
+    );
+    const adminSpec = emulatorProxySpecFromBinding(
+      { enabled: true, source: 'admin_default', adminDefault: true, key: 'sealed:abc', countryCode: 'JP' },
+      'none',
+    );
+    assert.equal(adminSpec.enabled, true);
+    assert.equal(adminSpec.mode, 'transparent');
+    assert.equal(adminSpec.key, 'sealed:abc');
+    assert.equal(adminSpec.countryCode, 'JP');
+  });
+
+  it('skips account proxy history write-back on adminDefault while still releasing leases', async () => {
+    assert.deepEqual(
+      accountPluginProxyValues({ enabled: true, source: 'admin_default', identity: 'secret-id', adminDefault: true }),
+      {},
+    );
+    assert.deepEqual(
+      accountPluginProxyValues({ enabled: true, source: 'resin', identity: 'ip-1' }),
+      { proxySource: 'resin', proxyIdentity: 'ip-1' },
+    );
+
+    const makeFinalizeTest = async (binding: Record<string, unknown>, expectAccountWrite: boolean) => {
+      const state = new Map<string, string>([
+        [STATE_PROXY_BINDING, JSON.stringify(binding)],
+        [STATE_ACCOUNT_BINDING, JSON.stringify({ pool: 'google', account: { id: 'acc-1', pool: 'google', email: 'u@example.test' } })],
+      ]);
+      const task = {
+        id: 't1',
+        parentTaskId: 'p1',
+        executionId: 'p1',
+        workerId: 'p1',
+        config: { runtime: { workflow: 'browser_login' }, module: {} },
+      } as unknown as RuntimeTask;
+      await withMockAm(
+        {
+          'runtime.stateGet': (p) => {
+            const key = String((p as Record<string, unknown>).key ?? '');
+            return { exists: state.has(key), value: state.get(key) ?? '' };
+          },
+          'runtime.stateSet': () => ({}),
+          'accountPool.setPluginData': () => ({}),
+          'proxy.releaseLease': () => ({}),
+          'proxy.releaseTask': () => ({}),
+          'runtime.log': () => ({}),
+        },
+        (mock) => {
+          finalizeProxy({ task }, task, true);
+          assert.equal(
+            mock.calls.filter((c) => c.cap === 'accountPool.setPluginData').length,
+            expectAccountWrite ? 1 : 0,
+          );
+          assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseLease').length, 1);
+          assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseTask').length, 1);
+        },
+      );
+    };
+
+    await makeFinalizeTest({ enabled: true, source: 'admin_default', adminDefault: true, identity: 'hidden' }, false);
+    await makeFinalizeTest({ enabled: true, source: 'resin', identity: '198.51.100.1' }, true);
   });
 });

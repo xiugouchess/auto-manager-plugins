@@ -95,6 +95,7 @@ export type SMSPhoneLease = {
   }
 export type SMSCodeResult = {
   code: string;
+  receivedAt: number;
   }
 export type TOTPCode = {
   password: string;
@@ -136,6 +137,24 @@ export type PluginDocument = {
 export type DocumentDeleteResult = {
   deleted: boolean;
   }
+export type DocumentReplaceResult = {
+  updated: boolean;
+  }
+export type DocumentDeleteWithTaskParams = {
+  collection: string;
+  key: string;
+  expected: Record<string, unknown> | null;
+  taskId: string;
+  expectedTaskSyncUid: string;
+  }
+export type DocumentReplaceAndClearTaskProfileParams = {
+  collection: string;
+  key: string;
+  expected: Record<string, unknown>;
+  taskId: string;
+  expectedTaskSyncUid: string;
+  value: Record<string, unknown>;
+  }
 export type TaskRuntimeSignal = {
   actionId: string;
   signal: string;
@@ -156,6 +175,10 @@ export type TaskGroup = {
   taskCount: number;
   createdAt: number;
   updatedAt: number;
+  }
+export type TaskStartOptions = {
+  runCount: number;
+  concurrency: number;
   }
 export type TaskRecord = {
   ownerScope?: string;
@@ -905,6 +928,8 @@ export type HcaptchaChallenge = {
   imageBase64: string;
   imageHash?: string;
   exampleImageBase64?: string;
+  exampleFrameCount?: number;
+  exampleFrameIndex?: number;
   imageWidth: number;
   imageHeight: number;
   rect: { x: number;
@@ -1239,10 +1264,22 @@ export interface DocumentsCapability {
   list(params?: Record<string, unknown>): PluginDocument[];
   put(params?: Record<string, unknown>): PluginDocument;
   delete(params?: Record<string, unknown>): DocumentDeleteResult;
+  deleteWithTask(params: DocumentDeleteWithTaskParams): DocumentDeleteResult;
+  replaceAndClearTaskProfile(params: DocumentReplaceAndClearTaskProfileParams): DocumentReplaceResult;
 }
+export type PersistentDataUpdateParams = {
+  set?: Record<string, unknown>;
+  delete?: string[];
+  append?: {
+    key: string;
+    field: string;
+    items: unknown[];
+    set?: Record<string, unknown>;
+  };
+};
 export interface PersistentDataCapability {
   get(params?: Record<string, unknown>): Record<string, unknown>;
-  update(params?: Record<string, unknown>): Record<string, unknown>;
+  update(params?: PersistentDataUpdateParams): Record<string, unknown>;
 }
 export interface RuntimeCapability {
   log(params?: Record<string, unknown>): null;
@@ -1255,11 +1292,12 @@ export interface RuntimeCapability {
   setPhoneVerification(params?: Record<string, unknown>): null;
   addSummaryCounter(params?: Record<string, unknown>): null;
   saveDebugArtifact(params: { name: string; extension: string; payloadBase64: string }): { fileName: string; scopeId: string; url: string };
-  patchModuleSettings(params: { set?: Record<string, unknown>; delete?: string[] }): Record<string, unknown>;
+  patchModuleSettings(params: { set?: Record<string, unknown>; delete?: string[]; fillIfEmpty?: Record<string, unknown>[] }): Record<string, unknown>;
   waitSignal(params?: Record<string, unknown>): TaskRuntimeSignal;
   stateGet(params?: Record<string, unknown>): RuntimeStateGetResult;
   stateSet(params?: Record<string, unknown>): null;
   stepOutputGet(params?: Record<string, unknown>): Record<string, unknown> | null;
+  claimRunIndex(params: { key: string; limit: number; peek?: boolean }): number;
   now(params?: { timezone?: string }): { unixMs: number; timezone?: string; offsetMinutes?: number; zoneName?: string };
   sleep(params: { ms: number } | { durationMs: number }): { sleptMs: number };
   readAsset(params: { path: string; encoding?: 'base64' | 'utf8'; offset?: number; limit?: number; outputMode?: 'base64' | 'utf8' | 'blob' }): {
@@ -1281,7 +1319,7 @@ export interface TasksCapability {
   getTask(params?: Record<string, unknown>): TaskRecord;
   updateTask(params?: Record<string, unknown>): TaskRecord;
   deleteTask(params?: Record<string, unknown>): { deleted: boolean };
-  startTask(params?: Record<string, unknown>): TaskRecord;
+  startTask(params: { id: string; options: TaskStartOptions }): TaskRecord;
   stopTask(params?: Record<string, unknown>): TaskRecord;
   forceStopTask(params?: Record<string, unknown>): TaskRecord;
   snapshot(params?: Record<string, unknown>): TaskSnapshot;

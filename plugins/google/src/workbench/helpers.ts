@@ -881,9 +881,9 @@ export function accountWebSessionKey(pool: string, accountId: string): string {
   return `account/${p}/${id}/profile`;
 }
 
-export function taskWebSessionKey(task: Pick<StoredTaskRecord, 'id' | 'syncUid' | 'moduleId' | 'config'>): string {
+export function taskWebSessionKey(task: Pick<StoredTaskRecord, 'id' | 'moduleId' | 'config'>): string {
   const rt = task.config && typeof task.config.runtime === 'object' ? (task.config.runtime as Record<string, unknown>) : {};
-  const parentId = String(rt.parentTaskId ?? '').trim() || String(task.syncUid ?? '').trim() || String(task.id ?? '').trim();
+  const parentId = String(rt.parentTaskId ?? '').trim() || String(task.id ?? '').trim();
   const ns = String(task.moduleId ?? '').trim() || MODULE_GOOGLE;
   if (!parentId) {
     throw new Error('task identity is required for task web session persistence');

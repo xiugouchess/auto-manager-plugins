@@ -2,7 +2,9 @@ import {
   accountWebSessionKey,
   findGoogleByEmail,
   openProtocolClient,
+  runtimeClaimRunIndex,
   runtimeNow,
+  runtimeStateGet,
   setAccountPluginData,
   webSessionLoad,
 } from '@am/compat';
@@ -28,13 +30,29 @@ import {
   computeNextGoogleFamilyPluginValues,
   errorMessage,
   firstNonEmptyString,
+  getAccountBinding,
   getProxyBinding,
   googleAccountRef,
   googleFamilyInviteBlockReason,
-  parentTaskId,
+  restoreRuntimeResourceState,
+  setAccountBinding,
+  setStateJSON,
+  setStateString,
+  STATE_DB_PASSWORD,
+  STATE_DB_PHONE_CODE_URL,
+  STATE_DB_PHONE_NUMBER,
+  STATE_DB_RECOVERY_EMAIL,
+  STATE_DB_TWO_FACTOR_SECRET,
+  STATE_MANUAL_ADD_EXISTING,
+  STATE_MANUAL_ADD_MODE,
+  STATE_PHONE_CODE_URL,
+  STATE_PHONE_NUMBER,
+  STATE_RECOVERY_EMAIL,
+  STATE_TWO_FACTOR_SECRET,
+  stateValue,
   TASK_TYPE_GOOGLE as _,
-  taskExecutionId,
   taskModuleConfig,
+  type AccountPoolBinding,
   type GoogleAccountRecord,
   type RuntimeTask,
 } from '../runtime.ts';
@@ -43,7 +61,34 @@ import { protocolPreflightFamilyMemberInvite } from './protocol_family_overview.
 void GEMINI_EXECUTION_RANGE_INSTALL;
 void _;
 
+export const STATE_FAMILY_RUN_PLAN = 'google_family_run_plan';
+const FAMILY_MEMBER_QUEUE_RUN_INDEX_KEY = 'google_family_member_queue';
+
+export const MANAGER_ACCOUNT_STATE_KEYS = [
+  STATE_RECOVERY_EMAIL,
+  STATE_TWO_FACTOR_SECRET,
+  STATE_PHONE_NUMBER,
+  STATE_PHONE_CODE_URL,
+  STATE_MANUAL_ADD_MODE,
+  STATE_MANUAL_ADD_EXISTING,
+  STATE_DB_PASSWORD,
+  STATE_DB_TWO_FACTOR_SECRET,
+  STATE_DB_RECOVERY_EMAIL,
+  STATE_DB_PHONE_NUMBER,
+  STATE_DB_PHONE_CODE_URL,
+] as const;
+
+export function snapshotManagerAccountState(): Record<string, string> {
+  const snap: Record<string, string> = {};
+  for (const key of MANAGER_ACCOUNT_STATE_KEYS) {
+    const val = stateValue(key);
+    if (val) snap[key] = val;
+  }
+  return snap;
+}
+
 export interface GoogleFamilyMemberCandidate {
+  inputIndex: number;
   email: string;
   password: string;
   recoveryEmail: string;
@@ -178,47 +223,118 @@ export function filterGoogleFamilyInviteBlockedEmails(emails: string[]): {
   return { allowed, rejected };
 }
 
-class GoogleFamilyMemberQueue {
-  private initialized = false;
-  private items: BatchAccountItem[] = [];
-  private cursor = 0;
-  private readonly claimed = new Set<string>();
+interface GoogleFamilyRunPlanInvitedProjection {
+  inputIndex: number;
+  email: string;
+  accountId?: string;
+}
 
-  private ensureInitialized(task: RuntimeTask): void {
-    if (this.initialized) return;
-    const rawLines = familyMemberAccountsFromModuleConfig(taskModuleConfig(task));
-    if (rawLines.length === 0) {
-      this.items = [];
-      this.initialized = true;
-      return;
-    }
-    const preflight = preflightGoogleBatchLines(rawLines);
+interface GoogleFamilyRunPlanProjection {
+  managerEmail: string;
+  managerPlayRegion: string;
+  targetMembers: number;
+  invited: GoogleFamilyRunPlanInvitedProjection[];
+}
+
+function loadValidFamilyMemberItems(task: RuntimeTask, logPreflight: boolean): BatchAccountItem[] {
+  const rawLines = familyMemberAccountsFromModuleConfig(taskModuleConfig(task));
+  if (rawLines.length === 0) {
+    return [];
+  }
+  const preflight = preflightGoogleBatchLines(rawLines);
+  if (logPreflight) {
     const rejectedList = preflight.rejected ?? [];
     for (const rejected of rejectedList) {
-      appendLog('warn', `家庭组建子号列表跳过第 ${rejected.line} 行（${rejected.raw}）: ${rejected.reason}`);
+      appendLog('warn', `家庭组建子号列表跳过第 ${rejected.line} 行: ${rejected.reason}`);
     }
-    this.items = preflight.valid;
-    this.initialized = true;
     appendLog(
       'info',
       `家庭组建子号队列已就绪：有效 ${preflight.valid.length} 个，跳过无效 ${rejectedList.length} 行。`,
     );
   }
+  return preflight.valid;
+}
+
+function buildFamilyMemberCandidate(
+  item: BatchAccountItem,
+  inputIndex: number,
+  email: string,
+  existingAccount: GoogleAccountRecord | undefined,
+  requirePoolExisting: boolean,
+): GoogleFamilyMemberCandidate | null {
+  const foundExisting = Boolean(existingAccount);
+  const candidate: GoogleFamilyMemberCandidate = {
+    inputIndex,
+    email,
+    password: '',
+    recoveryEmail: '',
+    twoFactorSecret: '',
+    phoneNumber: '',
+    phoneCodeUrl: '',
+    fromInline: false,
+    existing: foundExisting,
+    existingAccount,
+  };
+  if (String(item.mode ?? '').trim().toLowerCase() === 'inline') {
+    const inline = (item.payload ?? {}) as ManualAddAccount;
+    if (!inline || typeof inline !== 'object' || !inline.email) {
+      throw new Error(`家庭组建子号凭据结构无效: ${email}`);
+    }
+    candidate.fromInline = true;
+    candidate.password = firstNonEmptyString(inline.password, existingAccount?.password);
+    candidate.recoveryEmail = firstNonEmptyString(inline.recoveryEmail, existingAccount?.recoveryEmail);
+    candidate.twoFactorSecret = firstNonEmptyString(inline.twoFactorSecret, existingAccount?.twoFactorSecret);
+    candidate.phoneNumber = firstNonEmptyString(inline.phoneNumber, existingAccount?.phoneNumber);
+    candidate.phoneCodeUrl = firstNonEmptyString(inline.phoneCodeURL, existingAccount?.phoneCodeUrl);
+  } else {
+    if (!foundExisting || !existingAccount) {
+      if (requirePoolExisting) {
+        throw new Error(`家庭组建子号账号池记录缺失: ${email}`);
+      }
+      appendLog('warn', `跳过子号 ${email}：未在 Google 账号池中找到。`);
+      return null;
+    }
+    candidate.password = String(existingAccount.password ?? '').trim();
+    candidate.recoveryEmail = String(existingAccount.recoveryEmail ?? '').trim();
+    candidate.twoFactorSecret = String(existingAccount.twoFactorSecret ?? '').trim();
+    candidate.phoneNumber = String(existingAccount.phoneNumber ?? '').trim();
+    candidate.phoneCodeUrl = String(existingAccount.phoneCodeUrl ?? '').trim();
+  }
+  return candidate;
+}
+
+class GoogleFamilyMemberQueue {
+  private readonly task: RuntimeTask;
+  private initialized = false;
+  private items: BatchAccountItem[] = [];
+
+  constructor(task: RuntimeTask) {
+    this.task = task;
+  }
+
+  private ensureInitialized(): void {
+    if (this.initialized) return;
+    this.items = loadValidFamilyMemberItems(this.task, true);
+    this.initialized = true;
+  }
 
   claimNext(
-    task: RuntimeTask,
     excludeEmail: string,
   ): { candidate: GoogleFamilyMemberCandidate | null; hasNext: boolean } {
-    this.ensureInitialized(task);
+    this.ensureInitialized();
+    if (this.items.length === 0) {
+      return { candidate: null, hasNext: false };
+    }
     const excludeLower = String(excludeEmail ?? '').trim().toLowerCase();
 
-    while (this.cursor < this.items.length) {
-      const item = this.items[this.cursor];
-      this.cursor++;
-
+    while (true) {
+      const inputIndex = runtimeClaimRunIndex(FAMILY_MEMBER_QUEUE_RUN_INDEX_KEY, this.items.length);
+      if (inputIndex < 0 || inputIndex >= this.items.length) {
+        return { candidate: null, hasNext: false };
+      }
+      const item = this.items[inputIndex];
       const email = String(item.email ?? '').trim().toLowerCase();
-      if (!email || email === excludeLower || this.claimed.has(email)) continue;
-      this.claimed.add(email);
+      if (!email || email === excludeLower) continue;
 
       let existingAccount: GoogleAccountRecord | undefined;
       let foundExisting = false;
@@ -233,7 +349,7 @@ class GoogleFamilyMemberQueue {
       }
 
       if (foundExisting && existingAccount) {
-        if (familyExecutionRange((task.config ?? {}) as any) !== 'member') {
+        if (familyExecutionRange((this.task.config ?? {}) as any) !== 'member') {
           const check = preflightGoogleFamilyMemberAccountForInvite(existingAccount, runtimeNow().unixMs);
           if (check.blocked) {
             appendLog('warn', `跳过子号 ${email}：${check.reason}，顺延补位。`);
@@ -251,98 +367,202 @@ class GoogleFamilyMemberQueue {
         }
       }
 
-      const candidate: GoogleFamilyMemberCandidate = {
-        email,
-        password: '',
-        recoveryEmail: '',
-        twoFactorSecret: '',
-        phoneNumber: '',
-        phoneCodeUrl: '',
-        fromInline: false,
-        existing: foundExisting,
-        existingAccount,
-      };
-      if (String(item.mode ?? '').trim().toLowerCase() === 'inline') {
-        const inline = (item.payload ?? {}) as ManualAddAccount;
-        if (!inline || typeof inline !== 'object' || !inline.email) {
-          throw new Error(`家庭组建子号凭据结构无效: ${email}`);
-        }
-        candidate.fromInline = true;
-        candidate.password = firstNonEmptyString(inline.password, existingAccount?.password);
-        candidate.recoveryEmail = firstNonEmptyString(inline.recoveryEmail, existingAccount?.recoveryEmail);
-        candidate.twoFactorSecret = firstNonEmptyString(inline.twoFactorSecret, existingAccount?.twoFactorSecret);
-        candidate.phoneNumber = firstNonEmptyString(inline.phoneNumber, existingAccount?.phoneNumber);
-        candidate.phoneCodeUrl = firstNonEmptyString(inline.phoneCodeURL, existingAccount?.phoneCodeUrl);
-      } else {
-        if (!foundExisting || !existingAccount) {
-          appendLog('warn', `跳过子号 ${email}：未在 Google 账号池中找到。`);
-          continue;
-        }
-        candidate.password = String(existingAccount.password ?? '').trim();
-        candidate.recoveryEmail = String(existingAccount.recoveryEmail ?? '').trim();
-        candidate.twoFactorSecret = String(existingAccount.twoFactorSecret ?? '').trim();
-        candidate.phoneNumber = String(existingAccount.phoneNumber ?? '').trim();
-        candidate.phoneCodeUrl = String(existingAccount.phoneCodeUrl ?? '').trim();
-      }
+      const candidate = buildFamilyMemberCandidate(item, inputIndex, email, existingAccount, false);
+      if (!candidate) continue;
       return { candidate, hasNext: true };
     }
-    return { candidate: null, hasNext: false };
   }
 
   hasRemaining(): boolean {
-    return this.cursor < this.items.length;
-  }
-}
-
-const familyQueues = new Map<string, GoogleFamilyMemberQueue>();
-const familyRunPlans = new Map<string, GoogleFamilyRunPlan>();
-
-function familyQueueKey(task: RuntimeTask): string {
-  const parentId = parentTaskId(task).trim();
-  const gen = Number((task as { runGeneration?: number }).runGeneration ?? 0);
-  const startedAt = Number((task as { startedAt?: number }).startedAt ?? 0);
-  return `${parentId}#${gen}#${startedAt}`;
-}
-
-export function getOrCreateFamilyMemberQueue(task: RuntimeTask): GoogleFamilyMemberQueue {
-  const parentId = parentTaskId(task).trim();
-  const key = familyQueueKey(task);
-  const prefix = `${parentId}#`;
-
-  const existing = familyQueues.get(key);
-  if (existing) return existing;
-
-  for (const k of Array.from(familyQueues.keys())) {
-    if (k.startsWith(prefix) && k !== key) {
-      familyQueues.delete(k);
+    this.ensureInitialized();
+    if (this.items.length === 0) {
+      return false;
     }
+    const nextIdx = runtimeClaimRunIndex(FAMILY_MEMBER_QUEUE_RUN_INDEX_KEY, this.items.length, true);
+    return nextIdx >= 0 && nextIdx < this.items.length;
   }
-  const queue = new GoogleFamilyMemberQueue();
-  familyQueues.set(key, queue);
-  return queue;
 }
 
-export function setFamilyRunPlan(task: RuntimeTask, plan: GoogleFamilyRunPlan): void {
-  const key = taskExecutionId(task).trim();
-  if (!key) return;
-  familyRunPlans.set(key, plan);
+export function createFamilyMemberQueue(task: RuntimeTask): GoogleFamilyMemberQueue {
+  return new GoogleFamilyMemberQueue(task);
+}
+
+export function setFamilyRunPlan(_task: RuntimeTask, plan: GoogleFamilyRunPlan): void {
+  const managerEmail = String(plan.managerEmail ?? '').trim().toLowerCase();
+  if (!managerEmail) {
+    throw new Error('家庭组建执行计划缺少母号邮箱');
+  }
+  const managerPlayRegion = String(plan.managerPlayRegion ?? '').trim();
+  const targetMembers = Number(plan.targetMembers ?? 0);
+  if (!Number.isInteger(targetMembers) || targetMembers < 0) {
+    throw new Error('家庭组建执行计划目标成员数无效');
+  }
+  const invitedList = Array.isArray(plan.invited) ? plan.invited : [];
+  if (invitedList.length === 0 && targetMembers !== 0) {
+    throw new Error('家庭组建执行计划空列表目标成员数无效');
+  }
+  if (invitedList.length > 0 && targetMembers <= 0) {
+    throw new Error('家庭组建执行计划目标成员数必须大于 0');
+  }
+
+  const invitedProjection: GoogleFamilyRunPlanInvitedProjection[] = invitedList.map((cand) => {
+    const inputIndex = Number(cand.inputIndex);
+    if (!Number.isInteger(inputIndex) || inputIndex < 0) {
+      throw new Error('家庭组建执行计划候选下标无效');
+    }
+    const email = String(cand.email ?? '').trim().toLowerCase();
+    if (!email) {
+      throw new Error('家庭组建执行计划候选邮箱为空');
+    }
+    const accountId = cand.existing && cand.existingAccount ? googleAccountRef(cand.existingAccount).id : '';
+    return accountId ? { inputIndex, email, accountId } : { inputIndex, email };
+  });
+
+  if (plan.managerBinding && plan.managerBinding.account) {
+    setAccountBinding(plan.managerBinding as AccountPoolBinding);
+  }
+  const managerStateToRestore: Record<string, string> = {};
+  for (const key of MANAGER_ACCOUNT_STATE_KEYS) {
+    const val = String(plan.managerRuntimeState?.[key] ?? '').trim();
+    if (val) managerStateToRestore[key] = val;
+  }
+  if (Object.keys(managerStateToRestore).length > 0) {
+    restoreRuntimeResourceState(managerStateToRestore);
+  }
+
+  const projection: GoogleFamilyRunPlanProjection = {
+    managerEmail,
+    managerPlayRegion,
+    targetMembers,
+    invited: invitedProjection,
+  };
+  setStateJSON(STATE_FAMILY_RUN_PLAN, projection);
 }
 
 export function takeFamilyRunPlan(task: RuntimeTask): GoogleFamilyRunPlan | null {
-  const key = taskExecutionId(task).trim();
-  if (!key) return null;
-  const plan = familyRunPlans.get(key) ?? null;
-  familyRunPlans.delete(key);
-  return plan;
+  const raw = runtimeStateGet(STATE_FAMILY_RUN_PLAN);
+  if (!raw.exists || !String(raw.value ?? '').trim()) {
+    return null;
+  }
+  setStateString(STATE_FAMILY_RUN_PLAN, '');
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.value);
+  } catch {
+    throw new Error('家庭组建执行计划损坏：JSON 解析失败');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('家庭组建执行计划损坏：结构无效');
+  }
+
+  const record = parsed as Partial<GoogleFamilyRunPlanProjection>;
+  const managerEmail = String(record.managerEmail ?? '').trim().toLowerCase();
+  if (!managerEmail) {
+    throw new Error('家庭组建执行计划损坏：缺少母号标识');
+  }
+  const managerPlayRegion = String(record.managerPlayRegion ?? '').trim();
+  const targetMembers = record.targetMembers;
+  if (typeof targetMembers !== 'number' || !Number.isInteger(targetMembers) || targetMembers < 0) {
+    throw new Error('家庭组建执行计划损坏：目标成员数无效');
+  }
+  if (!Array.isArray(record.invited)) {
+    throw new Error('家庭组建执行计划损坏：邀请列表无效');
+  }
+  if (record.invited.length === 0 && targetMembers !== 0) {
+    throw new Error('家庭组建执行计划损坏：空计划目标成员数不一致');
+  }
+  if (record.invited.length > 0 && targetMembers <= 0) {
+    throw new Error('家庭组建执行计划损坏：目标成员数必须大于 0');
+  }
+
+  const binding = getAccountBinding();
+  const bindingEmail = String(binding?.account?.email ?? '').trim().toLowerCase();
+  if (!binding || !binding.account || bindingEmail !== managerEmail) {
+    throw new Error('家庭组建执行计划母号身份缺失或不匹配');
+  }
+  const managerRuntimeState = snapshotManagerAccountState();
+
+  setAccountBinding(null);
+  for (const key of Object.keys(managerRuntimeState)) {
+    setStateString(key, '');
+  }
+
+  if (record.invited.length === 0) {
+    return {
+      managerEmail,
+      managerPlayRegion,
+      managerBinding: binding as unknown as GoogleFamilyRunPlan['managerBinding'],
+      managerRuntimeState,
+      targetMembers: 0,
+      invited: [],
+    };
+  }
+
+  const validItems = loadValidFamilyMemberItems(task, false);
+  const restoredInvited: GoogleFamilyMemberCandidate[] = [];
+  for (const entry of record.invited) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error('家庭组建执行计划损坏：候选项结构无效');
+    }
+    const inputIndex = entry.inputIndex;
+    if (
+      typeof inputIndex !== 'number' ||
+      !Number.isInteger(inputIndex) ||
+      inputIndex < 0 ||
+      inputIndex >= validItems.length
+    ) {
+      throw new Error('家庭组建执行计划候选下标越界或输入列表已变更');
+    }
+    const expectedEmail = String(entry.email ?? '').trim().toLowerCase();
+    if (!expectedEmail) {
+      throw new Error('家庭组建执行计划候选标识为空');
+    }
+    const item = validItems[inputIndex];
+    const actualEmail = String(item.email ?? '').trim().toLowerCase();
+    if (actualEmail !== expectedEmail) {
+      throw new Error(`家庭组建执行计划候选索引与标识不一致（下标 ${inputIndex}）`);
+    }
+
+    const expectedAccountId = typeof entry.accountId === 'string' ? entry.accountId.trim() : '';
+    const isInline = String(item.mode ?? '').trim().toLowerCase() === 'inline';
+    let existingAccount: GoogleAccountRecord | undefined;
+    if (expectedAccountId) {
+      let res;
+      try {
+        res = findGoogleByEmail(expectedEmail);
+      } catch (err) {
+        throw new Error(`查询子号账号池信息失败（${expectedEmail}）: ${errorMessage(err)}`);
+      }
+      if (!res.found || !res.account) {
+        throw new Error(`家庭组建执行计划子号账号池记录缺失: ${expectedEmail}`);
+      }
+      const acct = res.account as GoogleAccountRecord;
+      if (googleAccountRef(acct).id !== expectedAccountId) {
+        throw new Error(`家庭组建执行计划子号账号ID不匹配: ${expectedEmail}`);
+      }
+      existingAccount = acct;
+    } else if (!isInline) {
+      throw new Error(`家庭组建执行计划子号缺少稳定账号ID: ${expectedEmail}`);
+    }
+
+    const candidate = buildFamilyMemberCandidate(item, inputIndex, expectedEmail, existingAccount, true);
+    if (!candidate) {
+      throw new Error(`家庭组建执行计划子号复原失败: ${expectedEmail}`);
+    }
+    restoredInvited.push(candidate);
+  }
+
+  return {
+    managerEmail,
+    managerPlayRegion,
+    managerBinding: binding as unknown as GoogleFamilyRunPlan['managerBinding'],
+    managerRuntimeState,
+    targetMembers,
+    invited: restoredInvited,
+  };
 }
 
-export function clearFamilyRunPlan(task: RuntimeTask): void {
-  const key = taskExecutionId(task).trim();
-  if (!key) return;
-  familyRunPlans.delete(key);
-}
-
-export function resetFamilyQueuesForTesting(): void {
-  familyQueues.clear();
-  familyRunPlans.clear();
+export function clearFamilyRunPlan(_task: RuntimeTask): void {
+  setStateString(STATE_FAMILY_RUN_PLAN, '');
 }

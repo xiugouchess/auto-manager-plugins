@@ -67,6 +67,38 @@ function createStatefulMockHandlers() {
       const p = params as { collection?: string; key: string };
       return { deleted: docs.delete(docMapKey(p.collection ?? 'default', p.key)) };
     },
+    'documents.deleteWithTask': (params) => {
+      const p = params as {
+        collection: string;
+        key: string;
+        expected: Record<string, unknown> | null;
+        taskId: string;
+        expectedTaskSyncUid: string;
+      };
+      const fullKey = docMapKey(p.collection ?? 'default', p.key);
+      const raw = docs.get(fullKey);
+      if (p.expected === null) {
+        assert.equal(p.taskId, '');
+        assert.equal(p.expectedTaskSyncUid, '');
+        if (raw !== undefined) {
+          throw new Error(`document ${fullKey} still exists`);
+        }
+        return { deleted: false };
+      }
+      if (raw === undefined) {
+        throw new Error(`document ${fullKey} not found`);
+      }
+      assert.deepEqual(JSON.parse(raw), p.expected);
+      if (p.taskId || p.expectedTaskSyncUid) {
+        const idx = tasks.findIndex((t) => t.id === p.taskId && t.syncUid === p.expectedTaskSyncUid);
+        if (idx < 0) {
+          throw new Error(`task binding mismatch: id=${p.taskId} syncUid=${p.expectedTaskSyncUid}`);
+        }
+        tasks.splice(idx, 1);
+      }
+      docs.delete(fullKey);
+      return { deleted: true };
+    },
     'state.get': (params) => {
       const k = (params as { key: string }).key;
       return state.has(k) ? { value: state.get(k), exists: true } : { value: null, exists: false };

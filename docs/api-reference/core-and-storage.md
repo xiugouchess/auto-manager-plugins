@@ -1,21 +1,23 @@
 # 核心运行时、存储与落盘 API 参考
 
-本文档涵盖以下 6 个命名空间共 **45 项**主机能力：`runtime` (18)、`state` (6)、`documents` (4)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
+本文档涵盖以下 6 个命名空间共 **48 项**主机能力：`runtime` (19)、`state` (6)、`documents` (6)、`persistentData` (2)、`tasks` (11)、`fs` (4，仅管理员)。
 
 > **通用调用约定**：除文档明确标注「默认开放」的能力外，其余能力均需在 `manifest.json` 的 `capabilities` 中声明对应命名空间。宿主机异常统一抛出带 `.code` 属性的错误（可通过 `@am/sdk` 的 `getErrorCode(err)` 提取）。
 
 ---
 
-## 1. `runtime` 命名空间（18 项）
+## 1. `runtime` 命名空间（19 项）
 
 - **默认开放方法**（仅此 3 项，无需在 `manifest.capabilities` 声明 `"runtime"`，且在任务节点、工作台 `action`、`onTick` 等任意钩子均可用）：`runtime.now`、`runtime.sleep`、`runtime.readAsset`
-- **受控方法（仅任务节点 `executeNode` 可用）**（以下 15 项及 `am.log.*` 快捷方法均需在 `manifest.capabilities` 中声明 `"runtime"`，且**依赖任务运行态上下文**）：`runtime.log`、`runtime.logEvent`、`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`
+- **受控方法（共 16 项，均需在 `manifest.capabilities` 声明 `"runtime"`，实际可用性取决于宿主为当前回调挂载的上下文）**：
+  - **可在 `executeNode` 及 `action`、`onTick`、`onTaskFinished`、`resetTaskState` 中调用（2 项）**：`runtime.log`、`runtime.logEvent`（含 `am.log.*` 快捷方法）。在 `action`、`onTick`、`onTaskFinished`、`resetTaskState` 中，宿主机通过 `adapter.go` 将其路由到插件日志回调 `onLog(pluginID, ownerScope, level, message)`（无需任务执行流上下文）；其他无对应日志回调的钩子仍会返回 `CAPABILITY_UNAVAILABLE`。
+  - **仅任务节点 `executeNode` 可用（14 项，依赖任务运行态上下文）**：`runtime.exportLine`、`runtime.reportIssue`、`runtime.setRunAccount`、`runtime.setRunProxy`、`runtime.setLastProxy`、`runtime.setPhoneVerification`、`runtime.addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stateGet`、`runtime.stateSet`、`runtime.stepOutputGet`、`runtime.claimRunIndex`。
 
-> **重要上下文边界**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用上述 15 项任务态 `runtime.*` 能力时，因当前调用无任务运行态上下文，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数调用 `runtime.stateGet`/`stateSet` 会返回 `CAPABILITY_UNAVAILABLE`。
+> **重要上下文边界**：需区分「能力声明（`manifest.capabilities`）」与「回调上下文挂载」两层校验。声明 `"runtime"` 后，`action`、`onTick`、`onTaskFinished`、`resetTaskState` 可调用 `runtime.log` / `runtime.logEvent`（经宿主 `onLog` 输出）；`resetTaskState` 另行挂载 `persistentData.get` / `persistentData.update`（仍需声明 `"persistentData"`）。但在上述非 `executeNode` 钩子、`describe` 或配置钩子中调用其余 14 项任务态 `runtime.*` 能力时，宿主机直接返回 `CAPABILITY_UNAVAILABLE: host capability is unavailable: runtime.<method>`。工作台与后台钩子应改用 `state.*` / `documents.*`，被工作台与任务节点共用的纯协议/工具函数调用 `runtime.stateGet`/`stateSet`/`claimRunIndex` 会返回 `CAPABILITY_UNAVAILABLE`。
 
 ### `runtime.log`
 - **能力名**：`runtime.log`
-- **权限**：需声明 `"runtime"`（`am.log.info` / `am.log.warn` / `am.log.error` 底层同样调用 `runtime.log`）
+- **权限**：需声明 `"runtime"`（`am.log.info` / `am.log.warn` / `am.log.error` 底层同样调用 `runtime.log`；在 `action`、`onTick`、`onTaskFinished`、`resetTaskState` 中经宿主 `onLog` 输出）
 - **签名**：
   ```ts
   am.runtime.log(params: {
@@ -30,7 +32,7 @@
 
 ### `runtime.logEvent`
 - **能力名**：`runtime.logEvent`
-- **权限**：需声明 `"runtime"`
+- **权限**：需声明 `"runtime"`（在 `action`、`onTick`、`onTaskFinished`、`resetTaskState` 中经宿主 `onLog` 输出）
 - **签名**：
   ```ts
   am.runtime.logEvent(params: {
@@ -132,9 +134,13 @@
   am.runtime.patchModuleSettings(params: {
     set?: Record<string, unknown>;
     delete?: string[];
+    fillIfEmpty?: Record<string, unknown>[];
   }): Record<string, unknown>
   ```
-- **说明**：仅回灌修改**当前运行任务自身**的 `config.module` 字段（不接受 `taskId` 参数，宿主机按当前任务的 `parentTaskID` 严格隔离，绝不跨任务写入）。写入后走标准 `Normalize/Prune` 落盘并同步刷新当前任务运行快照，自动裁剪未声明字段，不改写任务状态、节点、代理筛选索引、`PersistentData` 或定时计划；返回归一化后的最新 `module` 对象。
+- **说明**：仅回灌修改**当前运行任务自身**的 `config.module` 字段（不接受 `taskId` 参数，宿主机按当前任务的 `parentTaskID` 严格隔离，绝不跨任务写入）。同一运行代次内按父任务写锁串行提交并经标准 `Normalize/Prune` 落盘，自动裁剪未声明字段，不改写任务状态、节点、代理筛选索引、`PersistentData` 或定时计划；旧代次或写入失败整笔回滚且不发布更新。
+  - **锁内执行顺序**：先按数组顺序逐组处理可选的 `fillIfEmpty`，已写入的值会参与后续组判空；再应用显式 `set`，最后执行 `delete`（显式操作优先级最高）。
+  - **按组判空规则**：`fillIfEmpty` 中每个对象代表独立一组，仅当该组内**全部目标键**在当前最新 `config.module` 中均缺失、为 `null` 或为空白字符串时，才一次写入整组深拷贝；已有 `0`、`false`、数组或对象均视为有值并跳过整组，不影响其余独立组。键名沿用 `TrimSpace` 且忽略空键。
+  - **同代次可见性**：补丁提交后，**随后进入的节点（含最终节点）与后续并发迭代**会读取到最新已提交的 `config.module`（含输入映射与任务 JSON 序列化），而在途节点保持当次入参快照；并行结果聚合与最终汇总会保留已提交配置，不会用旧快照覆盖新字段或复活已删键。返回值是提交时的独立拷贝，修改该对象不会回写宿主状态，变更必须再次调用 `runtime.patchModuleSettings`。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.waitSignal`
@@ -155,16 +161,16 @@
 
 ### `runtime.stateGet`
 - **能力名**：`runtime.stateGet`
-- **权限**：需声明 `"runtime"`
+- **权限**：需声明 `"runtime"`（仅任务节点 `executeNode` 可用）
 - **签名**：`am.runtime.stateGet(params: { key: string }): { value: string; exists: boolean }`
-- **说明**：读取当前任务运行期上下文键值对。
+- **说明**：读取当前单轮执行运行期上下文中的临时键值对（按执行隔离，不同并发子执行互不共享，随单轮执行清理回收）。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.stateSet`
 - **能力名**：`runtime.stateSet`
-- **权限**：需声明 `"runtime"`
+- **权限**：需声明 `"runtime"`（仅任务节点 `executeNode` 可用）
 - **签名**：`am.runtime.stateSet(params: { key: string; value: string }): null`
-- **说明**：写入当前任务运行期上下文键值对。
+- **说明**：写入当前单轮执行运行期上下文中的临时键值对（适用于同一执行内跨节点/新 VM 交接本轮临时状态或计划，不跨迭代持久化）。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ### `runtime.stepOutputGet`
@@ -173,6 +179,29 @@
 - **签名**：`am.runtime.stepOutputGet(params: { stepId: string }): Record<string, unknown> | null`
 - **说明**：读取当前工作流指定前置节点 `stepId` 的完整输出映射。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+### `runtime.claimRunIndex`
+- **能力名**：`runtime.claimRunIndex`
+- **权限**：需声明 `"runtime"`（仅任务节点 `executeNode` 可用，且必须绑定活动任务执行上下文；宿主机按 `call.PluginID`、规范化 `CallContext.OwnerScope` 与 `RuntimeContext.OwnerScope` 及当前任务运行代次核对身份与权限，脚本入参不得指定或覆盖归属、父任务、执行、插件或代次）
+- **签名**：
+  ```ts
+  am.runtime.claimRunIndex(params: {
+    key: string;
+    limit: number;
+    peek?: boolean;
+  }): number
+  ```
+  `@am/compat` 强类型透传：`runtimeClaimRunIndex(key: string, limit: number, peek?: boolean): number`。
+- **说明**：
+  - 在当前父运行内存 `runState` 中，按宿主 `(pluginID, key)` 隔离维护单调递增的零基数字游标（初值 `0`），在 Runner 单一临界区内原子完成上界比较、领取与递增。
+  - `key` 须为去空白后非空字符串，`limit` 须为非负整数；当 `limit === 0` 或游标已达到 `limit` 时返回 `-1` 且保持原位；仅当当前游标小于 `limit` 时返回当前零基序号并推进游标。
+  - `peek: true` 仅只读查看下一个待领序号（耗尽时同样返回 `-1`），不推进游标；后续真正领取仍以新一次调用返回值为准。
+  - 过期运行代次、已停止或已取消运行的迟到回调一律拒绝，不能推进新运行。
+  - **三类状态生命周期与边界对比**：
+    - **父运行数字游标（`runtime.claimRunIndex`）**：存活于父任务 `runState` 内存实例，跨子执行收尾、串行轮间资源回收与同一调试任务单步切换保留；在父运行完整停止、移除父条目、新启动或进程重启时自然清零（不落盘持久化，也不接收原始候选列表或业务凭据）。
+    - **单执行临时状态（`runtime.stateGet` / `runtime.stateSet`）**：绑定当前单轮执行容器，跨节点（每次节点调用均为独立新 VM）共享但并发子执行间隔离，随单轮执行收尾回收。
+    - **任务持久化数据（`persistentData.get` / `persistentData.update`）**：落盘保存于任务记录，跨停止、重启与多次启动长期保留。
+- **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`FORBIDDEN`、`INVALID_ARGUMENT`
 
 ### `runtime.now`（默认开放）
 - **能力名**：`runtime.now`
@@ -231,10 +260,20 @@
 - **错误码**：`ASSET_ERROR`、`CAPABILITY_UNAVAILABLE`、`PAYLOAD_TOO_LARGE`
 
 ```ts
-// 示例：获取时区时间、休眠并记录日志（调用 am.log.info 需在 manifest.capabilities 声明 "runtime"）
+// 示例 1：获取时区时间、休眠并记录日志（调用 am.log.info 需在 manifest.capabilities 声明 "runtime"）
 const clock = am.runtime.now({ timezone: 'America/Los_Angeles' });
 am.log.info('当前时间上下文', { unixMs: clock.unixMs, offsetMin: clock.offsetMinutes });
 am.runtime.sleep({ ms: 1200 });
+
+// 示例 2：在任务节点内使用父运行数字游标领取下标，并经单执行临时状态交接给下一节点
+// 需声明 "runtime"；@am/compat 亦提供 runtimeClaimRunIndex(key, limit, peek?)
+const hasMore = am.runtime.claimRunIndex({ key: 'batch_item', limit: 4, peek: true }) >= 0;
+if (hasMore) {
+  const idx = am.runtime.claimRunIndex({ key: 'batch_item', limit: 4 });
+  if (idx >= 0) {
+    am.runtime.stateSet({ key: 'current_plan_index', value: String(idx) });
+  }
+}
 ```
 
 ---
@@ -305,9 +344,9 @@ const cas = am.state.cas({
 
 ---
 
-## 3. `documents` 命名空间（4 项）
+## 3. `documents` 命名空间（6 项）
 
-需声明 `"documents"`。提供按模块隔离的持久化 JSON 文档集合接口；原生接口要求显式提供 `collection` 与 `key`（`@am/compat` 封装层对 `collection` 提供 `'default'` 默认值）。
+需声明 `"documents"`。提供按模块隔离的持久化 JSON 文档集合接口；原生接口要求显式提供 `collection` 与 `key`（`@am/compat` 封装层对 `collection` 提供 `'default'` 默认值）。其中 `documents.deleteWithTask` 与 `documents.replaceAndClearTaskProfile` 为事务组合操作，**同时要求** `manifest.capabilities` 声明 `"documents"`、`"tasks"`、`"webSession"` 三项能力，且仅允许在宿主核实的当前用户、插件与模块作用域内执行（禁止通过脚本参数覆盖 `ownerScope`、`pluginId`、`moduleId` 或档案键）。
 
 ### `documents.get`
 - **能力名**：`documents.get`
@@ -355,6 +394,39 @@ const cas = am.state.cas({
 - **签名**：`am.documents.delete(params: { collection: string; key: string }): { deleted: boolean }`
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
+### `documents.deleteWithTask`
+- **能力名**：`documents.deleteWithTask`
+- **权限**：需同时声明 `"documents"`、`"tasks"`、`"webSession"`（仅经宿主核实当前用户、插件、模块与关联任务归属；禁止脚本传入 `owner` / `plugin` / `module` / `profileKey` 覆盖）
+- **签名**：
+  ```ts
+  am.documents.deleteWithTask(params: {
+    collection: string;
+    key: string;
+    expected: Record<string, unknown> | null;
+    taskId: string;
+    expectedTaskSyncUid: string;
+  }): { deleted: boolean }
+  ```
+- **说明**：在同一数据库事务内比对 `expected` 原文档与关联任务（`taskId` / `expectedTaskSyncUid`），原子删除文档、关联任务、计划、任务档案（含 pending）并写入本机待清日志凭据；`expected: null` 且两个任务标识均为空时仅用于重放已提交的待清日志收尾并核实文档不存在。`@am/compat` 对应 `documentDeleteWithTask`。
+- **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
+### `documents.replaceAndClearTaskProfile`
+- **能力名**：`documents.replaceAndClearTaskProfile`
+- **权限**：需同时声明 `"documents"`、`"tasks"`、`"webSession"`（授权边界同 `documents.deleteWithTask`）
+- **签名**：
+  ```ts
+  am.documents.replaceAndClearTaskProfile(params: {
+    collection: string;
+    key: string;
+    expected: Record<string, unknown>;
+    taskId: string;
+    expectedTaskSyncUid: string;
+    value: Record<string, unknown>;
+  }): { updated: boolean }
+  ```
+- **说明**：在同一数据库事务内校验 `expected` 原文档与关联任务一致性，替换文档为 `value` 并清除该任务的正式与 pending 档案（保留任务、计划与运行数据）。`@am/compat` 对应 `documentReplaceAndClearTaskProfile`。
+- **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
+
 ```ts
 // 示例：保存工作台批处理历史记录
 am.documents.put({
@@ -368,7 +440,7 @@ am.documents.put({
 
 ## 4. `persistentData` 命名空间（2 项）
 
-需声明 `"persistentData"`。读写**当前运行任务上下文**关联的持久化键值字典。
+需声明 `"persistentData"`。读写**当前运行任务上下文**（含任务节点 `executeNode` 与任务重置钩子 `resetTaskState`）关联的持久化键值字典。
 
 ### `persistentData.get`
 - **能力名**：`persistentData.get`
@@ -379,12 +451,25 @@ am.documents.put({
 - **能力名**：`persistentData.update`
 - **签名**：
   ```ts
-  am.persistentData.update(params: {
+  type PersistentDataUpdateParams = {
     set?: Record<string, unknown>;
     delete?: string[];
-  }): Record<string, unknown>
+    append?: {
+      key: string;
+      field: string;
+      items: unknown[];
+      set?: Record<string, unknown>;
+    };
+  };
+
+  am.persistentData.update(params?: PersistentDataUpdateParams): Record<string, unknown>
   ```
-- **说明**：对当前任务的 `persistentData` 写入 `set` 键值并删除 `delete` 列表中的键，返回更新后的完整快照字典。
+- **说明**：
+  - 在宿主同一更新闭包内原子修改当前任务的 `persistentData` 并返回更新后的完整快照字典。
+  - 保留顶层 `set` 与 `delete`（先 `set` 后 `delete`），支持省略全部字段。
+  - 可选 `append` 按 JSON 字面键（不拆分点号或斜线）在最新根对象的 `data[key][field]` 数组尾部原子追加整个 `items` 批次，并在同一 `data[key]` 子对象内写入 `append.set` 指定的同级字段；保留未知键与原数组顺序。
+  - **缺失与类型规则**：缺少 `data[key]` 时创建空对象，缺少 `data[key][field]` 时创建空数组；已存在的 `null`、非对象、非数组值一律报错。
+  - **冲突与错误边界**：`key` 与 `field` 必填，`items` 必须为数组；`append.key` 不得与顶层 `set` 或 `delete` 冲突，`append.set` 不得命中 `append.field`。保存或校验失败时回滚并返回真实错误（错误文本不含原文内容）。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ```ts
@@ -462,12 +547,10 @@ am.persistentData.update({ set: { lastOffset: cursor } });
   ```ts
   am.tasks.startTask(params: {
     id: string;
-    options?: {
-      runCount?: number;
-      concurrency?: number;
-    };
+    options: TaskStartOptions; // { runCount: number; concurrency: number }
   }): TaskRecord
   ```
+- **说明**：`@am/sdk` 与宿主机普通启动契约均要求 `options` 必填，且 `runCount` 须为 `1..10000`、`concurrency` 须为正整数（`backend/task/store_config.go:459-470`、`backend/task/store_core.go:19`）。仅两类场景不同：`paused` 暂停态任务直接走 `ResumeFromPause` 恢复；批量续跑任务（`AccountConfigUsesBatchResume`）会由宿主临时将 `runCount` 重算置为 `1`（预检后按有效账号数覆盖），但仍须传入正整数 `concurrency`（`backend/task/runner_control.go:61-71`）。
 
 ### `tasks.stopTask`
 - **能力名**：`tasks.stopTask`
@@ -512,17 +595,20 @@ am.persistentData.update({ set: { lastOffset: cursor } });
 - **`tasks.*` 常见错误码**：`FORBIDDEN`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`PLUGIN_ERROR`
 
 ```ts
-// 示例：从插件工作台动作创建并启动任务
+// 示例：从插件工作台动作创建并启动普通新任务（须显式传入 options.runCount 与 options.concurrency）
 const created = am.tasks.createTask({
   task: {
     name: '工作台批量检活',
     moduleId: 'google',
     config: {
-      runtime: { workflow: 'browser_login', concurrency: 3 },
+      runtime: { workflow: 'browser_login' },
     },
   },
 });
-am.tasks.startTask({ id: created.id });
+am.tasks.startTask({
+  id: created.id,
+  options: { runCount: 1, concurrency: 1 },
+});
 ```
 ---
 

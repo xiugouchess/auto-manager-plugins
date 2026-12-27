@@ -16,7 +16,7 @@ import {
   SIGNAL_GEMINI_INSTALL_APP_REQUIRED,
   SIGNAL_GEMINI_SIGN_IN_REQUIRED,
 } from '../contract.ts';
-import { allocateCardForTask, clearTaskCardPool } from '../gemini/cards.ts';
+import { selectCardForRunIndex } from '../gemini/cards.ts';
 import {
   ensureGMS,
   ERR_NO_TWO_FA_SOURCE,
@@ -48,7 +48,6 @@ import {
   googleInlineManualAccountForRun,
   googleRuntimeAccountDetails,
   googleTwoFASecretsEqual,
-  parentTaskId,
   releaseTaskAccountLeases,
   resolveGoogleAccountForRun,
   resolveProxyForTask,
@@ -134,9 +133,12 @@ export function emulatorProxySpecFromBinding(
   mode: string,
 ): Record<string, unknown> {
   if (!binding?.enabled) return {};
-  const resolvedMode = String(mode ?? '').trim().toLowerCase() || 'transparent';
+  const rawMode = String(mode ?? '').trim().toLowerCase();
+  const isAdminDefault = Boolean((binding as Record<string, unknown>).adminDefault);
+  const resolvedMode = rawMode === 'none' && isAdminDefault ? 'transparent' : rawMode || 'transparent';
   if (resolvedMode === 'none') return {};
   const countryCode = String(binding.countryCode ?? '').trim() || String(binding.country ?? '').trim();
+  const key = String((binding as Record<string, unknown>).key ?? '').trim();
   return {
     enabled: true,
     mode: resolvedMode,
@@ -150,6 +152,7 @@ export function emulatorProxySpecFromBinding(
     countryCode,
     regionPlaceId: String(binding.regionPlaceId ?? '').trim(),
     cityPlaceId: String(binding.cityPlaceId ?? '').trim(),
+    ...(key ? { key } : {}),
   };
 }
 
@@ -333,7 +336,7 @@ export function executeGeminiInitialize(req: NodeRequest): NodeOutcome {
 
   if (execRange !== GEMINI_EXECUTION_RANGE_INSTALL && gemCfg.cards.length > 0) {
     try {
-      const { card, index } = allocateCardForTask(parentTaskId(task), gemCfg.cards);
+      const { card, index } = selectCardForRunIndex(task.runIndex, gemCfg.cards);
       setStateString(GEMINI_RUNTIME_CARD_JSON, JSON.stringify(card));
       appendLog(
         'info',
@@ -615,9 +618,6 @@ export function executeGeminiComplete(req: NodeRequest): NodeOutcome {
     releaseTaskAccountLeases(req, task);
   } catch (err) {
     cleanupErrs.push(errorMessage(err));
-  }
-  if (taskExecutionId(task, req) === parentTaskId(task)) {
-    clearTaskCardPool(parentTaskId(task));
   }
   setStateString(GEMINI_RUNTIME_CARD_JSON, '');
   setStateString(GEMINI_RUNTIME_ENV_PREPARED, '');

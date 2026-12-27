@@ -35,7 +35,10 @@
 - **参数重点**：
   - `method`：默认 `"GET"`；`timeoutMs` 默认 `30000`；`followRedirects` 默认 `true`。
   - `headers`：值支持单字符串 `string` 或多值数组 `string[]`。
-  - `proxy`：可选代理地址字符串或 `ProxyBinding.key` 引用字符串（含不透明引用 `am-proxy-ref:...`）。当用户策略要求必须经由代理出站时，未提供可用代理将返回 `EGRESS_PROXY_REQUIRED`。
+  - `proxy`：**字符串**参数，可传代理地址 URL 或 `ProxyBinding.key` 引用字符串（含不透明引用 `am-proxy-ref:...`），与 `protocol.open`、`browser.setProxy`、`controlNodes.*`、`emulator.setProxy` 等接收 `ProxyBinding` **对象**的接口不同。
+    - **默认代理回退**：省略 `proxy` 时，管理员访问本地/私网目标（`isLocalOrPrivateAdminTarget`）直连，访问其他目标在配置了 `EgressResolver` 时走默认代理；非管理员在配置了 `EgressResolver` 时走默认出网代理，若既无显式 `proxy` 也无可用默认代理则返回 `EGRESS_PROXY_REQUIRED`（`backend/pluginhost/capabilities.go:635-710`）。
+    - **故障反馈与隔离边界**：运行中仅当使用默认代理、上下文未取消（`ctx.Err() == nil`）且错误被确认为 `*netguard.ProxyGatewayError`（默认网关拨号或网关 TLS 握手阶段失败）时，宿主机才触发一次 `OnEgressFailure` 将该出口严格隔离 2 分钟（`defaultStickyQuarantineTTL`）。分配前目标验证、请求取消/超时、目标站点自身异常以及模糊隧道响应均不触发运行期故障隔离。
+    - **租户错误脱敏**：非管理员调用使用管理员默认代理（`adminDefault`）失败，或错误文本包含 `"proxy"` 时，宿主机统一脱敏返回 `tenant outbound request failed`（`backend/pluginhost/capabilities.go:719-724`）。
   - `responseMode`：默认 `"base64"`（返回 `bodyBase64`，响应体上限 `16 MiB`）；设为 `"blob"` 时将响应写入宿主机 Blob 池并返回 `blobId`、`size`、`sha256`（响应体上限 `64 MiB`）。
 - **错误码**：`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`、`INVALID_ARGUMENT`、`INVALID_PROXY_REF`、`EGRESS_PROXY_REQUIRED`、`PAYLOAD_TOO_LARGE`
 
@@ -72,8 +75,9 @@ const res = am.http.request({
     handle: string;
   }
   ```
-- **强校验与最佳实践**：
+- **强校验、默认代理与最佳实践**：
   - 宿主机不会自动伪造缺失的客户端身份。调用 `protocol.open` 时**必须提供包含有效 `identity` 的 `snapshot`**（宿主机自动走 `NewClientWithSnapshot` 一步初始化身份、解析当前代理环境并导入会话），或在纯无会话场景下显式传入有效的 `config.identity`；否则立即报错 `protocol client identity is not initialized`。
+  - **省略或关闭代理时的策略**：`config.proxy.enabled` 为 `false` 或省略时，任务上下文内宿主机经 `ResolveBrowserProxy` 进行隐式默认代理解析（启用时会同步调用 `SetRunProxy`）；非任务上下文若配置了 `EgressResolver` 则回退至默认出网代理（`backend/pluginhost/capabilities.go:377-422`）。若工作流在初始化阶段已通过 `proxy.resolveBrowser` 传入声明的 `validationTargets` 并获得启用绑定，应直接复用该绑定；返回直连（`enabled: false`）时表示宿主机当前策略允许直连。
   - **换代理时应避免把旧 `snapshot.environment` 塞入 `config.environment`**——只有在需要与正在运行的浏览器共享同一出口（如 `initBrowserProtocol`）时才传入 `config.environment`，否则旧出口 IP 与新代理不一致会触发 `browser and protocol client have different network exits`。
   - 使用 `@am/compat` 的 `openProtocolClient({ proxy, snapshot })` 会自动将 `snapshot` 透传到 `am.protocol.open({ config, snapshot })`。
 
@@ -139,7 +143,11 @@ const res = am.http.request({
 - **常见错误码**：`PROTOCOL_HANDLE_NOT_FOUND`、`INVALID_PROXY_REF`、`CAPABILITY_DENIED`、`CAPABILITY_UNAVAILABLE`
 
 ```ts
-const cli = am.protocol.open({ config: { proxy: binding } });
+// 传入包含有效 identity 的 snapshot（或显式提供 config.identity）
+const cli = am.protocol.open({
+  config: { proxy: binding },
+  snapshot: savedSnapshot,
+});
 try {
   const page = am.protocol.request({
     handle: cli.handle,
@@ -157,7 +165,10 @@ try {
 
 ## 3. `proxy` 命名空间（10 项）
 
-需声明 `"proxy"`。提供任务代理租约分配、轮换计数与拉黑上报、出口冷却、候选切换及释放能力。非管理员上下文下托管代理可能返回不透明引用 `am-proxy-ref:...`，透传给其他能力时可直接使用。
+需声明 `"proxy"`。提供任务代理租约分配、轮换计数与拉黑上报、出口冷却、候选切换及释放能力。非管理员上下文下，管理员默认代理（`adminDefault`）或受托管隐藏网关详情的代理（`hideGatewayDetail` / `trustedProxy`）会由宿主机密封为不透明引用 `am-proxy-ref:...` 并剥离网关地址与凭据（`backend/pluginhost/proxy_seal.go:15-17,87-187`）：
+
+- **密封引用限制**：内存缓存 **TTL 为 30 分钟**，最大容量 **4096 条**，严格绑定签发时的 `ownerScope`（跨用户使用或过期返回 `INVALID_PROXY_REF`）。
+- **字符串参数 vs 对象参数**：`http.request({ proxy })` 接收**字符串**（密封引用直接传 `binding.key`）；`protocol.open`、`browser.setProxy`、`controlNodes.acquire`/`init*`、`runtime.setRunProxy`/`setLastProxy`、`emulator.setProxy` 接收 `ProxyBinding` **对象**。
 
 ### `proxy.resolveBrowser`
 - **能力名**：`proxy.resolveBrowser`
@@ -196,6 +207,7 @@ try {
   }): ProxyBinding
   ```
 - **说明**：按请求参数解析并返回 `ProxyBinding` 对象。
+  - **任务关闭、宿主直连与目标声明区分**：任务配置 `source` 为空或 `"none"` 仅表示任务未显式选择代理；工作流若在初始化阶段已声明 `validationTargets`，仍应调用 `proxy.resolveBrowser` 将声明交给宿主机，由宿主机按当前用户/管理员默认代理策略决定返回启用绑定（`enabled: true`）还是直连（`enabled: false`）。仅在返回启用绑定时调用 `runtime.setRunProxy`、持久化运行绑定并传给后续消费者；仅显式代理模式在未获得启用绑定时报错。这与未声明目标的隐式默认查询（`controlNodes.acquire`、`protocol.open` 等在无可用绑定时由宿主机触发 `ResolveBrowserProxy`）职责不同。
 
 ### `proxy.releaseTask`
 - **能力名**：`proxy.releaseTask`
@@ -456,6 +468,7 @@ am.browser.frames.click({
 - `controlNodes.initBrowser`：`am.controlNodes.initBrowser({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext }`
 - `controlNodes.initBrowserProtocol`：`am.controlNodes.initBrowserProtocol({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ node: ControlNode; session: BrowserSessionContext; webSessionKey: string; persistenceMode: string; snapshot: WebSessionSnapshot }`
 - `controlNodes.initProtocol`：`am.controlNodes.initProtocol({ request: { persistenceMode?: 'temporary' | 'task' | 'account' | 'bound_account'; accountRef?: { pool: string; id: string }; proxy?: Record<string, unknown>; blockResources?: boolean } })` -> `{ webSessionKey: string; persistenceMode: string; hadSavedState: boolean; snapshot: WebSessionSnapshot }`
+  - **省略或关闭代理时的策略**：`controlNodes.acquire`、`initBrowser`、`initBrowserProtocol`、`initProtocol` 在 `request.proxy.enabled` 为 `false` 或省略时，宿主机自动调用 `resolveImplicitDefaultProxy` 应用默认出网代理（若启用则同步更新 `SetRunProxy`；`emulator.acquire` 与 `emulator.setProxy` 同理，详见 `host_dispatcher_browser.go:880-992`、`host_dispatcher_admin.go:47-55,308-313`）。
 - `controlNodes.borrowBrowserForProtocol`：`am.controlNodes.borrowBrowserForProtocol({})` -> `ControlNode`（依赖当前登录所有权为 `LoginStateProtocol`；按需懒获取最多 1 个执行级 `BrowserNode` 并挂载到 `TaskRuntimeResources.Browser`，重复调用复用同一节点。异常退出时由 Runner `releaseExecutionResources` 兜底回收）
 - `controlNodes.finalizeProtocol`：`am.controlNodes.finalizeProtocol({})` -> `null`（自动将借用浏览器的 WebSession 回写至**宿主执行级 `TaskRuntimeResources.ProtocolClient`** 用于持久化落盘并释放资源；若同次 `executeNode` 调用内仍需继续复用 `am.protocol.open` 打开的独立 `handle` 发请求，仍须显式调用 `am.browser.exportWebSession` + `am.protocol.replaceWebSession({ handle, snapshot })`）
 - `controlNodes.releaseBrowser`：`am.controlNodes.releaseBrowser({ node?: ControlNode })` -> `{ released: boolean }`（释放借用浏览器时同样自动回写 WebSession 至宿主执行级 `TaskRuntimeResources.ProtocolClient`；对独立 `am.protocol.open` 句柄不自动同步）

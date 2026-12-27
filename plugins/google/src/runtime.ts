@@ -1807,7 +1807,7 @@ export function proxyRequestWithAccountLastProxy(
 }
 
 export function accountPluginProxyValues(binding: ProxyBinding | null | undefined): Record<string, string> {
-  if (!binding?.enabled) return {};
+  if (!binding?.enabled || binding.adminDefault) return {};
   return {
     [ACCOUNT_FIELD_PROXY_SOURCE]: String(binding.source ?? '').trim().toLowerCase(),
     [ACCOUNT_FIELD_PROXY_IDENTITY]: String(binding.identity ?? '').trim(),
@@ -1823,19 +1823,12 @@ export function setProxyBinding(binding: ProxyBinding | null): void {
 }
 
 export function resolveProxyForTask(req: NodeRequest, task: RuntimeTask): ProxyBinding {
-  const cfg = (task.config?.proxy ?? {}) as Record<string, unknown>;
-  const source = String(cfg.source ?? '').trim().toLowerCase();
   let proxyReq = proxyRequestForTask(req, task);
   const acct = getAccountBinding();
   if (proxyReq.stickyEnabled && acct?.account) {
     proxyReq = proxyRequestWithAccountLastProxy(proxyReq, acct.account, TASK_TYPE_GOOGLE);
   }
-  if (proxyReq.enabled) {
-    proxyReq.validationTargets = googleProxyValidationTargets();
-  }
-  if (!source || source === 'none') {
-    return { enabled: false };
-  }
+  proxyReq.validationTargets = googleProxyValidationTargets();
   return proxyResolveBrowser(proxyReq) as ProxyBinding;
 }
 
@@ -2332,7 +2325,7 @@ export function finalizeProxy(req: NodeRequest, task: RuntimeTask, successful: b
   const binding = getProxyBinding();
   if (!binding?.enabled) return;
   const errs: string[] = [];
-  if (successful) {
+  if (successful && !binding.adminDefault) {
     const acctBinding = getAccountBinding();
     const ref = acctBinding
       ? { pool: acctBinding.account.pool || acctBinding.pool, id: acctBinding.account.id }

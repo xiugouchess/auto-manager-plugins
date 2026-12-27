@@ -44,7 +44,7 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
 | **用途** | 声明工作流节点在任务运行期依赖的运行时能力 | 声明 `plugin.js` 运行时允许调用的 `am.<namespace>.*` 宿主 API |
 | **校验时机** | 插件加载时校验；**传入未收录标识会直接校验失败报错** | 每次 `am.<namespace>.*` 调用时校验，未声明返回 `CAPABILITY_DENIED` |
 | **规范写法** | 蛇形命名（`@am/compat` 的 `CAPABILITY.*`） | 驼峰命名（除全小写词外） |
-| **完整枚举（数量）** | **仅限以下 10 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 26 个命名空间（245 项能力）**：<br>• 20 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
+| **完整枚举（数量）** | **仅限以下 10 项**：<br>`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp` | **共 26 个命名空间（248 项能力）**：<br>• 20 个受控命名空间：`http`、`protocol`、`proxy`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`documents`、`persistentData`、`runtime`、`tasks`、`state`、`emulator`、`nexbrowser`、`whatsapp`、`fs`（仅管理员）<br>• 6 个默认开放命名空间：`crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` |
 
 > **能力枚举边界说明**：
 > - `totp`、`http`、`controlNodes`、`captchaVlm`、`runtime`、`state`、`documents`、`tasks`、`persistentData`、`fs` **仅能**写在 `manifest.json` 的 `capabilities` 中，不可写入 `TaskNodeRegistration.capabilities`（例如 TOTP 节点在 `TaskNodeRegistration.capabilities` 中只写 `browser` / `account_pool`，而把 `"totp"` 放在 `manifest.capabilities`）。
@@ -220,6 +220,16 @@ executionRanges: [
    - `classifyBatchResume(req)`：当任务开启 `account.batchResumeEnabled` 时，在认领前判定当前迭代是否应跳过，返回 `{ skip }`。
    - `classifyFailureSnapshot(req)`：节点返回 `failed` 后判定是否跳过失败页面 HTML 快照采集，返回 `{ skip }`。
    - `resetTaskState(req)`：任务触发「重置」按钮时调用，用于清理插件侧载中间态。
+4. **并行运行期模块配置补丁（`runtime.patchModuleSettings`）**：
+   - 同代次内按父任务写锁串行提交并校验代次有效性（失效代次拒写且保存失败整笔回滚不发布）；
+   - 锁内先按顺序逐组处理可选 `fillIfEmpty`（组内全部目标均缺失、`null` 或空白字符串时才一次写入整组深拷贝；`0`、`false`、数组、对象视为有值并跳过整组；已写入值参与后续组判空），再应用显式 `set`，最后执行 `delete`；提交经标准 `Normalize/Prune` 归一并裁剪未声明字段；
+   - 补丁提交后，随后进入的节点（含最终节点）与后续并发迭代读取到最新 `config.module`（含输入映射与任务 JSON 序列化），已经在途执行的节点仍保留当次入参快照；
+   - 并行结果聚合与最终完成汇总保留已提交的 `config.module`，不会用过期快照覆盖新字段或复活已删键；
+   - 方法返回的 `module` 对象为返回时副本，本地原地修改不会生效，后续变更须经 `runtime.patchModuleSettings` 提交。
+5. **父运行数字游标、单执行临时状态与持久化数据边界**：
+   - **父运行数字游标（`runtime.claimRunIndex` / `@am/compat` `runtimeClaimRunIndex(key, limit, peek?)`）**：需声明 `"runtime"` 且仅在任务节点 `executeNode` 中可用。宿主机在父运行内存 `runState` 中按 `(pluginID, key)` 维护零基游标，并在单锁内完成与非负整数 `limit` 的比较、领取和递增（`limit === 0` 或达上界返回 `-1` 且不推进，`peek: true` 只读查看）。游标跨串行轮间资源回收、并发子执行与同一调试任务单步切换保留，随完整停止、父条目移除、新启动或进程重启自然清零；过期代次或跨 `ownerScope` 回调一律拒绝，脚本入参不得覆盖插件、归属或执行身份。
+   - **单执行临时状态（`runtime.stateGet` / `runtime.stateSet`）**：绑定当前单轮执行容器，并发 worker 间隔离、串行轮间回收，适合同一执行内跨节点（每次节点调用均为新 VM）交接本轮计划或临时数据。
+   - **持久化数据（`persistentData.get` / `persistentData.update`）**：落盘保存于任务记录并跨重启保留，支持同锁原子 `append`，用于需持久沉淀的结果与跨启停游标。
 
 ---
 

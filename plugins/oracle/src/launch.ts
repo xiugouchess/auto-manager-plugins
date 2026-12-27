@@ -8,6 +8,7 @@ import {
   proxyReleaseTask,
   proxyReportResult,
   proxyResolveBrowser,
+  randomHex,
   runtimeExportLine,
   runtimeLog,
   runtimeNow,
@@ -58,6 +59,7 @@ import {
   OCI_SHAPE_ARM_FREE,
   PERSISTENT_KEY_CACHED_RESOURCES,
   PERSISTENT_KEY_LAUNCHED_INSTANCE,
+  PERSISTENT_KEY_PENDING_LAUNCH,
   RESULT_CODE_ALREADY_LAUNCHED,
   RUNTIME_STATE_FAILURE,
   RUNTIME_STATE_LAUNCH_ALREADY_DONE,
@@ -195,6 +197,37 @@ interface RuntimeLaunchResources extends CachedLaunchResources {
   fromCache?: boolean;
 }
 
+const LAUNCH_INTENT_TAG_KEY = 'autoManagerLaunchIntent';
+
+export type PendingPatchSource = 'availabilityDomain' | 'subnetId' | 'imageId' | 'sshKeyPair';
+const VALID_PENDING_PATCH_SOURCES: ReadonlySet<string> = new Set<PendingPatchSource>([
+  'availabilityDomain',
+  'subnetId',
+  'imageId',
+  'sshKeyPair',
+]);
+
+export interface PendingLaunchRecord {
+  intentId: string;
+  createdAt: number;
+  region: string;
+  tenancy: string;
+  compartmentId: string;
+  availabilityDomain: string;
+  displayName: string;
+  shape: string;
+  ocpus?: number;
+  memoryInGBs?: number;
+  bootVolumeSizeInGBs: number;
+  imageId: string;
+  imageName?: string;
+  subnetId: string;
+  sshUsername: string;
+  sshPublicKey: string;
+  sshPrivateKey?: string;
+  pendingPatchSources: PendingPatchSource[];
+}
+
 export interface LaunchedInstanceRecord {
   launched: true;
   instanceId: string;
@@ -213,10 +246,101 @@ export interface LaunchedInstanceRecord {
   sshPublicKey: string;
   sshPrivateKey?: string;
   launchedAt: number;
+  pendingPatchSources?: PendingPatchSource[];
+  pendingPublicIpLookup?: boolean;
+  tenancy?: string;
+  compartmentId?: string;
 }
 
 export function resolveOsPreset(presetId: string): OsPresetSpec | undefined {
   return LAUNCH_OS_PRESETS.find((item) => item.id === presetId);
+}
+
+function nonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+export function readPendingLaunchRecord(pd: Record<string, unknown> | undefined | null): PendingLaunchRecord | null {
+  if (!pd || !(PERSISTENT_KEY_PENDING_LAUNCH in pd)) {
+    return null;
+  }
+  const raw = pd[PERSISTENT_KEY_PENDING_LAUNCH];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AmError(
+      'MALFORMED_PENDING_LAUNCH',
+      '检测到损坏的待确认开机记录，已保留原状并停止；请先在 Oracle 控制台核实实例后再决定是否重置',
+    );
+  }
+  const obj = raw as Record<string, unknown>;
+  const intentId = nonEmptyString(obj.intentId);
+  const region = nonEmptyString(obj.region).toLowerCase();
+  const tenancy = nonEmptyString(obj.tenancy);
+  const compartmentId = nonEmptyString(obj.compartmentId);
+  const availabilityDomain = nonEmptyString(obj.availabilityDomain);
+  const displayName = nonEmptyString(obj.displayName);
+  const shape = nonEmptyString(obj.shape);
+  const imageId = nonEmptyString(obj.imageId);
+  const subnetId = nonEmptyString(obj.subnetId);
+  const sshUsername = nonEmptyString(obj.sshUsername);
+  const sshPublicKey = nonEmptyString(obj.sshPublicKey);
+  const sshPrivateKey = nonEmptyString(obj.sshPrivateKey);
+  const bootVolumeSizeInGBs = Number(obj.bootVolumeSizeInGBs);
+  const createdAt = Number(obj.createdAt);
+  const rawPatchSources = obj.pendingPatchSources;
+  const patchSourcesValid =
+    rawPatchSources === undefined ||
+    (Array.isArray(rawPatchSources) &&
+      rawPatchSources.every((item) => typeof item === 'string' && VALID_PENDING_PATCH_SOURCES.has(item.trim())));
+  const normalizedPatchSources: PendingPatchSource[] = Array.isArray(rawPatchSources)
+    ? rawPatchSources.map((item) => String(item).trim() as PendingPatchSource)
+    : [];
+  const sshProjectionMissing = normalizedPatchSources.includes('sshKeyPair') && !sshPrivateKey;
+
+  if (
+    !intentId ||
+    !region ||
+    !tenancy ||
+    !compartmentId ||
+    !availabilityDomain ||
+    !displayName ||
+    !shape ||
+    !imageId ||
+    !subnetId ||
+    !sshUsername ||
+    !sshPublicKey ||
+    !Number.isFinite(bootVolumeSizeInGBs) ||
+    bootVolumeSizeInGBs <= 0 ||
+    !Number.isFinite(createdAt) ||
+    createdAt <= 0 ||
+    !patchSourcesValid ||
+    sshProjectionMissing
+  ) {
+    throw new AmError(
+      'MALFORMED_PENDING_LAUNCH',
+      '检测到缺失关键字段的待确认开机记录，已保留原状并停止；请先在 Oracle 控制台核实实例后再决定是否重置',
+    );
+  }
+
+  return {
+    intentId,
+    createdAt,
+    region,
+    tenancy,
+    compartmentId,
+    availabilityDomain,
+    displayName,
+    shape,
+    ...(typeof obj.ocpus === 'number' && Number.isFinite(obj.ocpus) ? { ocpus: obj.ocpus } : {}),
+    ...(typeof obj.memoryInGBs === 'number' && Number.isFinite(obj.memoryInGBs) ? { memoryInGBs: obj.memoryInGBs } : {}),
+    bootVolumeSizeInGBs,
+    imageId,
+    ...(nonEmptyString(obj.imageName) ? { imageName: nonEmptyString(obj.imageName) } : {}),
+    subnetId,
+    sshUsername,
+    sshPublicKey,
+    ...(nonEmptyString(obj.sshPrivateKey) ? { sshPrivateKey: String(obj.sshPrivateKey) } : {}),
+    pendingPatchSources: normalizedPatchSources,
+  };
 }
 
 export function readLaunchedInstanceRecord(pd: Record<string, unknown> | undefined | null): LaunchedInstanceRecord | null {
@@ -461,18 +585,62 @@ function exportLaunchedInstanceInfo(record: LaunchedInstanceRecord): string {
 export function executeLaunchInitialize(task: TaskLike): NodeOutcome {
   clearRuntimeResources();
 
-  const existing = readLaunchedInstanceRecord(persistentDataGet());
+  const pd = persistentDataGet();
+  const pending = readPendingLaunchRecord(pd);
+  if (pending) {
+    const input = validateLaunchInput(task);
+    ensureSameLaunchSource(input.credentials, pending.region, pending.tenancy, pending.compartmentId, '待确认开机记录');
+    runtimeLog(
+      'info',
+      `检测到待确认开机记录（intent=${pending.intentId}，区域=${pending.region}，AD=${pending.availabilityDomain}），将跳过资源探测并只读对账，绝不重发创建。`,
+    );
+    return outcomeComplete();
+  }
+
+  const existing = readLaunchedInstanceRecord(pd);
   if (existing) {
+    const hasPendingIp = Boolean(existing.pendingPublicIpLookup);
+    const hasPendingPatch = Boolean(existing.pendingPatchSources && existing.pendingPatchSources.length > 0);
+    if (!hasPendingIp && !hasPendingPatch) {
+      stateSet(RUNTIME_STATE_LAUNCH_ALREADY_DONE, 'true');
+      const specText =
+        existing.ocpus && existing.memoryInGBs ? ` (${existing.ocpus}C/${existing.memoryInGBs}G)` : '';
+      const ipText = existing.publicIp ? `，公网IP: ${existing.publicIp}` : '';
+      const summary = `已存在本地开机记录，跳过远端开机：实例=${existing.instanceId}，机型=${existing.shape}${specText}，区域=${existing.region}，AD=${existing.availabilityDomain}${ipText}`;
+      runtimeLog('info', summary);
+      exportLaunchedInstanceInfo(existing);
+      return outcomeSignal(
+        SIGNAL_ALREADY_LAUNCHED,
+        { instanceId: existing.instanceId, publicIp: existing.publicIp ?? '' },
+        { resultCode: RESULT_CODE_ALREADY_LAUNCHED, resultMessage: summary },
+      );
+    }
+
+    if (hasPendingIp) {
+      const input = validateLaunchInput(task);
+      const srcRegion = nonEmptyString(existing.region).toLowerCase();
+      const srcTenancy = nonEmptyString(existing.tenancy);
+      const srcCompartment = nonEmptyString(existing.compartmentId);
+      if (!srcRegion || !srcTenancy || !srcCompartment) {
+        throw new AmError(
+          'LAUNCH_RECOVERY_SOURCE_MISSING',
+          '成功开机记录仍有公网 IP 查询待办，但缺少来源 region/tenancy/compartmentId，已保留待办并停止',
+        );
+      }
+      ensureSameLaunchSource(input.credentials, srcRegion, srcTenancy, srcCompartment, '待补查公网 IP 记录');
+      runtimeLog('info', `检测到已完成开机但公网 IP 尚未补查（实例=${existing.instanceId}），将按本轮代理只读补查并补写设置。`);
+      return outcomeComplete();
+    }
+
+    // Only config patch backfill remains: pure local operation, zero proxy acquisition needed.
+    const completed = finishLaunchedInstanceRecord(existing, undefined, undefined);
     stateSet(RUNTIME_STATE_LAUNCH_ALREADY_DONE, 'true');
-    const specText =
-      existing.ocpus && existing.memoryInGBs ? ` (${existing.ocpus}C/${existing.memoryInGBs}G)` : '';
-    const ipText = existing.publicIp ? `，公网IP: ${existing.publicIp}` : '';
-    const summary = `已存在本地开机记录，跳过远端开机：实例=${existing.instanceId}，机型=${existing.shape}${specText}，区域=${existing.region}，AD=${existing.availabilityDomain}${ipText}`;
+    const summary = `已存在本地开机记录并完成待补配置写入，跳过远端开机：实例=${completed.instanceId}`;
     runtimeLog('info', summary);
-    exportLaunchedInstanceInfo(existing);
+    exportLaunchedInstanceInfo(completed);
     return outcomeSignal(
       SIGNAL_ALREADY_LAUNCHED,
-      { instanceId: existing.instanceId, publicIp: existing.publicIp ?? '' },
+      { instanceId: completed.instanceId, publicIp: completed.publicIp ?? '' },
       { resultCode: RESULT_CODE_ALREADY_LAUNCHED, resultMessage: summary },
     );
   }
@@ -690,9 +858,14 @@ function discoverAndCacheLaunchResources(
 }
 
 export function executeLaunchDiscoverResources(task: TaskLike): NodeOutcome {
+  const pd = persistentDataGet();
+  if (readPendingLaunchRecord(pd) || readLaunchedInstanceRecord(pd)) {
+    runtimeLog('info', '当前处于开机恢复或已开机补查阶段，跳过资源探测。');
+    return outcomeComplete();
+  }
   const input = validateLaunchInput(task);
   const fingerprint = computeLaunchResourceFingerprint(input);
-  const cached = readCachedLaunchResources(persistentDataGet());
+  const cached = readCachedLaunchResources(pd);
   if (cached && cached.fingerprint === fingerprint) {
     saveLaunchResources({ ...cached, fromCache: true });
     runtimeLog(
@@ -772,11 +945,61 @@ function tryFetchInstancePublicIp(
   return '';
 }
 
+function ensureSameLaunchSource(
+  credentials: OciCredentials,
+  expectedRegion: string,
+  expectedTenancy: string,
+  expectedCompartmentId: string,
+  label: string,
+): void {
+  if (
+    credentials.region.toLowerCase() !== expectedRegion.toLowerCase() ||
+    credentials.tenancy !== expectedTenancy ||
+    credentials.compartmentId !== expectedCompartmentId
+  ) {
+    throw new AmError(
+      'LAUNCH_SOURCE_MISMATCH',
+      `${label}与当前 OCI 来源（region/tenancy/compartmentId）不一致，已保留状态并停止`,
+    );
+  }
+}
+
+function readNextPageHeader(headers: Record<string, string[]> | undefined): string {
+  if (!headers) return '';
+  for (const [key, values] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'opc-next-page') {
+      const first = Array.isArray(values) ? values[0] : '';
+      return String(first ?? '').trim();
+    }
+  }
+  return '';
+}
+
+function isDefiniteLaunchRejection(err: unknown): boolean {
+  if (!(err instanceof OciApiError) || !err.ociCode) {
+    return false;
+  }
+  if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404) {
+    return true;
+  }
+  if (
+    err.status === 500 &&
+    err.ociCode === 'InternalError' &&
+    (err.ociMessage === 'Out of host capacity' || err.ociMessage === 'Out of host capacity.')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isAbortAllAdsError(err: OciApiError): boolean {
-  return err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404;
+  return Boolean(err.ociCode) && (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404);
 }
 
 export function isCachedResourceError(err: OciApiError): boolean {
+  if (!err.ociCode) {
+    return false;
+  }
   if (err.status === 404) {
     return true;
   }
@@ -785,7 +1008,7 @@ export function isCachedResourceError(err: OciApiError): boolean {
     if (code === 'limitexceeded' || code === 'quotaexceeded') {
       return false;
     }
-    const text = `${err.ociCode} ${err.message}`.toLowerCase();
+    const text = `${err.ociCode} ${err.ociMessage}`.toLowerCase();
     return (
       code === 'relatedresourcenotauthorizedornotfound' ||
       /\b(subnet|image|availability\s*domain|vnic|source)\b/.test(text)
@@ -794,8 +1017,209 @@ export function isCachedResourceError(err: OciApiError): boolean {
   return false;
 }
 
+interface OciListedInstanceItem extends OciInstanceResponse {
+  compartmentId?: string;
+  freeformTags?: Record<string, unknown>;
+}
+
+function reconcilePendingLaunch(
+  credentials: OciCredentials,
+  pending: PendingLaunchRecord,
+  proxy: ProxyBinding | undefined,
+): OciInstanceResponse {
+  ensureSameLaunchSource(credentials, pending.region, pending.tenancy, pending.compartmentId, '待确认开机记录');
+
+  const seenPages = new Set<string>();
+  let page = '';
+  const matches: OciInstanceResponse[] = [];
+
+  for (;;) {
+    const query =
+      `/20160918/instances?compartmentId=${encodeURIComponent(pending.compartmentId)}` +
+      (page ? `&page=${encodeURIComponent(page)}` : '');
+    const resp = ociRequest<OciListedInstanceItem[]>({
+      credentials,
+      method: 'GET',
+      service: 'iaas',
+      path: query,
+      proxy,
+    });
+    if (!Array.isArray(resp.data)) {
+      throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账列表响应不是数组，已保留待确认记录并停止');
+    }
+    for (const item of resp.data) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账列表包含损坏条目，已保留待确认记录并停止');
+      }
+      const tagValue =
+        item.freeformTags && typeof item.freeformTags === 'object' && !Array.isArray(item.freeformTags)
+          ? item.freeformTags[LAUNCH_INTENT_TAG_KEY]
+          : undefined;
+      if (tagValue !== pending.intentId) continue;
+      const itemCompartment = nonEmptyString(item.compartmentId);
+      if (itemCompartment !== pending.compartmentId) {
+        throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账命中标签但 compartmentId 缺失或不一致，已保留待确认记录并停止');
+      }
+      const itemAd = nonEmptyString(item.availabilityDomain);
+      if (itemAd !== pending.availabilityDomain) {
+        throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账命中标签但 availabilityDomain 缺失或不一致，已保留待确认记录并停止');
+      }
+      const id = nonEmptyString(item.id);
+      if (!id) {
+        throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账命中标签但实例 ID 缺失或无效，已保留待确认记录并停止');
+      }
+      matches.push(item);
+    }
+    const nextPage = readNextPageHeader(resp.headers);
+    if (!nextPage) {
+      break;
+    }
+    if (seenPages.has(nextPage) || nextPage === page) {
+      throw new AmError('PENDING_LAUNCH_RECONCILE_BAD_PAGE', '对账分页返回重复页码，已保留待确认记录并停止');
+    }
+    seenPages.add(nextPage);
+    page = nextPage;
+  }
+
+  if (matches.length === 0) {
+    throw new AmError(
+      'PENDING_LAUNCH_NOT_FOUND',
+      `未查到匹配 intent=${pending.intentId} 的实例，已保留待确认记录并停止（绝不重发创建）`,
+    );
+  }
+  if (matches.length > 1) {
+    throw new AmError(
+      'PENDING_LAUNCH_AMBIGUOUS',
+      `查到 ${matches.length} 个匹配 intent=${pending.intentId} 的实例，已保留待确认记录并停止`,
+    );
+  }
+  return matches[0];
+}
+
+function commitLaunchedRecordFromPending(
+  pending: PendingLaunchRecord,
+  created: OciInstanceResponse,
+): LaunchedInstanceRecord {
+  const instanceId = nonEmptyString(created.id);
+  if (!instanceId) {
+    throw new AmError('EMPTY_INSTANCE_RESPONSE', 'Oracle 开机接口返回成功但缺少有效实例 ID');
+  }
+  const record: LaunchedInstanceRecord = {
+    launched: true,
+    instanceId,
+    displayName: nonEmptyString(created.displayName) || pending.displayName,
+    region: pending.region,
+    availabilityDomain: nonEmptyString(created.availabilityDomain) || pending.availabilityDomain,
+    shape: pending.shape,
+    ...(pending.ocpus !== undefined ? { ocpus: pending.ocpus } : {}),
+    ...(pending.memoryInGBs !== undefined ? { memoryInGBs: pending.memoryInGBs } : {}),
+    bootVolumeSizeInGBs: pending.bootVolumeSizeInGBs,
+    imageId: pending.imageId,
+    ...(pending.imageName ? { imageName: pending.imageName } : {}),
+    subnetId: pending.subnetId,
+    sshUsername: pending.sshUsername,
+    sshPublicKey: pending.sshPublicKey,
+    ...(pending.sshPrivateKey ? { sshPrivateKey: pending.sshPrivateKey } : {}),
+    launchedAt: runtimeNow().unixMs,
+    ...(pending.pendingPatchSources.length > 0 ? { pendingPatchSources: [...pending.pendingPatchSources] } : {}),
+    pendingPublicIpLookup: true,
+    tenancy: pending.tenancy,
+    compartmentId: pending.compartmentId,
+  };
+  persistentDataUpdate({
+    set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: record },
+    delete: [PERSISTENT_KEY_PENDING_LAUNCH],
+  });
+  return record;
+}
+
+function buildPendingPatchGroups(record: LaunchedInstanceRecord): Array<Record<string, unknown>> {
+  const rawSources = record.pendingPatchSources ?? [];
+  const sources = new Set<PendingPatchSource>();
+  for (const src of rawSources) {
+    if (!VALID_PENDING_PATCH_SOURCES.has(src)) {
+      throw new AmError('MALFORMED_LAUNCH_RECOVERY', '成功开机记录包含未知待补字段来源，已保留待办并停止');
+    }
+    sources.add(src);
+  }
+  const groups: Array<Record<string, unknown>> = [];
+  if (sources.has('availabilityDomain')) {
+    if (!nonEmptyString(record.availabilityDomain)) {
+      throw new AmError('MALFORMED_LAUNCH_RECOVERY', '待补 availabilityDomain 缺少有效值，已保留待办并停止');
+    }
+    groups.push({ [MODULE_SETTING_LAUNCH_AD]: record.availabilityDomain });
+  }
+  if (sources.has('subnetId')) {
+    if (!nonEmptyString(record.subnetId)) {
+      throw new AmError('MALFORMED_LAUNCH_RECOVERY', '待补 subnetId 缺少有效值，已保留待办并停止');
+    }
+    groups.push({ [MODULE_SETTING_LAUNCH_SUBNET_ID]: record.subnetId });
+  }
+  if (sources.has('imageId')) {
+    if (!nonEmptyString(record.imageId)) {
+      throw new AmError('MALFORMED_LAUNCH_RECOVERY', '待补 imageId 缺少有效值，已保留待办并停止');
+    }
+    groups.push({ [MODULE_SETTING_LAUNCH_IMAGE_ID]: record.imageId });
+  }
+  if (sources.has('sshKeyPair')) {
+    if (!nonEmptyString(record.sshPublicKey) || !nonEmptyString(record.sshPrivateKey)) {
+      throw new AmError('MALFORMED_LAUNCH_RECOVERY', '待补 sshKeyPair 缺少完整密钥对，已保留待办并停止');
+    }
+    groups.push({
+      [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: record.sshPublicKey,
+      [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: record.sshPrivateKey,
+    });
+  }
+  return groups;
+}
+
+function finishLaunchedInstanceRecord(
+  initial: LaunchedInstanceRecord,
+  credentials: OciCredentials | undefined,
+  proxy: ProxyBinding | undefined,
+): LaunchedInstanceRecord {
+  let current: LaunchedInstanceRecord = { ...initial };
+
+  if (current.pendingPublicIpLookup) {
+    const srcRegion = nonEmptyString(current.region).toLowerCase();
+    const srcTenancy = nonEmptyString(current.tenancy);
+    const srcCompartment = nonEmptyString(current.compartmentId);
+    if (!credentials || !srcRegion || !srcTenancy || !srcCompartment) {
+      throw new AmError(
+        'LAUNCH_RECOVERY_SOURCE_MISSING',
+        '成功开机记录仍有公网 IP 查询待办，但缺少来源 region/tenancy/compartmentId，已保留待办并停止',
+      );
+    }
+    ensureSameLaunchSource(credentials, srcRegion, srcTenancy, srcCompartment, '待补查公网 IP 记录');
+    const publicIp = tryFetchInstancePublicIp(credentials, current.instanceId, proxy);
+    const next: LaunchedInstanceRecord = { ...current };
+    if (publicIp) {
+      next.publicIp = publicIp;
+    }
+    delete next.pendingPublicIpLookup;
+    delete next.tenancy;
+    delete next.compartmentId;
+    persistentDataUpdate({ set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: next } });
+    current = next;
+  }
+
+  if (current.pendingPatchSources && current.pendingPatchSources.length > 0) {
+    const fillIfEmpty = buildPendingPatchGroups(current);
+    if (fillIfEmpty.length > 0) {
+      runtimePatchModuleSettings({ fillIfEmpty });
+    }
+    const next: LaunchedInstanceRecord = { ...current };
+    delete next.pendingPatchSources;
+    persistentDataUpdate({ set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: next } });
+    current = next;
+  }
+
+  return current;
+}
+
 interface LaunchAttemptResult {
   created: OciInstanceResponse | null;
+  pending: PendingLaunchRecord | null;
   chosenAd: string;
   adErrors: string[];
   resourceError?: OciApiError;
@@ -805,9 +1229,12 @@ function tryLaunchAcrossAds(
   input: ValidatedLaunchInput,
   resources: CachedLaunchResources,
   sshPublicKey: string,
+  sshPrivateKey: string,
+  pendingPatchSources: PendingPatchSource[],
   proxy: ProxyBinding | undefined,
 ): LaunchAttemptResult {
   let created: OciInstanceResponse | null = null;
+  let matchedPending: PendingLaunchRecord | null = null;
   let chosenAd = '';
   const adErrors: string[] = [];
   const ads = resources.availabilityDomains;
@@ -815,6 +1242,29 @@ function tryLaunchAcrossAds(
 
   for (let i = 0; i < ads.length; i += 1) {
     const ad = ads[i];
+    const intentId = randomHex(16);
+    const pending: PendingLaunchRecord = {
+      intentId,
+      createdAt: runtimeNow().unixMs,
+      region: input.credentials.region.toLowerCase(),
+      tenancy: input.credentials.tenancy,
+      compartmentId: input.credentials.compartmentId,
+      availabilityDomain: ad,
+      displayName: input.displayName,
+      shape: input.shape,
+      ...(input.shapeType === LAUNCH_SHAPE_TYPE_ARM
+        ? { ocpus: input.ocpus, memoryInGBs: input.memoryInGBs }
+        : {}),
+      bootVolumeSizeInGBs: input.bootVolumeSizeInGBs,
+      imageId: resources.imageId,
+      ...(resources.imageName ? { imageName: resources.imageName } : {}),
+      subnetId: resources.subnetId,
+      sshUsername: input.osPreset.sshUsername,
+      sshPublicKey,
+      ...(sshPrivateKey ? { sshPrivateKey } : {}),
+      pendingPatchSources: [...pendingPatchSources],
+    };
+
     const body: Record<string, unknown> = {
       compartmentId: input.credentials.compartmentId,
       availabilityDomain: ad,
@@ -832,6 +1282,9 @@ function tryLaunchAcrossAds(
       metadata: {
         ssh_authorized_keys: sshPublicKey,
       },
+      freeformTags: {
+        [LAUNCH_INTENT_TAG_KEY]: intentId,
+      },
     };
     if (input.shapeType === LAUNCH_SHAPE_TYPE_ARM) {
       body.shapeConfig = {
@@ -840,28 +1293,33 @@ function tryLaunchAcrossAds(
       };
     }
 
+    // Persist intent OUTSIDE the request catch block so write failures abort with zero POST.
+    persistentDataUpdate({ set: { [PERSISTENT_KEY_PENDING_LAUNCH]: pending } });
+
+    let resp: ReturnType<typeof ociRequest<OciInstanceResponse>>;
     try {
       runtimeLog('info', `正在尝试在可用区 ${ad} 创建 Oracle 实例（${input.shape}）...`);
-      const resp = ociRequest<OciInstanceResponse>({
+      resp = ociRequest<OciInstanceResponse>({
         credentials: input.credentials,
         method: 'POST',
         service: 'iaas',
         path: '/20160918/instances',
         body,
         proxy,
+        retryToken: intentId,
       });
-      if (!resp.data?.id) {
-        throw new AmError('EMPTY_INSTANCE_RESPONSE', 'Oracle 开机接口返回成功但缺少实例 ID');
-      }
-      created = resp.data;
-      chosenAd = String(resp.data.availabilityDomain ?? '').trim() || ad;
-      break;
     } catch (err) {
+      if (!isDefiniteLaunchRejection(err)) {
+        // Unknown outcome (network drop, unstructured 4xx, unknown 5xx, etc.): keep pending and stop immediately.
+        throw err;
+      }
+      // Definite rejection: clear pending BEFORE continuing or throwing; clear failure aborts immediately.
+      persistentDataUpdate({ delete: [PERSISTENT_KEY_PENDING_LAUNCH] });
       const msg = errorMessageOf(err);
       adErrors.push(`${ad}: ${msg}`);
       if (err instanceof OciApiError) {
         if (isCachedResourceError(err)) {
-          return { created: null, chosenAd: '', adErrors, resourceError: err };
+          return { created: null, pending: null, chosenAd: '', adErrors, resourceError: err };
         }
         if (isAbortAllAdsError(err)) {
           throw err;
@@ -879,19 +1337,79 @@ function tryLaunchAcrossAds(
           runtimeSleep(delayMs);
         }
       }
+      continue;
     }
+
+    const instanceId = nonEmptyString(resp.data?.id);
+    if (!instanceId) {
+      // 2xx with invalid JSON or missing/empty instance ID: keep pending and stop immediately.
+      throw new AmError('EMPTY_INSTANCE_RESPONSE', 'Oracle 开机接口返回成功但缺少有效实例 ID，已保留待确认记录');
+    }
+    created = resp.data;
+    matchedPending = pending;
+    chosenAd = nonEmptyString(resp.data?.availabilityDomain) || ad;
+    break;
   }
 
-  return { created, chosenAd, adErrors };
+  return { created, pending: matchedPending, chosenAd, adErrors };
+}
+
+function requireEffectiveProxyForManual(task: TaskLike, proxy: ProxyBinding | undefined): ProxyBinding | undefined {
+  const proxyCfg = (task.config?.proxy as Record<string, unknown> | undefined) ?? {};
+  const proxySource = configHelpers.getString(proxyCfg, 'source', 'none').toLowerCase() || 'none';
+  if (proxySource !== 'none' && !proxy?.enabled) {
+    throw new AmError('MISSING_PROXY', 'Oracle 开机未获取到当前有效代理');
+  }
+  return proxy;
 }
 
 export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
+  const pd = persistentDataGet();
+
+  // 1) Pending launch reconciliation takes top priority BEFORE any resource read, keygen, refresh, or POST.
+  const pending = readPendingLaunchRecord(pd);
+  if (pending) {
+    const input = validateLaunchInput(task);
+    const proxy = requireEffectiveProxyForManual(task, loadRuntimeProxy());
+    const matched = reconcilePendingLaunch(input.credentials, pending, proxy);
+    const committed = commitLaunchedRecordFromPending(pending, matched);
+    const finished = finishLaunchedInstanceRecord(committed, input.credentials, proxy);
+    stateSet(RUNTIME_STATE_LAUNCH_SUCCEEDED, 'true');
+    const summaryLine = exportLaunchedInstanceInfo(finished);
+    runtimeLog('info', summaryLine);
+    return outcomeComplete(
+      { instanceId: finished.instanceId, publicIp: finished.publicIp ?? '' },
+      { resultCode: 'success', resultMessage: summaryLine },
+    );
+  }
+
+  // 2) Existing launched record recovery (IP lookup / fillIfEmpty backfill / already done).
+  const existing = readLaunchedInstanceRecord(pd);
+  if (existing) {
+    let completed = existing;
+    if (existing.pendingPublicIpLookup) {
+      const input = validateLaunchInput(task);
+      const proxy = requireEffectiveProxyForManual(task, loadRuntimeProxy());
+      completed = finishLaunchedInstanceRecord(existing, input.credentials, proxy);
+    } else if (existing.pendingPatchSources && existing.pendingPatchSources.length > 0) {
+      completed = finishLaunchedInstanceRecord(existing, undefined, undefined);
+    }
+    stateSet(RUNTIME_STATE_LAUNCH_ALREADY_DONE, 'true');
+    const summaryLine = exportLaunchedInstanceInfo(completed);
+    runtimeLog('info', summaryLine);
+    return outcomeComplete(
+      { instanceId: completed.instanceId, publicIp: completed.publicIp ?? '' },
+      { resultCode: RESULT_CODE_ALREADY_LAUNCHED, resultMessage: summaryLine },
+    );
+  }
+
+  // 3) Fresh launch attempt.
   const input = validateLaunchInput(task);
   let resources = loadLaunchResources();
   if (!resources || resources.availabilityDomains.length === 0 || !resources.subnetId || !resources.imageId) {
     throw new AmError('MISSING_LAUNCH_RESOURCES', 'Oracle 开机资源尚未初始化');
   }
-  const proxy = loadRuntimeProxy();
+  const proxy = requireEffectiveProxyForManual(task, loadRuntimeProxy());
 
   let sshPublicKey = input.sshPublicKey;
   let generatedPrivateKey = '';
@@ -901,7 +1419,13 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
     generatedPrivateKey = generated.privateKey;
   }
 
-  let attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, proxy);
+  const pendingPatchSources: PendingPatchSource[] = [];
+  if (!input.manualAd) pendingPatchSources.push('availabilityDomain');
+  if (!input.manualSubnetId) pendingPatchSources.push('subnetId');
+  if (!input.manualImageId) pendingPatchSources.push('imageId');
+  if (!input.sshPublicKey && generatedPrivateKey) pendingPatchSources.push('sshKeyPair');
+
+  let attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, generatedPrivateKey, pendingPatchSources, proxy);
 
   if (attempt.resourceError) {
     const err = attempt.resourceError;
@@ -911,7 +1435,6 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
     }
     const now = runtimeNow().unixMs;
     if (!resources.fromCache) {
-      // 本轮刚新鲜探测的资源本身报错：记录冷却时间避免后续定时任务每分钟反复刷探测接口
       const cooled: CachedLaunchResources = {
         fingerprint: resources.fingerprint,
         availabilityDomains: resources.availabilityDomains,
@@ -931,7 +1454,6 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
       );
     }
 
-    // 仅在命中本地缓存且不在冷却期内时，允许至多重新探测 1 次
     runtimeLog('warn', `使用缓存资源开机报资源错误（${err.message}），正在重新探测一次 Oracle 资源...`);
     const refreshed = discoverAndCacheLaunchResources(input, resources.fingerprint, proxy, now);
     if (launchResourcesEqual(resources, refreshed)) {
@@ -946,72 +1468,27 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
       `检测到 Oracle 资源已变化，使用新资源重试一次开机：AD=${refreshed.availabilityDomains.join(', ')}，子网=${refreshed.subnetId}，镜像=${refreshed.imageName || refreshed.imageId}`,
     );
     resources = { ...refreshed, fromCache: false };
-    attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, proxy);
+    attempt = tryLaunchAcrossAds(input, resources, sshPublicKey, generatedPrivateKey, pendingPatchSources, proxy);
     if (attempt.resourceError) {
       throw attempt.resourceError;
     }
   }
 
-  const { created, chosenAd, adErrors } = attempt;
-  if (!created?.id) {
+  const { created, pending: createdPending, adErrors } = attempt;
+  if (!created?.id || !createdPending) {
     throw new AmError('LAUNCH_FAILED', `本次开机未成功：${adErrors.join(' | ')}`);
   }
 
-  const instanceId = String(created.id).trim();
-  const displayName = String(created.displayName ?? '').trim() || input.displayName;
-  const publicIp = tryFetchInstancePublicIp(input.credentials, instanceId, proxy);
-  const launchedAt = runtimeNow().unixMs;
-
-  const record: LaunchedInstanceRecord = {
-    launched: true,
-    instanceId,
-    displayName,
-    region: input.credentials.region,
-    availabilityDomain: chosenAd,
-    shape: input.shape,
-    ...(input.shapeType === LAUNCH_SHAPE_TYPE_ARM
-      ? { ocpus: input.ocpus, memoryInGBs: input.memoryInGBs }
-      : {}),
-    bootVolumeSizeInGBs: input.bootVolumeSizeInGBs,
-    ...(publicIp ? { publicIp } : {}),
-    imageId: resources.imageId,
-    ...(resources.imageName ? { imageName: resources.imageName } : {}),
-    subnetId: resources.subnetId,
-    sshUsername: input.osPreset.sshUsername,
-    sshPublicKey,
-    ...(generatedPrivateKey ? { sshPrivateKey: generatedPrivateKey } : {}),
-    launchedAt,
-  };
-
-  persistentDataUpdate({ set: { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: record } });
+  // Persist launched record and clear pending atomically BEFORE any IP lookup, export, or settings patch.
+  const committed = commitLaunchedRecordFromPending(createdPending, created);
+  const finished = finishLaunchedInstanceRecord(committed, input.credentials, proxy);
   stateSet(RUNTIME_STATE_LAUNCH_SUCCEEDED, 'true');
 
-  // 仅在开机成功后将自动探测/生成的资源回灌到当前任务设置（仅回灌原表单留空项）
-  const settingsPatch: Record<string, unknown> = {};
-  if (!input.manualAd && chosenAd) {
-    settingsPatch[MODULE_SETTING_LAUNCH_AD] = chosenAd;
-  }
-  if (!input.manualSubnetId && resources.subnetId) {
-    settingsPatch[MODULE_SETTING_LAUNCH_SUBNET_ID] = resources.subnetId;
-  }
-  if (!input.manualImageId && resources.imageId) {
-    settingsPatch[MODULE_SETTING_LAUNCH_IMAGE_ID] = resources.imageId;
-  }
-  if (!input.sshPublicKey && sshPublicKey) {
-    settingsPatch[MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY] = sshPublicKey;
-  }
-  if (generatedPrivateKey) {
-    settingsPatch[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY] = generatedPrivateKey;
-  }
-  if (Object.keys(settingsPatch).length > 0) {
-    runtimePatchModuleSettings({ set: settingsPatch });
-  }
-
-  const summaryLine = exportLaunchedInstanceInfo(record);
+  const summaryLine = exportLaunchedInstanceInfo(finished);
   runtimeLog('info', summaryLine);
 
   return outcomeComplete(
-    { instanceId, publicIp },
+    { instanceId: finished.instanceId, publicIp: finished.publicIp ?? '' },
     { resultCode: 'success', resultMessage: summaryLine },
   );
 }
@@ -1070,14 +1547,14 @@ export function executeLaunchComplete(task: TaskLike): NodeOutcome {
     const cleanupMessage = cleanupErrors.join('; ');
     return outcomeFailed(failure ? `${failure}; ${cleanupMessage}` : cleanupMessage);
   }
+  if (failure) {
+    return outcomeComplete(undefined, { resultCode: 'failure', resultMessage: failure });
+  }
   if (alreadyDone) {
     return outcomeComplete(undefined, {
       resultCode: RESULT_CODE_ALREADY_LAUNCHED,
       resultMessage: '已存在本地开机记录，跳过远端开机',
     });
-  }
-  if (failure) {
-    return outcomeComplete(undefined, { resultCode: 'failure', resultMessage: failure });
   }
   return outcomeComplete(undefined, { resultCode: 'success', resultMessage: 'Oracle 实例开机成功' });
 }
@@ -1085,6 +1562,9 @@ export function executeLaunchComplete(task: TaskLike): NodeOutcome {
 export function resetLaunchTaskState(): Record<string, unknown> {
   const pd = persistentDataGet();
   const toDelete: string[] = [];
+  if (PERSISTENT_KEY_PENDING_LAUNCH in pd) {
+    toDelete.push(PERSISTENT_KEY_PENDING_LAUNCH);
+  }
   if (PERSISTENT_KEY_LAUNCHED_INSTANCE in pd) {
     toDelete.push(PERSISTENT_KEY_LAUNCHED_INSTANCE);
   }

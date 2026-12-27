@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { withMockAm, type MockHandlers } from '@am/sdk/testing';
+import { taskWebSessionKey } from '../src/workbench/helpers.ts';
+import {
+  handleIntakePushesUpdate,
+  handleIntakeSitesCheck,
+  handleIntakeSitesDelete,
+  handleIntakeSitesListWithState,
+  handleIntakeSitesSave,
+} from '../src/workbench/intake.ts';
+import { WORKBENCH_GROUP_NAME } from '../src/workbench/types.ts';
 import { parseHostBridgeMessage, resolveBridgeTimeoutMs } from '../ui/src/bridge.ts';
 import {
   familyStatusBadgeClass,
@@ -439,4 +449,792 @@ test('formatDefaultProxyOffHint covers user and admin states', () => {
     formatDefaultProxyOffHint(true, { available: false, applyToAdminWhenProxyOff: true }),
     '',
   );
+});
+
+test('taskWebSessionKey uses local parentTaskId/id and rejects syncUid-only identity', () => {
+  assert.equal(
+    taskWebSessionKey({ id: 'local_1', moduleId: 'google', config: {} }),
+    'google/task/local_1/profile',
+  );
+  assert.equal(
+    taskWebSessionKey({
+      id: 'local_1',
+      moduleId: 'google',
+      config: { runtime: { parentTaskId: 'parent_9' } },
+    }),
+    'google/task/parent_9/profile',
+  );
+  // Extra syncUid field at runtime must never be chosen over local id
+  const withSyncUid = { id: 'local_2', syncUid: 'sync_99', moduleId: 'google', config: {} } as unknown as Parameters<
+    typeof taskWebSessionKey
+  >[0];
+  assert.equal(taskWebSessionKey(withSyncUid), 'google/task/local_2/profile');
+  const syncOnly = { id: '', syncUid: 'sync_only', moduleId: 'google', config: {} } as unknown as Parameters<
+    typeof taskWebSessionKey
+  >[0];
+  assert.throws(() => taskWebSessionKey(syncOnly), /task identity is required/);
+});
+
+test('handleIntakeSitesListWithState uses taskSyncUid lookup, local key, real hasSession, and propagates errors', async () => {
+  function baseHandlers(opts: {
+    sites: Array<Record<string, unknown>>;
+    tasks: Array<Record<string, unknown>>;
+    snapshotError?: Error;
+    loadResult?: (key: string) => { found: boolean; snapshot?: Record<string, unknown> };
+    loadError?: Error;
+  }): {
+    handlers: MockHandlers;
+    loadedKeys: string[];
+    counters: { prepare: number; save: number; saveWithRemovedSites: number };
+  } {
+    const loadedKeys: string[] = [];
+    const counters = { prepare: 0, save: 0, saveWithRemovedSites: 0 };
+    const handlers: MockHandlers = {
+      'documents.list': (params) => {
+        const col = String((params as { collection?: string })?.collection ?? '');
+        if (col === 'intake_site_accounts') {
+          return opts.sites;
+        }
+        return [];
+      },
+      'documents.get': () => ({ exists: false, value: null }),
+      'state.get': () => ({ exists: false, value: null }),
+      'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+      'tasks.snapshot': () => {
+        if (opts.snapshotError) throw opts.snapshotError;
+        return { tasks: opts.tasks };
+      },
+      'webSession.load': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        loadedKeys.push(key);
+        if (opts.loadError) throw opts.loadError;
+        const res = opts.loadResult ? opts.loadResult(key) : { found: false };
+        return { key, found: res.found, snapshot: res.snapshot ?? {} };
+      },
+      'webSession.prepare': () => {
+        counters.prepare++;
+        return { found: false, snapshot: {} };
+      },
+      'webSession.save': () => {
+        counters.save++;
+        return {};
+      },
+      'webSession.saveWithRemovedSites': () => {
+        counters.saveWithRemovedSites++;
+        return {};
+      },
+    };
+    return { handlers, loadedKeys, counters };
+  }
+
+  const sampleSite = (overrides: Record<string, unknown> = {}) => ({
+    id: 'site_1',
+    name: 'Site 1',
+    username: 'u1',
+    enabled: true,
+    status: 'ready',
+    taskSyncUid: 'sync_1',
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...overrides,
+  });
+
+  // 1) taskSyncUid matches google task; loads local id key; synthetic session => hasSession true
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [{ id: 'local_1', syncUid: 'sync_1', moduleId: 'google', config: {} }],
+      loadResult: () => ({
+        found: true,
+        snapshot: { cookies: { 'https://example.com': [{ name: 'sid', value: 'v1' }] } },
+      }),
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesListWithState() as { items: Array<Record<string, unknown>> };
+      assert.equal(res.items.length, 1);
+      assert.equal(res.items[0].taskId, 'local_1');
+      assert.equal(res.items[0].taskSyncUid, 'sync_1');
+      assert.equal(res.items[0].hasSession, true);
+    });
+    assert.deepEqual(mock.loadedKeys, ['google/task/local_1/profile']);
+    assert.deepEqual(mock.counters, { prepare: 0, save: 0, saveWithRemovedSites: 0 });
+  }
+
+  // 2) Same syncUid in another module is ignored; no task match => hasSession false even when READY
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [{ id: 'other_1', syncUid: 'sync_1', moduleId: 'other_module', config: {} }],
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesListWithState() as { items: Array<Record<string, unknown>> };
+      assert.equal(res.items[0].taskId, undefined);
+      assert.equal(res.items[0].hasSession, false);
+    });
+    assert.deepEqual(mock.loadedKeys, []);
+    assert.deepEqual(mock.counters, { prepare: 0, save: 0, saveWithRemovedSites: 0 });
+  }
+
+  // 3) No matching task and READY => hasSession false
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite({ taskSyncUid: '' })],
+      tasks: [],
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesListWithState() as { items: Array<Record<string, unknown>> };
+      assert.equal(res.items[0].hasSession, false);
+    });
+    assert.deepEqual(mock.loadedKeys, []);
+  }
+
+  // 4) READY with missing profile (found: false) => hasSession false
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [{ id: 'local_2', syncUid: 'sync_1', moduleId: 'google', config: {} }],
+      loadResult: () => ({ found: false }),
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesListWithState() as { items: Array<Record<string, unknown>> };
+      assert.equal(res.items[0].hasSession, false);
+    });
+    assert.deepEqual(mock.loadedKeys, ['google/task/local_2/profile']);
+    assert.deepEqual(mock.counters, { prepare: 0, save: 0, saveWithRemovedSites: 0 });
+  }
+
+  // 5) Initial environment only (empty cookies/localStorage/sessionStorage) => hasSession false
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [{ id: 'local_3', syncUid: 'sync_1', moduleId: 'google', config: {} }],
+      loadResult: () => ({
+        found: true,
+        snapshot: { cookies: {}, localStorage: {}, sessionStorage: {} },
+      }),
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesListWithState() as { items: Array<Record<string, unknown>> };
+      assert.equal(res.items[0].hasSession, false);
+    });
+    assert.deepEqual(mock.loadedKeys, ['google/task/local_3/profile']);
+  }
+
+  // 6) Task list read error propagates (not swallowed)
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [],
+      snapshotError: new Error('synthetic task snapshot error'),
+    });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(() => handleIntakeSitesListWithState(), /synthetic task snapshot error/);
+    });
+  }
+
+  // 7) webSession.load error propagates (not swallowed)
+  {
+    const mock = baseHandlers({
+      sites: [sampleSite()],
+      tasks: [{ id: 'local_4', syncUid: 'sync_1', moduleId: 'google', config: {} }],
+      loadError: new Error('synthetic websession load error'),
+    });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(() => handleIntakeSitesListWithState(), /synthetic websession load error/);
+    });
+    assert.deepEqual(mock.counters, { prepare: 0, save: 0, saveWithRemovedSites: 0 });
+  }
+});
+
+test('R40 handleIntakeSitesDelete uses bound deleteWithTask and handles errors, missing, and replay', async () => {
+  function makeMock(opts: {
+    rawDoc: Record<string, unknown> | null;
+    tasks?: Array<Record<string, unknown>>;
+    snapshotError?: Error;
+    deleteResult?: boolean;
+    deleteError?: Error;
+  }) {
+    const stateMap = new Map<string, unknown>();
+    const deletedStateKeys: string[] = [];
+    const deleteCalls: Array<Record<string, unknown>> = [];
+    const logPuts: Array<Record<string, unknown>> = [];
+    let legacyWebSessionDeletes = 0;
+    let legacyTaskDeletes = 0;
+    let legacyDocDeletes = 0;
+    let tokenSeq = 0;
+
+    const handlers: MockHandlers = {
+      'crypto.randomBytes': () => ({
+        data: `tok${++tokenSeq}`.padEnd(32, '0'),
+        encoding: 'hex',
+        size: 16,
+      }),
+      'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+      'state.get': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        if (!stateMap.has(key)) return { exists: false, value: null };
+        return { exists: true, value: stateMap.get(key) };
+      },
+      'state.cas': (params) => {
+        const p = (params ?? {}) as { key: string; expected?: unknown; next: unknown };
+        const hasKey = stateMap.has(p.key);
+        const cur = hasKey ? stateMap.get(p.key) : undefined;
+        if (JSON.stringify(cur) !== JSON.stringify(p.expected)) {
+          return { swapped: false };
+        }
+        stateMap.set(p.key, p.next);
+        return { swapped: true };
+      },
+      'state.delete': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        deletedStateKeys.push(key);
+        const existed = stateMap.delete(key);
+        return { deleted: existed };
+      },
+      'documents.get': (params) => {
+        const p = (params ?? {}) as { collection?: string; key?: string };
+        if (p.collection === 'intake_site_accounts' && opts.rawDoc) {
+          return { exists: true, value: opts.rawDoc };
+        }
+        return { exists: false, value: null };
+      },
+      'documents.list': () => [],
+      'documents.put': (params) => {
+        const p = (params ?? {}) as { collection?: string; key?: string; value?: unknown };
+        if (p.collection === 'operation_logs') {
+          logPuts.push(p as Record<string, unknown>);
+        }
+        return { moduleId: 'google', collection: p.collection ?? '', docKey: p.key ?? '', valueJson: '{}', updatedAt: 1 };
+      },
+      'documents.delete': () => {
+        legacyDocDeletes++;
+        return { deleted: true };
+      },
+      'documents.deleteWithTask': (params) => {
+        deleteCalls.push(params as Record<string, unknown>);
+        if (opts.deleteError) throw opts.deleteError;
+        return { deleted: opts.deleteResult ?? true };
+      },
+      'tasks.snapshot': () => {
+        if (opts.snapshotError) throw opts.snapshotError;
+        return { tasks: opts.tasks ?? [] };
+      },
+      'tasks.deleteTask': () => {
+        legacyTaskDeletes++;
+        return { deleted: true };
+      },
+      'webSession.delete': () => {
+        legacyWebSessionDeletes++;
+        return { deleted: true };
+      },
+    };
+    return {
+      handlers,
+      deleteCalls,
+      deletedStateKeys,
+      logPuts,
+      getLegacyCounts: () => ({ legacyWebSessionDeletes, legacyTaskDeletes, legacyDocDeletes }),
+    };
+  }
+
+  const rawSite = (overrides: Record<string, unknown> = {}) => ({
+    id: 'site_r40',
+    name: 'Synthetic Disabled',
+    username: 'u_old',
+    password: 'pw',
+    enabled: false,
+    taskSyncUid: 'sync_r40',
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...overrides,
+  });
+
+  // 1) Task query failure propagates without calling deleteWithTask
+  {
+    const mock = makeMock({ rawDoc: rawSite(), snapshotError: new Error('task snapshot failed') });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(() => handleIntakeSitesDelete({ id: 'site_r40' }), /task snapshot failed/);
+    });
+    assert.equal(mock.deleteCalls.length, 0);
+    assert.equal(mock.logPuts.length, 0);
+  }
+
+  // 2) Active task / busy lease error propagates without clearing check/cooldown state or logging success
+  for (const errMsg of ['task is running', 'task profile lease is busy']) {
+    const mock = makeMock({
+      rawDoc: rawSite(),
+      tasks: [{ id: 't_1', syncUid: 'sync_r40', moduleId: 'google', config: {} }],
+      deleteError: new Error(errMsg),
+    });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(() => handleIntakeSitesDelete({ id: 'site_r40' }), new RegExp(errMsg));
+    });
+    assert.equal(mock.deleteCalls.length, 1);
+    assert.equal(mock.deletedStateKeys.includes('intake:site_check_at:site_r40'), false);
+    assert.equal(mock.logPuts.length, 0);
+    assert.deepEqual(mock.getLegacyCounts(), { legacyWebSessionDeletes: 0, legacyTaskDeletes: 0, legacyDocDeletes: 0 });
+  }
+
+  // 3) deleteWithTask returning false on existing doc throws and does not clear state
+  {
+    const mock = makeMock({
+      rawDoc: rawSite(),
+      tasks: [{ id: 't_1', syncUid: 'sync_r40', moduleId: 'google', config: {} }],
+      deleteResult: false,
+    });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(() => handleIntakeSitesDelete({ id: 'site_r40' }), /删除未生效/);
+    });
+    assert.equal(mock.deletedStateKeys.includes('intake:site_check_at:site_r40'), false);
+    assert.equal(mock.logPuts.length, 0);
+  }
+
+  // 4) Unbound doc (no taskSyncUid, no legacy task) passes empty taskId and syncUid, preserves raw expected without injected defaults
+  {
+    const rawUnbound = { id: 'site_r40', name: 'Unbound', username: 'u', password: 'pw', enabled: false };
+    const mock = makeMock({ rawDoc: rawUnbound, tasks: [], deleteResult: true });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesDelete({ id: 'site_r40' });
+      assert.deepEqual(res, { ok: true, deleted: true });
+    });
+    assert.equal(mock.deleteCalls.length, 1);
+    assert.deepEqual(mock.deleteCalls[0], {
+      collection: 'intake_site_accounts',
+      key: 'site_r40',
+      expected: rawUnbound,
+      taskId: '',
+      expectedTaskSyncUid: '',
+    });
+    assert.equal(mock.deletedStateKeys.includes('intake:site_check_at:site_r40'), true);
+    assert.equal(mock.logPuts.length, 1);
+  }
+
+  // 5) Legacy binding (no taskSyncUid, matched via persistentData.intakeSiteId)
+  {
+    const rawLegacy = { id: 'site_r40', name: 'Legacy', username: 'u', password: 'pw', enabled: false };
+    const mock = makeMock({
+      rawDoc: rawLegacy,
+      tasks: [{ id: 'legacy_t1', syncUid: 'legacy_sync_1', moduleId: 'google', config: {}, persistentData: { intakeSiteId: 'site_r40' } }],
+      deleteResult: true,
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesDelete({ id: 'site_r40' });
+      assert.deepEqual(res, { ok: true, deleted: true });
+    });
+    assert.equal(mock.deleteCalls[0].taskId, 'legacy_t1');
+    assert.equal(mock.deleteCalls[0].expectedTaskSyncUid, 'legacy_sync_1');
+  }
+
+  // 6) Already deleted doc replays deleteWithTask with expected=null (success and failure)
+  {
+    const mockOk = makeMock({ rawDoc: null, deleteResult: false });
+    await withMockAm(mockOk.handlers, () => {
+      const res = handleIntakeSitesDelete({ id: 'site_r40' });
+      assert.deepEqual(res, { ok: true, deleted: false });
+    });
+    assert.deepEqual(mockOk.deleteCalls[0], {
+      collection: 'intake_site_accounts',
+      key: 'site_r40',
+      expected: null,
+      taskId: '',
+      expectedTaskSyncUid: '',
+    });
+    assert.equal(mockOk.deletedStateKeys.includes('intake:site_check_at:site_r40'), true);
+    assert.equal(mockOk.logPuts.length, 1);
+
+    const mockFail = makeMock({ rawDoc: null, deleteError: new Error('pending task log cleanup failed') });
+    await withMockAm(mockFail.handlers, () => {
+      assert.throws(() => handleIntakeSitesDelete({ id: 'site_r40' }), /pending task log cleanup failed/);
+    });
+    assert.equal(mockFail.deletedStateKeys.includes('intake:site_check_at:site_r40'), false);
+    assert.equal(mockFail.logPuts.length, 0);
+  }
+
+  // 7) Dangling taskSyncUid with colliding legacy intakeSiteId MUST NOT fall back to legacy task
+  {
+    const rawDangling = rawSite({ taskSyncUid: 'sync_missing' });
+    const mock = makeMock({
+      rawDoc: rawDangling,
+      tasks: [
+        {
+          id: 'colliding_legacy',
+          syncUid: 'sync_other',
+          moduleId: 'google',
+          config: {},
+          persistentData: { intakeSiteId: 'site_r40' },
+        },
+      ],
+      deleteResult: true,
+    });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesDelete({ id: 'site_r40' });
+      assert.deepEqual(res, { ok: true, deleted: true });
+    });
+    assert.equal(mock.deleteCalls.length, 1);
+    assert.equal(mock.deleteCalls[0].taskId, '');
+    assert.equal(mock.deleteCalls[0].expectedTaskSyncUid, 'sync_missing');
+  }
+});
+
+test('R41 handleIntakeSitesSave uses atomic replace on rename, skips premature delete, and re-reads under lock', async () => {
+  function makeSaveMock(opts: {
+    rawDoc: Record<string, unknown> | null;
+    tasks?: Array<Record<string, unknown>>;
+    replaceResult?: boolean;
+    replaceError?: Error;
+  }) {
+    const stateMap = new Map<string, unknown>();
+    const replaceCalls: Array<Record<string, unknown>> = [];
+    const docPuts: Array<Record<string, unknown>> = [];
+    let webSessionDeletes = 0;
+    let tokenSeq = 0;
+
+    const handlers: MockHandlers = {
+      'crypto.randomBytes': () => ({
+        data: `rtk${++tokenSeq}`.padEnd(32, '0'),
+        encoding: 'hex',
+        size: 16,
+      }),
+      'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+      'state.get': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        if (!stateMap.has(key)) return { exists: false, value: null };
+        return { exists: true, value: stateMap.get(key) };
+      },
+      'state.cas': (params) => {
+        const p = (params ?? {}) as { key: string; expected?: unknown; next: unknown };
+        const hasKey = stateMap.has(p.key);
+        const cur = hasKey ? stateMap.get(p.key) : undefined;
+        if (JSON.stringify(cur) !== JSON.stringify(p.expected)) {
+          return { swapped: false };
+        }
+        stateMap.set(p.key, p.next);
+        return { swapped: true };
+      },
+      'state.delete': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        return { deleted: stateMap.delete(key) };
+      },
+      'documents.get': (params) => {
+        const p = (params ?? {}) as { collection?: string };
+        if (p.collection === 'intake_site_accounts' && opts.rawDoc) {
+          return { exists: true, value: opts.rawDoc };
+        }
+        return { exists: false, value: null };
+      },
+      'documents.list': () => [],
+      'documents.put': (params) => {
+        const p = (params ?? {}) as { collection?: string; key?: string; value?: unknown };
+        docPuts.push(p as Record<string, unknown>);
+        return { moduleId: 'google', collection: p.collection ?? '', docKey: p.key ?? '', valueJson: '{}', updatedAt: 1 };
+      },
+      'documents.replaceAndClearTaskProfile': (params) => {
+        replaceCalls.push(params as Record<string, unknown>);
+        if (opts.replaceError) throw opts.replaceError;
+        return { updated: opts.replaceResult ?? true };
+      },
+      'tasks.listGroups': () => [{ id: 1, name: WORKBENCH_GROUP_NAME }],
+      'tasks.snapshot': () => ({ tasks: opts.tasks ?? [] }),
+      'tasks.updateTask': (params) => (params as { task?: Record<string, unknown> }).task ?? {},
+      'webSession.load': () => ({ found: false, snapshot: {} }),
+      'webSession.delete': () => {
+        webSessionDeletes++;
+        return { deleted: true };
+      },
+    };
+    return { handlers, replaceCalls, docPuts, getWebSessionDeletes: () => webSessionDeletes };
+  }
+
+  const baseRaw = {
+    id: 'site_r41',
+    name: 'Synthetic Disabled',
+    username: 'old_user',
+    password: 'old_password',
+    enabled: false,
+    taskSyncUid: 'sync_r41',
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+  const boundTask = {
+    id: 'task_r41',
+    name: '上号管理 · Synthetic Disabled',
+    syncUid: 'sync_r41',
+    moduleId: 'google',
+    groupId: 1,
+    status: 'stopped',
+    config: {},
+  };
+
+  // 1) Empty username fails before any replace or premature delete
+  {
+    const mock = makeSaveMock({ rawDoc: baseRaw, tasks: [boundTask] });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(
+        () => handleIntakeSitesSave({ id: 'site_r41', name: 'Synthetic Disabled', username: '  ', password: 'new_password', enabled: false }),
+        /站点用户名不能为空/,
+      );
+    });
+    assert.equal(mock.replaceCalls.length, 0);
+    assert.equal(mock.getWebSessionDeletes(), 0);
+  }
+
+  // 2) Rename without password fails before any replace or premature delete
+  {
+    const mock = makeSaveMock({ rawDoc: baseRaw, tasks: [boundTask] });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(
+        () => handleIntakeSitesSave({ id: 'site_r41', name: 'Synthetic Disabled', username: 'new_user', password: '', enabled: false }),
+        /修改站点用户名时请填写对应口令/,
+      );
+    });
+    assert.equal(mock.replaceCalls.length, 0);
+    assert.equal(mock.getWebSessionDeletes(), 0);
+  }
+
+  // 3) Rename replace failure aborts without premature delete or follow-up writes
+  {
+    const mock = makeSaveMock({ rawDoc: baseRaw, tasks: [boundTask], replaceError: new Error('replace failed') });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(
+        () => handleIntakeSitesSave({ id: 'site_r41', name: 'Synthetic Disabled', username: 'new_user', password: 'new_password', enabled: false }),
+        /replace failed/,
+      );
+    });
+    assert.equal(mock.replaceCalls.length, 1);
+    assert.equal(mock.docPuts.length, 0);
+    assert.equal(mock.getWebSessionDeletes(), 0);
+  }
+
+  // 4) Rename success calls replaceAndClearTaskProfile with raw expected and bound task, keeps binding
+  {
+    const mock = makeSaveMock({ rawDoc: baseRaw, tasks: [boundTask], replaceResult: true });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesSave({
+        id: 'site_r41',
+        name: 'Synthetic Disabled',
+        username: 'new_user',
+        password: 'new_password',
+        enabled: false,
+      }) as { item: Record<string, unknown> };
+      assert.equal(res.item.username, 'new_user');
+      assert.equal(res.item.taskSyncUid, 'sync_r41');
+      assert.equal(res.item.hasSession, false);
+    });
+    assert.equal(mock.replaceCalls.length, 1);
+    assert.equal(mock.replaceCalls[0].collection, 'intake_site_accounts');
+    assert.equal(mock.replaceCalls[0].key, 'site_r41');
+    assert.deepEqual(mock.replaceCalls[0].expected, baseRaw);
+    assert.equal(mock.replaceCalls[0].taskId, 'task_r41');
+    assert.equal(mock.replaceCalls[0].expectedTaskSyncUid, 'sync_r41');
+    assert.equal(mock.getWebSessionDeletes(), 0);
+  }
+
+  // 5) Same username uses normal documents.put (does not call replaceAndClearTaskProfile)
+  {
+    const mock = makeSaveMock({ rawDoc: baseRaw, tasks: [boundTask] });
+    await withMockAm(mock.handlers, () => {
+      const res = handleIntakeSitesSave({
+        id: 'site_r41',
+        name: 'Renamed Label Only',
+        username: 'old_user',
+        password: '',
+        enabled: false,
+      }) as { item: Record<string, unknown> };
+      assert.equal(res.item.name, 'Renamed Label Only');
+    });
+    assert.equal(mock.replaceCalls.length, 0);
+    assert.equal(mock.docPuts.length, 1);
+    assert.equal(mock.getWebSessionDeletes(), 0);
+  }
+
+  // 5b) Existing site with dangling taskSyncUid and colliding legacy task: same-username save rejects BEFORE any write
+  {
+    const rawDangling = { ...baseRaw, taskSyncUid: 'sync_missing' };
+    const collidingLegacy = {
+      id: 'colliding_legacy',
+      name: 'Legacy',
+      syncUid: 'sync_other',
+      moduleId: 'google',
+      groupId: 1,
+      status: 'stopped',
+      config: {},
+      persistentData: { intakeSiteId: 'site_r41' },
+    };
+    const mock = makeSaveMock({ rawDoc: rawDangling, tasks: [collidingLegacy] });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(
+        () => handleIntakeSitesSave({ id: 'site_r41', name: 'Renamed Label Only', username: 'old_user', password: '', enabled: false }),
+        /禁止保存覆盖/,
+      );
+    });
+    assert.equal(mock.docPuts.length, 0);
+    assert.equal(mock.replaceCalls.length, 0);
+  }
+
+  // 5c) Existing site with dangling taskSyncUid and colliding legacy task: rename passes empty taskId + original syncUid to N1
+  {
+    const rawDangling = { ...baseRaw, taskSyncUid: 'sync_missing' };
+    const collidingLegacy = {
+      id: 'colliding_legacy',
+      name: 'Legacy',
+      syncUid: 'sync_other',
+      moduleId: 'google',
+      groupId: 1,
+      status: 'stopped',
+      config: {},
+      persistentData: { intakeSiteId: 'site_r41' },
+    };
+    const mock = makeSaveMock({
+      rawDoc: rawDangling,
+      tasks: [collidingLegacy],
+      replaceError: new Error('dangling binding rejected by host'),
+    });
+    await withMockAm(mock.handlers, () => {
+      assert.throws(
+        () => handleIntakeSitesSave({ id: 'site_r41', name: 'Synthetic Disabled', username: 'new_user', password: 'new_password', enabled: false }),
+        /dangling binding rejected by host/,
+      );
+    });
+    assert.equal(mock.replaceCalls.length, 1);
+    assert.equal(mock.replaceCalls[0].taskId, '');
+    assert.equal(mock.replaceCalls[0].expectedTaskSyncUid, 'sync_missing');
+    assert.equal(mock.docPuts.length, 0);
+  }
+
+  // 6) handleIntakeSitesCheck and handleIntakePushesUpdate re-read after acquiring lock and release lock via CAS
+  {
+    const stateMap = new Map<string, unknown>();
+    let tokenSeq = 0;
+    const events: string[] = [];
+    const casRecords: Array<{ key: string; expected: unknown; next: unknown; ttlMs: number }> = [];
+    const lockKey = 'intake:site:site_deleted';
+    const handlers: MockHandlers = {
+      'crypto.randomBytes': () => ({ data: `ctk${++tokenSeq}`.padEnd(32, '0'), encoding: 'hex', size: 16 }),
+      'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+      'state.get': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        if (!stateMap.has(key)) return { exists: false, value: null };
+        return { exists: true, value: stateMap.get(key) };
+      },
+      'state.cas': (params) => {
+        const p = (params ?? {}) as { key: string; expected?: unknown; next: unknown; ttlMs?: number };
+        casRecords.push({ key: p.key, expected: p.expected, next: p.next, ttlMs: p.ttlMs ?? 0 });
+        const hasKey = stateMap.has(p.key);
+        const cur = hasKey ? stateMap.get(p.key) : undefined;
+        if (JSON.stringify(cur) !== JSON.stringify(p.expected)) {
+          return { swapped: false };
+        }
+        stateMap.set(p.key, p.next);
+        const nextRec = p.next as { token?: string };
+        events.push(nextRec?.token ? 'acquire' : 'release');
+        return { swapped: true };
+      },
+      'documents.get': (params) => {
+        const p = (params ?? {}) as { collection?: string; key?: string };
+        if (p.collection === 'intake_site_accounts') {
+          events.push('docGet');
+        }
+        return { exists: false, value: null };
+      },
+    };
+    await withMockAm(handlers, () => {
+      assert.throws(() => handleIntakeSitesCheck({ id: 'site_deleted' }), /上号站点账号不存在/);
+      assert.throws(
+        () => handleIntakePushesUpdate({ siteAccountId: 'site_deleted', email: 'a@example.com', status: 'pushed' }),
+        /上号站点账号不存在/,
+      );
+    });
+    assert.deepEqual(events, ['acquire', 'docGet', 'release', 'acquire', 'docGet', 'release']);
+    assert.equal(casRecords.length, 4);
+    for (const rec of casRecords) {
+      assert.equal(rec.key, lockKey);
+    }
+    // Call 1: acquire then release
+    assert.equal(casRecords[0].expected, undefined);
+    assert.equal(casRecords[0].ttlMs, 120_000);
+    assert.deepEqual(casRecords[0].next, { token: 'ctk1'.padEnd(32, '0'), expiresAt: 1_700_000_120_000 });
+    assert.deepEqual(casRecords[1].expected, casRecords[0].next);
+    assert.deepEqual(casRecords[1].next, { token: '', expiresAt: 0 });
+    assert.equal(casRecords[1].ttlMs, 1);
+    // Call 2: acquire over released record then release
+    assert.deepEqual(casRecords[2].expected, { token: '', expiresAt: 0 });
+    assert.equal(casRecords[2].ttlMs, 120_000);
+    assert.deepEqual(casRecords[2].next, { token: 'ctk2'.padEnd(32, '0'), expiresAt: 1_700_000_120_000 });
+    assert.deepEqual(casRecords[3].expected, casRecords[2].next);
+    assert.deepEqual(casRecords[3].next, { token: '', expiresAt: 0 });
+    assert.equal(casRecords[3].ttlMs, 1);
+    assert.deepEqual(stateMap.get(lockKey), { token: '', expiresAt: 0 });
+  }
+
+  // 7) Under lock, if another request already renamed the disabled site, expected uses the latest raw value read under lock
+  {
+    const stateMap = new Map<string, unknown>();
+    let tokenSeq = 0;
+    const events: string[] = [];
+    const casRecords: Array<{ key: string; expected: unknown; next: unknown; ttlMs: number }> = [];
+    const replaceCalls: Array<Record<string, unknown>> = [];
+    const renamedRaw = {
+      ...baseRaw,
+      username: 'renamed_by_other',
+      password: 'other_password',
+      updatedAt: 2000,
+    };
+    const handlers: MockHandlers = {
+      'crypto.randomBytes': () => ({ data: `utk${++tokenSeq}`.padEnd(32, '0'), encoding: 'hex', size: 16 }),
+      'runtime.now': () => ({ unixMs: 1_700_000_000_000, offsetMinutes: 480 }),
+      'state.get': (params) => {
+        const key = String((params as { key?: string })?.key ?? '');
+        if (!stateMap.has(key)) return { exists: false, value: null };
+        return { exists: true, value: stateMap.get(key) };
+      },
+      'state.cas': (params) => {
+        const p = (params ?? {}) as { key: string; expected?: unknown; next: unknown; ttlMs?: number };
+        casRecords.push({ key: p.key, expected: p.expected, next: p.next, ttlMs: p.ttlMs ?? 0 });
+        const hasKey = stateMap.has(p.key);
+        const cur = hasKey ? stateMap.get(p.key) : undefined;
+        if (JSON.stringify(cur) !== JSON.stringify(p.expected)) {
+          return { swapped: false };
+        }
+        stateMap.set(p.key, p.next);
+        const nextRec = p.next as { token?: string };
+        events.push(nextRec?.token ? 'acquire' : 'release');
+        return { swapped: true };
+      },
+      'documents.get': (params) => {
+        const p = (params ?? {}) as { collection?: string };
+        if (p.collection === 'intake_site_accounts') {
+          events.push('docGet');
+          return { exists: true, value: renamedRaw };
+        }
+        return { exists: false, value: null };
+      },
+      'documents.list': () => [],
+      'documents.replaceAndClearTaskProfile': (params) => {
+        events.push('replace');
+        replaceCalls.push(params as Record<string, unknown>);
+        return { updated: true };
+      },
+      'tasks.listGroups': () => [{ id: 1, name: WORKBENCH_GROUP_NAME }],
+      'tasks.snapshot': () => ({ tasks: [boundTask] }),
+      'tasks.updateTask': (params) => (params as { task?: Record<string, unknown> }).task ?? {},
+      'webSession.load': () => ({ found: false, snapshot: {} }),
+    };
+    await withMockAm(handlers, () => {
+      const res = handleIntakeSitesSave({
+        id: 'site_r41',
+        name: 'Synthetic Disabled',
+        username: 'final_user',
+        password: 'final_password',
+        enabled: false,
+      }) as { item: Record<string, unknown> };
+      assert.equal(res.item.username, 'final_user');
+    });
+    assert.deepEqual(events.slice(0, 3), ['acquire', 'docGet', 'replace']);
+    assert.equal(events[events.length - 1], 'release');
+    assert.equal(replaceCalls.length, 1);
+    assert.deepEqual(replaceCalls[0].expected, renamedRaw);
+    assert.equal(casRecords.length, 2);
+    assert.deepEqual(casRecords[1].next, { token: '', expiresAt: 0 });
+    assert.equal(casRecords[1].ttlMs, 1);
+  }
 });

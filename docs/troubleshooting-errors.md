@@ -11,6 +11,9 @@
 **根因与排查处理**：
 1. **代理可用性与租约核查**：先从 `req.task` 提取 `task = req.task as { id?: string; config?: { proxy?: Record<string, unknown> } } | undefined`（`taskId = task?.id ?? ''`），确认已通过 `am.proxy.resolveBrowser({ request: { taskId, workerId: req.workerId, ...(task?.config?.proxy ?? {}) } })` 获取有效的 `ProxyBinding`；向 `am.http.request` 传 `proxy` 时必须传有效代理字符串（proxy URL 或绑定代理引用串），否则会触发 `INVALID_PROXY_REF`。
 2. **有界首跳重连与出口冷却**：对浏览器首跳导航或协议初始请求遇到明确的瞬态网络重置码时，允许在节点内做有限次退避重试（例如 `am.runtime.sleep({ ms: 1000 })` 后重试 1 次）；若连续失败则调用 `am.proxy.cooldownExit({ request: { taskId, workerId: req.workerId, source: binding.source, ipAddress: binding.ipAddress } })` 冷却当前出口，并通过 `am.proxy.switchWorker({ request: { taskId, workerId: req.workerId, candidate } })` 切换代理节点，调用时应避免死循环无限刷新消耗 `HOST_CALL_LIMIT`。
+3. **普通用户默认出网脱敏错误与故障判定边界**：
+   - 在 `am.http.request` 中，若默认出口不可用或请求失败，非管理员上下文（`!call.Admin`）会收到脱敏报错，避免泄漏管理员网关地址与凭据：默认出口未解析成功时返回 `tenant default outbound proxy unavailable`；默认出口（`adminDefault`）请求失败或非管理员报错消息含 `proxy` 时统一返回 `tenant outbound request failed`。
+   - **单站失败与代理网关故障严格区分**：目标站点自身异常（HTTP 4xx/5xx、业务错误或站点断连）以及请求上下文取消（`context.Canceled` / `context.DeadlineExceeded`）均由当次请求处理，**不会**触发默认出口故障反馈；仅当宿主机确认发生代理网关拨号或网关 TLS 握手故障（`*netguard.ProxyGatewayError`，且未取消）时，才会触发 `OnEgressFailure` 将该故障出口严格隔离 2 分钟。
 
 ## 2. 冷启动浏览器就绪与延迟加载 DOM
 
@@ -45,18 +48,19 @@
 - **正确做法**：仅在与正在运行的浏览器共享同一代理出口（`initBrowserProtocol`）时传入 `session.environment`；工作台操作、纯协议初始化或换代理场景只传 `snapshot`（不要额外把 `snapshot.environment` 塞进 `config.environment`），由宿主机基于当前代理重新解析当次环境。
 
 ### 4.3 `Error: host capability is unavailable: runtime.stateGet`（及非任务上下文误调）
-- **触发原因**：在工作台 `action`、`onTick`、`onTaskFinished`、`describe` 或配置钩子中调用了**仅任务运行态可用**的能力（典型如共享协议函数内部调用了 `runtime.stateGet` / `runtime.stateSet`、`runtime.log`、`syncProtocolSnapshot()` 等）。
+- **触发原因**：需先区分两类错误——未在 `manifest.capabilities` 声明命名空间会报 **`CAPABILITY_DENIED`**；已声明但当前回调上下文未挂载对应宿主能力才会报 **`CAPABILITY_UNAVAILABLE`**（典型如在工作台 `action`、`onTick`、`onTaskFinished`、`resetTaskState`、`describe` 或配置钩子中误调了仅任务节点 `executeNode` 可用的能力，例如共享协议函数内部调用了 `runtime.stateGet` / `runtime.stateSet`、`syncProtocolSnapshot()` 等）。
 - **各钩子上下文能力边界**：
 
 | 钩子类型 | 可用能力 | 不可用（调用即报 `CAPABILITY_UNAVAILABLE`） |
 |----------|----------|----------------------------------------------|
-| `executeNode`（任务节点） | 全部已声明受控能力（含 `runtime.*`、`browser.*`、`controlNodes.*`、`persistentData.*` 等）+ 全部默认开放能力 | 宿主机未配置的外部服务（如未配 SMS/VLM） |
-| `action`（工作台动作）、`onTick`、`onTaskFinished` | `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）+ 默认开放能力（`runtime.now`/`sleep`/`readAsset`、`crypto.*` 等） | 任务运行态专属能力：`runtime.stateGet`/`stateSet`、`runtime.log`/`logEvent`/`exportLine`/`reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stepOutputGet`、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
-| `describe` / 配置钩子（`defaultConfig` 等） | 仅纯计算与默认开放工具能力 | 领域与任务运行时能力 |
+| `executeNode`（任务节点） | 全部已声明受控能力（含全部 19 项 `runtime.*`、`browser.*`、`controlNodes.*`、`persistentData.*` 等）+ 全部默认开放能力 | 宿主机未配置的外部服务（如未配 SMS/VLM） |
+| `action`（工作台动作）、`onTick`、`onTaskFinished` | `state.*`、`documents.*`、`tasks.*`、`accountPool.*`、`webSession.*`、`protocol.*`、`proxy.*`、`http.*`、`mail.*`、`totp.*`、`fs.*`（仅管理员）+ 声明 `"runtime"` 后可用的 `runtime.log`/`runtime.logEvent`（含 `am.log.*`，路由至宿主 `onLog`）+ 默认开放能力（`runtime.now`/`sleep`/`readAsset`、`crypto.*` 等） | 其余 14 项任务态 `runtime.*` 能力（`runtime.stateGet`/`stateSet`、`runtime.exportLine`/`reportIssue`、`runtime.setRun*`/`setLastProxy`/`setPhoneVerification`/`addSummaryCounter`、`runtime.saveDebugArtifact`、`runtime.patchModuleSettings`、`runtime.waitSignal`、`runtime.stepOutputGet`、`runtime.claimRunIndex`）、`persistentData.*`、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
+| `resetTaskState`（任务重置） | 同上，且宿主机**额外挂载 `persistentData.get` / `persistentData.update`**（仍须在 `manifest.capabilities` 声明 `"persistentData"`）以及 `runtime.log`/`runtime.logEvent`（须声明 `"runtime"`） | 其余 14 项任务态 `runtime.*` 能力、`controlNodes.initBrowser*`/`initProtocol`/`borrowBrowserForProtocol`/`finalizeProtocol` |
+| `describe` / 配置钩子（`defaultConfig` 等） | 仅纯计算与默认开放工具能力 | 领域与任务运行时能力（含 `runtime.log`/`logEvent`、`persistentData.*`） |
 
 - **排查与修正**：
-  - 工作台与后台钩子的跨调用状态统一使用 `state.*`（KV/CAS/锁）和 `documents.*`。
-  - 被工作台和任务节点复用的共享协议辅助函数（如 `batchexecute`、页面解析、请求序号生成）**不可**依赖 `runtime.stateGet`/`stateSet` 或 `am.log.*`（非任务上下文调用会返回 `CAPABILITY_UNAVAILABLE`）；递增序列号应使用模块内计数器，会话同步由各自外层（工作台 `cleanup` 或任务运行态）负责。
+  - **正例**：在 `action` / `onTick` / `onTaskFinished` / `resetTaskState` 中声明 `"runtime"` 后可正常调用 `am.log.info(...)` / `am.runtime.logEvent(...)`；在 `resetTaskState` 中声明 `"persistentData"` 后可调用 `am.persistentData.get` / `am.persistentData.update` 清理本任务持久状态；跨调用状态统一使用 `state.*`（KV/CAS/锁）和 `documents.*`。
+  - **反例**：被工作台和任务节点复用的共享协议辅助函数（如 `batchexecute`、页面解析、请求序号生成）**不可**依赖 `runtime.stateGet`/`stateSet` 等仅节点态能力（在工作台调用会返回 `CAPABILITY_UNAVAILABLE`）；递增序列号应使用模块内计数器，会话同步由各自外层（工作台 `cleanup` 或任务运行态）负责。
 
 ### 4.4 `browser.clearCookies` 拒绝清空全部 Cookie
 - **典型报错**：`clearCookies 需要指定明确的 http(s) 目标站点 URL；全量清空请在档案管理中执行` / `clearCookies 需要指定明确的 http(s) 目标站点 URL（不支持通配域名）` / `clear_web_session 全量清空请在档案管理中执行；任务中按站点清理请使用 browser.clearCookies、browser.removeLocalStorage 或 webSession.saveWithRemovedSites`。
@@ -89,14 +93,14 @@
 | 错误码 (`getErrorCode(err)`) | 触发原因 | 排查与修正 |
 |------------------------------|----------|------------|
 | `CAPABILITY_DENIED` | 调用了未授权的受控能力 | 检查 `manifest.json` 的 `capabilities` 数组是否包含该命名空间；以及插件 `audience` 与调用者角色是否匹配 |
-| `CAPABILITY_UNAVAILABLE` | 目标能力在当前调用上下文未挂载或宿主机未配置 | 核对上文 4.3 上下文能力边界表（例如工作台/共享函数不可调 `runtime.stateGet`/`runtime.log`），以及宿主机 VLM/SMS 等服务配置 |
+| `CAPABILITY_UNAVAILABLE` | 目标能力在当前调用上下文未挂载或宿主机未配置（与未声明权限导致的 `CAPABILITY_DENIED` 不同） | 核对上文 4.3 上下文能力边界表（例如非 `executeNode` 上下文不可调 `runtime.stateGet`、`runtime.claimRunIndex` 等 14 项节点态能力，但声明 `"runtime"` 后 `action`/`onTick`/`onTaskFinished`/`resetTaskState` 可调 `runtime.log`/`logEvent`，`resetTaskState` 声明 `"persistentData"` 后可调 `persistentData.*`），以及宿主机 VLM/SMS 等服务配置 |
 | `UNKNOWN_CAPABILITY` | 调用了不存在的能力方法名 | 核对能力命名空间与方法拼写（区分点分名如 `accountPool.resolvePool`） |
-| `INVALID_ARGUMENT` | 传入参数缺失或不符合契约 | 核对必填字段与格式（如 `runtime.now` 无效 IANA 时区、`runtime.sleep` 超出 `0..600000 ms`、`fs.*` 非绝对路径/根目录/同时传 `data` 与 `dataBase64`） |
+| `INVALID_ARGUMENT` | 传入参数缺失或不符合契约 | 核对必填字段与格式（如 `runtime.now` 无效 IANA 时区、`runtime.sleep` 超出 `0..600000 ms`、`runtime.claimRunIndex` 空 `key` 或非非负整数 `limit`、`fs.*` 非绝对路径/根目录/同时传 `data` 与 `dataBase64`） |
 | `INVALID_PROXY_REF` | 传入的代理绑定、不透明引用（`am-proxy-ref:...`）或 `proxy` 字符串无效、已过期或跨用户越权 | 直接传入 `proxy.*` 返回的完整 `ProxyBinding` 或有效代理 URL，不要手工伪造或跨上下文复用代理引用 |
 | `EGRESS_PROXY_REQUIRED` / `EGRESS_PROXY_UNAVAILABLE` / `EGRESS_PROXY_ERROR` | 租户环境要求所有出站 HTTP 必须经由托管代理且当前无可用出口 | 确认账号/任务已绑定代理并在租户代理池中配置可用出口节点 |
 | `HOST_CALL_LIMIT` | 单次执行调用宿主机能力超过 `10,000` 次 | 检查 `while` / `waitUntil` 轮询循环是否缺少 `am.runtime.sleep({ ms })` 退避（允许 `0..600,000 ms`）或死循环无退出条件 |
 | `PAYLOAD_TOO_LARGE` | 单次能力 JSON 请求/响应超过 `16 MiB`，或 Blob 池总计超过 `64 MiB` | 下载大文件改用 `http.request({ responseMode: 'blob' })` + `blob.read` 分片；读取完毕后在 `finally` 中调用 `blob.delete` 释放配额 |
-| `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或受限能力（如仅管理员可用的 `fs.*`、仅管理员/官方来源插件可用的 `browser.evalMainWorld`、未授权的管理员 Resin） | 核对目标资源归属、插件 `sourceKind` / `audience`、工作流 `adminOnly` 与管理员权限 |
+| `FORBIDDEN` | 当前用户无权操作目标任务、代理、账号池或受限能力（如仅管理员可用的 `fs.*`、仅管理员/官方来源插件可用的 `browser.evalMainWorld`、未授权的管理员 Resin、`runtime.claimRunIndex` 缺插件身份或 `ownerScope` 不匹配） | 核对目标资源归属、插件 `sourceKind` / `audience`、工作流 `adminOnly` 与管理员权限 |
 | `CONFLICT` | 工作台/业务状态冲突（如 `state.cas` 并发冲突、账号 Cookie 失效、账号被其他任务占用）或插件注册表归属冲突（`RegistryConflictError`） | 按业务提示重试、等待占用释放或切任务登录；使用 `state.cas` 时注意：省略 `expected`（`undefined`）仅匹配不存在或已过期键（已存 JSON `null` 会返回 `swapped: false`），而 `expected: null` 匹配不存在/已过期或当前值就是 JSON `null`；加载期出现 `RegistryConflictError` 时排查全局唯一 ID 与 `accountFields` 归属 |
 | `PLUGIN_TASKS_RUNNING` | 覆盖上传、重载或卸载插件时仍有该插件的任务在运行（HTTP `409`） | 停止运行中任务后再更新，或仅在明确需要中止旧任务时传 `force=true` |
 | `PLUGIN_UPDATE_QUEUED` | 目标插件已在当前作用域更新队列中执行或排队时，触发了并发上传、URL 安装或重载（HTTP `409`） | 等待当前更新队列完成后重试，或查看队列状态避免并发覆盖 |
@@ -121,7 +125,7 @@
 
 ## 7. 跨插件节点缺失、能力粒度、观测与信号路由
 
-- **区分 `manifest.capabilities`（26 个宿主命名空间，245 项能力）与 `TaskNodeRegistration.capabilities`（10 个工作流运行时能力）**：
+- **区分 `manifest.capabilities`（26 个宿主命名空间，248 项能力）与 `TaskNodeRegistration.capabilities`（10 个工作流运行时能力）**：
   - `manifest.json` 的 `capabilities` 声明插件可调用的宿主 API 命名空间（共 26 个命名空间；其中 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 为默认开放命名空间，`runtime.now` / `runtime.sleep` / `runtime.readAsset` 为默认开放方法，其余 20 个命名空间需按需声明，其中 `fs` 仅管理员可用）。
   - 节点注册表 `TaskNodeRegistration.capabilities`（及 `@am/compat` `CAPABILITY` 常量）声明的是任务启动时的 **10 类工作流运行时依赖**（`account_pool`、`browser`、`emulator`、`mail`、`nexbrowser`、`protocol`、`proxy`、`sms`、`web_session`、`whatsapp`），用于任务启动前检查并准备对应的运行时能力依赖。
 - **节点页面状态观测（`observations`）**：工作流可通过 `observations: [{ source, states }]`（其中 `source` 使用 `OBSERVATION_SOURCE` 常量如 `browser_state`）声明节点可感知的状态集合，用于编排器进行前置状态校验与自愈路由。
@@ -145,4 +149,4 @@
 1. **避免 ES2022+ 新增实例方法**：如 `Array.prototype.at()`、`String.prototype.replaceAll()` 在未 polyfill 时应优先改用下标访问 `[arr.length - 1]`、`split(...).join(...)` 或正则 `/g`；避免使用 `Object.hasOwn()`，统一使用 `Object.prototype.hasOwnProperty.call(obj, key)`。
 2. **执行模型不包含异步/定时器/Node 原生模块**：插件主流程与 `executeNode` 为**全同步执行模型**（网络与 IO 阻塞由宿主能力内部完成），不得使用 `import fs from 'node:fs'`、`process.env`、`setTimeout` 或顶层 `await`（`async/await` 仅限于工作台浏览器前端 `ui/` 代码）。
 3. **控制调用栈深度**：运行时最大调用栈限制为 **1024 帧**；解析深层嵌套 HTML/JSON 树时使用迭代栈（`while` 循环）代替深层递归。
-4. **不要依赖全局变量跨次缓存**：调用时应避免将业务数据缓存在模块级全局变量里期望下次 `executeNode` 自动读取，跨节点或跨次状态统一通过 `runtime.stateGet`/`stateSet`、`state.*`、`documents.*` 或 `persistentData.*` 存取。
+4. **不要依赖全局变量跨次缓存**：调用时应避免将业务数据缓存在模块级全局变量里期望下次 `executeNode` 自动读取，跨节点或跨次状态按寿命统一通过 `runtime.claimRunIndex`（父运行跨迭代零基数字游标）、`runtime.stateGet`/`stateSet`（单执行临时状态）、`state.*`、`documents.*` 或 `persistentData.*`（任务持久化状态）存取。

@@ -133,7 +133,7 @@ export function createKey(_req: NodeRequest): NodeOutcome {
 }
 
 function accountPluginProxyValues(binding: Record<string, unknown>): Record<string, string> {
-  if (!binding.enabled) {
+  if (!binding.enabled || binding.adminDefault) {
     return {};
   }
   const source = strField(binding, 'source').trim();
@@ -165,7 +165,7 @@ export function persistAccount(_req: NodeRequest): NodeOutcome {
     values[ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI] = String(state.registeredAtUnixMilli);
   }
   const proxyBinding = getStoredProxy();
-  if (proxyBinding && proxyBinding.enabled) {
+  if (proxyBinding && proxyBinding.enabled && !proxyBinding.adminDefault) {
     Object.assign(values, accountPluginProxyValues(proxyBinding));
   }
   saveAccountPluginData(binding, values);

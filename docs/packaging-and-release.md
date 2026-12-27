@@ -74,7 +74,7 @@ npm run build
 
 - **静态声明要求**：若插件目录存在 `ui/`，必须在 `manifest.workbench.pages` 中静态声明页面（否则直接报错终止）；打包器自动读取 `plugins/<dir>/ui/dist/` 写入 ZIP 包的 `ui/` 目录，并校验每个 `pages[].entry`（允许 `#hash`）对应文件真实存在。
 - **确定性源码指纹增量重编**：`ensureUiBuilt` 基于 `ui/` 源码树计算确定性指纹——仅排除顶层（depth 0）的 `node_modules` 与 `dist`（保留嵌套 `src/dist/**`），并纳入 `package-lock.json` 哈希与 `process.version`。构建指纹写入 `dist/.build-stamp.json`，锁文件哈希写入 `node_modules/.am-lock-sha256`（锁文件变化时自动重跑 `npm ci`）。重建前先备份旧 `dist`（失败回滚，成功清理），防止空跑复用陈旧 `dist/index.html`；传入 `--rebuild-ui` 可强制重编。
-- **`manifest.json` 打包期校验**：校验非空 `name` 与 `version` 字符串、可选 `description` 为字符串、可选 `capabilities`/`assets` 为字符串数组、可选 `workbench.pages` 为非空数组且各页含非空唯一 `id` 与非空 `label`/`entry`、可选 `hooks` 为有效映射；`audience` 省略或为空串时归一化为 `"all"`。
+- **`manifest.json` 打包期校验**（`scripts/build-plugins.mjs` `validateManifest`）：强校验 `schemaVersion === 1`、`id` 满足正则且匹配 `expectedId`（若传入）、`runtime === "js"`、`entry === "plugin.js"`、非空 `name` 与 `version` 字符串；可选 `description` 为字符串、可选 `capabilities`/`assets` 为字符串数组、可选 `workbench.pages` 为非空数组且各页含非空唯一 `id` 与非空 `label`/`entry`、可选 `hooks` 为对象（其中可选 `tickIntervalSeconds` 须为非负整数、`onTaskFinished` 须为布尔值）；`audience` 省略或为空串时归一化为 `"all"`（仅允许 `"all"` 或 `"admin_only"`）。
 
 ---
 

@@ -23,11 +23,13 @@ export interface OciApiResponse<T = unknown> {
 export class OciApiError extends AmError {
   readonly status: number;
   readonly ociCode: string;
+  readonly ociMessage: string;
 
-  constructor(status: number, ociCode: string, message: string) {
+  constructor(status: number, ociCode: string, message: string, ociMessage = '') {
     super(ociCode || `OCI_HTTP_${status}`, message);
     this.status = status;
     this.ociCode = ociCode;
+    this.ociMessage = ociMessage;
   }
 }
 
@@ -169,6 +171,7 @@ export function ociRequest<T = unknown>(params: {
   body?: unknown;
   proxy?: ProxyBinding | null;
   timeoutMs?: number;
+  retryToken?: string;
 }): OciApiResponse<T> {
   const baseUrl = `https://${params.service}.${params.credentials.region}.oraclecloud.com`;
   const url = `${baseUrl}${params.path}`;
@@ -179,6 +182,10 @@ export function ociRequest<T = unknown>(params: {
     url,
     body: bodyStr,
   });
+  const retryToken = String(params.retryToken ?? '').trim();
+  if (retryToken) {
+    headers['opc-retry-token'] = retryToken;
+  }
   const proxyArg = httpProxyArgFromBinding(params.proxy);
   const resp = httpRequest({
     method: params.method,
@@ -203,12 +210,13 @@ export function ociRequest<T = unknown>(params: {
       ? (parsed as Record<string, unknown>)
       : null;
   const errorCode = errObj && typeof errObj.code === 'string' ? errObj.code.trim() : '';
-  const errorMessage = errObj && typeof errObj.message === 'string' ? errObj.message.trim() : '';
+  const rawErrorMessage = errObj && typeof errObj.message === 'string' ? errObj.message : '';
+  const errorMessage = rawErrorMessage.trim();
 
   if (resp.status < 200 || resp.status >= 300) {
     const detail = errorMessage || rawText.slice(0, 300) || `HTTP ${resp.status}`;
     const codeTag = errorCode ? ` (${errorCode})` : '';
-    throw new OciApiError(resp.status, errorCode, `OCI API 请求失败 [${resp.status}]${codeTag}: ${detail}`);
+    throw new OciApiError(resp.status, errorCode, `OCI API 请求失败 [${resp.status}]${codeTag}: ${detail}`, rawErrorMessage);
   }
 
   return {

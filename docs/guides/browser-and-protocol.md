@@ -172,7 +172,7 @@ try {
 }
 ```
 
-> 使用 `@am/compat` 提供的 `openProtocolClient(config)` 可获得面向对象的协议客户端封装（内置 `get`、`post`、`requestText`、`snapshot`、`replaceWebSession` 与 `close`）。
+> 使用 `@am/compat` 提供的 `openProtocolClient(config)` 可获得面向对象的协议客户端封装（`ProtocolClientHandle`，仅提供 `handle`、`request`、`snapshot`、`replaceWebSession` 与 `close`）。
 
 ---
 

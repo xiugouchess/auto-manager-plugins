@@ -46,6 +46,7 @@ import {
   OCI_SHAPE_ARM_FREE,
   PERSISTENT_KEY_CACHED_RESOURCES,
   PERSISTENT_KEY_LAUNCHED_INSTANCE,
+  PERSISTENT_KEY_PENDING_LAUNCH,
   QUICK_FILL_OCI_CONFIG,
   RESULT_CODE_ALREADY_LAUNCHED,
   SIGNAL_ALREADY_LAUNCHED,
@@ -424,7 +425,7 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
   const runtimeState = new Map<string, string>();
   let persistentData: Record<string, unknown> = {};
   const exportedLines: string[] = [];
-  const patchedSettingsCalls: Array<{ set?: Record<string, unknown>; delete?: string[] }> = [];
+  const patchedSettingsCalls: Array<{ set?: Record<string, unknown>; delete?: string[]; fillIfEmpty?: Array<Record<string, unknown>> }> = [];
   const httpCalls: Array<{ method: string; url: string; proxy?: string; body?: string }> = [];
   let proxyResolveCalls = 0;
   let proxyReleaseLeaseCalls = 0;
@@ -465,9 +466,14 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
       return null;
     },
     'runtime.patchModuleSettings': (params: unknown) => {
-      const p = params as { set?: Record<string, unknown>; delete?: string[] };
+      const p = params as { set?: Record<string, unknown>; delete?: string[]; fillIfEmpty?: Array<Record<string, unknown>> };
       patchedSettingsCalls.push(JSON.parse(JSON.stringify(p)));
-      return JSON.parse(JSON.stringify(p.set ?? {}));
+      const merged: Record<string, unknown> = {};
+      for (const group of p.fillIfEmpty ?? []) {
+        Object.assign(merged, group);
+      }
+      Object.assign(merged, p.set ?? {});
+      return JSON.parse(JSON.stringify(merged));
     },
     'runtime.stateGet': (params: unknown) => {
       const key = String((params as { key?: string }).key ?? '');
@@ -663,14 +669,21 @@ test('end-to-end launch workflow: fail + cache resources -> retry reusing cache 
     assert.match(String(launchedRecord.sshPrivateKey), /^-----BEGIN OPENSSH PRIVATE KEY-----/);
     assert.ok(exportedLines.some((line) => line.includes('ocid1.instance.oc1..inst001') && line.includes('129.146.10.20')));
     assert.ok(exportedLines.some((line) => line.includes('BEGIN OPENSSH PRIVATE KEY')));
-    // Launch success MUST backfill auto-discovered resources + auto-generated SSH keypair
+    // Launch success MUST backfill auto-discovered resources + auto-generated SSH keypair via fillIfEmpty groups
     assert.equal(patchedSettingsCalls.length, 1);
-    const backfill = patchedSettingsCalls[0].set as Record<string, unknown>;
-    assert.equal(backfill[MODULE_SETTING_LAUNCH_AD], 'AD-1');
-    assert.equal(backfill[MODULE_SETTING_LAUNCH_SUBNET_ID], 'ocid1.subnet.public');
-    assert.equal(backfill[MODULE_SETTING_LAUNCH_IMAGE_ID], 'ocid1.image.min');
-    assert.equal(backfill[MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY], launchedRecord.sshPublicKey);
-    assert.equal(backfill[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY], launchedRecord.sshPrivateKey);
+    const groups = patchedSettingsCalls[0].fillIfEmpty ?? [];
+    assert.equal(groups.length, 4);
+    assert.deepEqual(groups[0], { [MODULE_SETTING_LAUNCH_AD]: 'AD-1' });
+    assert.deepEqual(groups[1], { [MODULE_SETTING_LAUNCH_SUBNET_ID]: 'ocid1.subnet.public' });
+    assert.deepEqual(groups[2], { [MODULE_SETTING_LAUNCH_IMAGE_ID]: 'ocid1.image.min' });
+    assert.deepEqual(groups[3], {
+      [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: launchedRecord.sshPublicKey,
+      [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: launchedRecord.sshPrivateKey,
+    });
+    assert.equal(launchedRecord.pendingPublicIpLookup, undefined);
+    assert.equal(launchedRecord.pendingPatchSources, undefined);
+    assert.equal(launchedRecord.tenancy, undefined);
+    assert.equal(launchedRecord.compartmentId, undefined);
 
     const r2Complete = oraclePlugin.executeNode?.({ task: taskPayload, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
     assert.equal(r2Complete?.resultCode, 'success');
@@ -740,9 +753,14 @@ test('AMD free shape omits shapeConfig, stale cached subnet 404 refreshes once i
       'runtime.log': () => null,
       'runtime.exportLine': () => null,
       'runtime.patchModuleSettings': (params: unknown) => {
-        const p = params as { set?: Record<string, unknown> };
-        amdPatches.push(JSON.parse(JSON.stringify(p.set ?? {})));
-        return p.set ?? {};
+        const p = params as { set?: Record<string, unknown>; fillIfEmpty?: Array<Record<string, unknown>> };
+        const merged: Record<string, unknown> = {};
+        for (const group of p.fillIfEmpty ?? []) {
+          Object.assign(merged, group);
+        }
+        Object.assign(merged, p.set ?? {});
+        amdPatches.push(JSON.parse(JSON.stringify(merged)));
+        return merged;
       },
       'runtime.stateGet': (params: unknown) => {
         const key = String((params as { key?: string }).key ?? '');
@@ -1254,5 +1272,865 @@ test('multi-AD anti-burst auto-detects multi-AD regions and sleeps random [min, 
     assert.equal(pickRandomDelayMs(4, 4), 4000);
     const sample = pickRandomDelayMs(3, 5);
     assert.ok(sample >= 3000 && sample <= 5000);
+  });
+});
+
+function assertSameJsonFields(actual: unknown, expected: unknown, label: string): void {
+  const serialize = (v: unknown): string => (v === undefined ? '__UNDEFINED__' : JSON.stringify(v));
+  if (serialize(actual) === serialize(expected)) {
+    return;
+  }
+  const diffs: string[] = [];
+  const walk = (x: unknown, y: unknown, prefix: string): void => {
+    if (serialize(x) === serialize(y)) return;
+    if (x && y && typeof x === 'object' && typeof y === 'object' && !Array.isArray(x) && !Array.isArray(y)) {
+      const xo = x as Record<string, unknown>;
+      const yo = y as Record<string, unknown>;
+      const keys = new Set([...Object.keys(xo), ...Object.keys(yo)]);
+      for (const k of keys) {
+        const hasX = Object.prototype.hasOwnProperty.call(xo, k);
+        const hasY = Object.prototype.hasOwnProperty.call(yo, k);
+        if (hasX !== hasY) {
+          diffs.push(prefix ? `${prefix}.${k}` : k);
+          continue;
+        }
+        walk(xo[k], yo[k], prefix ? `${prefix}.${k}` : k);
+      }
+      return;
+    }
+    diffs.push(prefix || '<root>');
+  };
+  walk(actual, expected, '');
+  assert.fail(`${label}: differed fields=${diffs.join(',')} (count=${diffs.length})`);
+}
+
+function makeQ3Helpers(privateKeyPem: string) {
+  function makeTask(moduleOverrides: Record<string, unknown> = {}, proxySource = 'none') {
+    return {
+      id: 'task_q3',
+      parentTaskId: 'task_q3',
+      executionId: 'task_q3/run/1',
+      runWorkerId: 'task_q3/run/1',
+      moduleId: MODULE_ORACLE,
+      config: normalizeConfig({
+        runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+        proxy: { source: proxySource, rotationInterval: 1 },
+        module: {
+          [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+          [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+          [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+          [MODULE_SETTING_OCI_REGION]: 'us-sanjose-1',
+          [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+          [MODULE_SETTING_LAUNCH_SHAPE_TYPE]: LAUNCH_SHAPE_TYPE_ARM,
+          [MODULE_SETTING_LAUNCH_SUBNET_ID]: 'ocid1.subnet.m',
+          [MODULE_SETTING_LAUNCH_IMAGE_ID]: 'ocid1.image.m',
+          [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+          ...moduleOverrides,
+        },
+      }),
+    };
+  }
+
+  const validPending = {
+    intentId: 'intent_abc123',
+    createdAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+    region: 'us-sanjose-1',
+    tenancy: 'ocid1.tenancy.oc1..t1',
+    compartmentId: 'ocid1.tenancy.oc1..t1',
+    availabilityDomain: 'AD-1',
+    displayName: 'oracle-arm-2c12g',
+    shape: OCI_SHAPE_ARM_FREE,
+    ocpus: 2,
+    memoryInGBs: 12,
+    bootVolumeSizeInGBs: 50,
+    imageId: 'ocid1.image.m',
+    subnetId: 'ocid1.subnet.m',
+    sshUsername: 'ubuntu',
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+    pendingPatchSources: ['availabilityDomain'],
+  };
+
+  function makeHarness(
+    initialPd: Record<string, unknown> = {},
+    opts?: {
+      onUpdate?: (p: { set?: Record<string, unknown>; delete?: string[] }, pd: Record<string, unknown>) => void;
+      onPatch?: (p: { fillIfEmpty?: Array<Record<string, unknown>> }) => Record<string, unknown>;
+      onHttp?: (req: { method: string; url: string; headers?: Record<string, string>; body?: string }, seq: number) => unknown;
+    },
+  ) {
+    const runtimeState = new Map<string, string>();
+    const pd: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(initialPd)) {
+      pd[k] = v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+    }
+    const events: string[] = [];
+    const postTokens: string[] = [];
+    const listUrls: string[] = [];
+    const patchCalls: Array<{ fillIfEmpty?: Array<Record<string, unknown>> }> = [];
+    let discoverGets = 0;
+    let ipGets = 0;
+    let proxyResolves = 0;
+    let proxyReleases = 0;
+    let httpSeq = 0;
+
+    const seedResources = (ads = ['AD-1', 'AD-2']) => {
+      runtimeState.set(
+        'oracle.launch.runtime.resources',
+        JSON.stringify({
+          fingerprint: 'fp',
+          availabilityDomains: ads,
+          subnetId: 'ocid1.subnet.m',
+          imageId: 'ocid1.image.m',
+          imageName: 'custom',
+          cachedAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+          fromCache: true,
+        }),
+      );
+    };
+
+    const handlers = {
+      ...realCryptoHandlers(),
+      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
+      'runtime.sleep': () => ({ sleptMs: 0 }),
+      'runtime.log': () => null,
+      'runtime.exportLine': () => null,
+      'runtime.setRunProxy': () => null,
+      'runtime.setLastProxy': () => null,
+      'runtime.stateGet': (params: unknown) => {
+        const key = String((params as { key?: string }).key ?? '');
+        return runtimeState.has(key) ? { exists: true, value: runtimeState.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (params: unknown) => {
+        const p = params as { key: string; value: string };
+        runtimeState.set(p.key, p.value);
+        return null;
+      },
+      'runtime.patchModuleSettings': (params: unknown) => {
+        const p = params as { fillIfEmpty?: Array<Record<string, unknown>> };
+        events.push('patch');
+        patchCalls.push(JSON.parse(JSON.stringify(p)));
+        return opts?.onPatch ? opts.onPatch(p) : {};
+      },
+      'persistentData.get': () => JSON.parse(JSON.stringify(pd)),
+      'persistentData.update': (params: unknown) => {
+        const p = params as { set?: Record<string, unknown>; delete?: string[] };
+        opts?.onUpdate?.(p, pd);
+        if (p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set && p.delete?.includes(PERSISTENT_KEY_PENDING_LAUNCH)) {
+          events.push('commitLaunched');
+        } else if (p.set && PERSISTENT_KEY_PENDING_LAUNCH in p.set) {
+          events.push('persistPending');
+        } else if (p.delete?.includes(PERSISTENT_KEY_PENDING_LAUNCH)) {
+          events.push('deletePending');
+        } else if (p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set) {
+          events.push('updateLaunched');
+        }
+        for (const [k, v] of Object.entries(p.set ?? {})) pd[k] = JSON.parse(JSON.stringify(v));
+        for (const k of p.delete ?? []) delete pd[k];
+        return JSON.parse(JSON.stringify(pd));
+      },
+      'proxy.resolveBrowser': () => {
+        events.push('proxyResolve');
+        proxyResolves += 1;
+        return { enabled: true, source: 'resin', key: 'am-proxy-ref:q3', trustedProxy: true, hideGatewayDetail: true };
+      },
+      'proxy.reportResult': () => null,
+      'proxy.releaseLease': () => {
+        events.push('proxyRelease');
+        proxyReleases += 1;
+        return null;
+      },
+      'proxy.releaseTask': () => null,
+      'http.request': (params: unknown) => {
+        const req = params as { method: string; url: string; headers?: Record<string, string>; body?: string };
+        const seq = httpSeq++;
+        const u = new URL(req.url);
+        if (req.method === 'POST' && u.pathname === '/20160918/instances') {
+          events.push('post');
+          const persisted = pd[PERSISTENT_KEY_PENDING_LAUNCH] as { intentId?: string } | undefined;
+          assert.ok(persisted && typeof persisted.intentId === 'string' && persisted.intentId !== '', 'pending intent must be persisted before POST');
+          const parsedBody = JSON.parse(req.body ?? '{}') as { freeformTags?: Record<string, string> };
+          const headerToken = req.headers?.['opc-retry-token'] ?? '';
+          const tagToken = parsedBody.freeformTags?.autoManagerLaunchIntent ?? '';
+          assert.equal(headerToken, persisted.intentId, 'opc-retry-token must match persisted intentId');
+          assert.equal(tagToken, persisted.intentId, 'intent tag must match persisted intentId');
+          postTokens.push(headerToken);
+        } else if (req.method === 'GET' && u.pathname === '/20160918/instances') {
+          events.push('listGet');
+          listUrls.push(req.url);
+        } else if (req.method === 'GET' && (u.pathname === '/20160918/vnicAttachments' || u.pathname.startsWith('/20160918/vnics/'))) {
+          events.push('ipGet');
+          ipGets += 1;
+        } else if (req.method === 'GET') {
+          events.push('discoverGet');
+          discoverGets += 1;
+        }
+        if (opts?.onHttp) return opts.onHttp(req, seq);
+        throw new Error(`unexpected http: ${req.method} ${u.pathname}`);
+      },
+    };
+    return {
+      handlers,
+      pd,
+      runtimeState,
+      events,
+      postTokens,
+      listUrls,
+      patchCalls,
+      seedResources,
+      counts: () => ({ discoverGets, ipGets, proxyResolves, proxyReleases, posts: postTokens.length, lists: listUrls.length }),
+    };
+  }
+
+  return { makeTask, validPending, makeHarness };
+}
+
+test('Q3 pre-persist intent failure aborts with zero POST across repeated retries', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+  const h = makeHarness({ 'other.key': 'keep' }, {
+    onUpdate: (p) => {
+      if (p.set && PERSISTENT_KEY_PENDING_LAUNCH in p.set) throw new Error('disk full');
+    },
+  });
+  h.seedResources(['AD-1', 'AD-2']);
+  const before = JSON.parse(JSON.stringify(h.pd));
+  await withMockAm(h.handlers, () => {
+    const out1 = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(out1?.status, 'failed');
+    assert.match(out1?.resultMessage ?? '', /disk full/);
+    const out2 = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(out2?.status, 'failed');
+    assert.match(out2?.resultMessage ?? '', /disk full/);
+  });
+  assert.equal(h.counts().posts, 0);
+  assert.equal(h.counts().discoverGets, 0);
+  assertSameJsonFields(h.pd, before, 'pre-persist pd unchanged');
+});
+
+test('Q3 unknown outcomes and commit failures preserve pending snapshot with single POST and zero POST on re-entry', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  const cases: Array<{
+    name: string;
+    onHttp: (r: { url: string }) => unknown;
+    blockDelete?: boolean;
+    blockCommit?: boolean;
+  }> = [
+    { name: 'transport drop', onHttp: () => { throw new Error('connection reset'); } },
+    { name: '2xx missing id', onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('{}').toString('base64'), finalUrl: r.url }) },
+    { name: '2xx invalid json', onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('not-json').toString('base64'), finalUrl: r.url }) },
+    { name: 'unknown 5xx', onHttp: (r) => ({ status: 503, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'ServiceUnavailable', message: 'busy' })).toString('base64'), finalUrl: r.url }) },
+    { name: 'unstructured 400', onHttp: (r) => ({ status: 400, headers: {}, bodyBase64: Buffer.from('Bad Request').toString('base64'), finalUrl: r.url }) },
+    { name: 'unstructured 404', onHttp: (r) => ({ status: 404, headers: {}, bodyBase64: Buffer.from('Not Found').toString('base64'), finalUrl: r.url }) },
+    { name: 'non-exact capacity 500', onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity extra' })).toString('base64'), finalUrl: r.url }) },
+    { name: 'whitespace-padded capacity 500', onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: ' Out of host capacity ' })).toString('base64'), finalUrl: r.url }) },
+    {
+      name: 'definite rejection delete pending failure',
+      blockDelete: true,
+      onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'valid id but atomic commit failure',
+      blockCommit: true,
+      onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.inst.x', availabilityDomain: 'AD-1' })).toString('base64'), finalUrl: r.url }),
+    },
+  ];
+
+  for (const tc of cases) {
+    let savedPending: unknown;
+    const h = makeHarness({}, {
+      onUpdate: (p) => {
+        if (p.set && PERSISTENT_KEY_PENDING_LAUNCH in p.set) {
+          savedPending = JSON.parse(JSON.stringify(p.set[PERSISTENT_KEY_PENDING_LAUNCH]));
+        }
+        if (tc.blockDelete && p.delete?.includes(PERSISTENT_KEY_PENDING_LAUNCH) && !(p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set)) {
+          throw new Error('delete pending failed');
+        }
+        if (tc.blockCommit && p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set) {
+          throw new Error('commit launched failed');
+        }
+      },
+      onHttp: (req) => {
+        if (req.method === 'POST') return tc.onHttp(req);
+        return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+      },
+    });
+    h.seedResources(['AD-1', 'AD-2']);
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed', tc.name);
+      assert.equal(h.counts().posts, 1, `${tc.name}: single POST`);
+      assert.equal(h.counts().discoverGets, 0, `${tc.name}: zero refresh`);
+      assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], savedPending, `${tc.name}: pending unchanged`);
+
+      const reOut = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(reOut?.status, 'failed', `${tc.name}: re-entry fails`);
+      assert.equal(h.counts().posts, 1, `${tc.name}: zero new POST on re-entry`);
+      assert.equal(h.counts().discoverGets, 0, `${tc.name}: zero refresh on re-entry`);
+      assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], savedPending, `${tc.name}: pending preserved on re-entry`);
+    });
+  }
+
+  // Definite rejection clears pending and rotates intentId for next AD
+  {
+    const h = makeHarness({}, {
+      onHttp: (req) => ({
+        status: 500,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'),
+        finalUrl: req.url,
+      }),
+    });
+    h.seedResources(['AD-1', 'AD-2']);
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed');
+    });
+    assert.equal(h.postTokens.length, 2);
+    assert.notEqual(h.postTokens[0], h.postTokens[1]);
+    assert.equal(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], undefined);
+  }
+});
+
+test('Q3 malformed pending, source mismatch, and reconcile anomalies preserve pending with zero POST across two runs', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, validPending, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  const cases: Array<{
+    name: string;
+    initialPending: unknown;
+    moduleOverrides?: Record<string, unknown>;
+    errorPattern: RegExp;
+    onHttp?: (req: { url: string }) => unknown;
+    node?: 'init' | 'create';
+  }> = [
+    { name: 'malformed empty intentId', initialPending: { intentId: '' }, errorPattern: /损坏|缺失关键字段/, node: 'init' },
+    { name: 'malformed null pending', initialPending: null, errorPattern: /损坏|缺失关键字段|MALFORMED/, node: 'init' },
+    {
+      name: 'malformed pending sshKeyPair missing private key',
+      initialPending: { ...validPending, pendingPatchSources: ['sshKeyPair'] },
+      errorPattern: /损坏|缺失关键字段|sshPrivateKey/,
+      node: 'init',
+    },
+    {
+      name: 'malformed unknown pendingPatchSources',
+      initialPending: { ...validPending, pendingPatchSources: ['bogusField'] },
+      errorPattern: /损坏|缺失关键字段|未知|pendingPatchSources/,
+      node: 'init',
+    },
+    { name: 'source mismatch region', initialPending: validPending, moduleOverrides: { [MODULE_SETTING_OCI_REGION]: 'us-phoenix-1' }, errorPattern: /不一致/ },
+    { name: 'source mismatch tenancy', initialPending: validPending, moduleOverrides: { [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.other' }, errorPattern: /不一致/ },
+    { name: 'source mismatch compartment', initialPending: validPending, moduleOverrides: { [MODULE_SETTING_OCI_COMPARTMENT_ID]: 'ocid1.comp.other' }, errorPattern: /不一致/ },
+    {
+      name: 'zero matches',
+      initialPending: validPending,
+      errorPattern: /未查到匹配/,
+      onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'same displayName different tag',
+      initialPending: validPending,
+      errorPattern: /未查到匹配/,
+      onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ id: 'ocid1.inst.wrong', displayName: 'oracle-arm-2c12g', freeformTags: { autoManagerLaunchIntent: 'other' } }])).toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'ambiguous two matches',
+      initialPending: validPending,
+      errorPattern: /查到 2 个匹配/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: 'ocid1.inst.1', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+          { id: 'ocid1.inst.2', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'http error page on reconcile',
+      initialPending: validPending,
+      errorPattern: /500|OCI API/,
+      onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'boom' })).toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'non-array bad page',
+      initialPending: validPending,
+      errorPattern: /不是数组/,
+      onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('{}').toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'matched tag missing valid id',
+      initialPending: validPending,
+      errorPattern: /实例 ID 缺失或无效/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: '  ', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'matched tag conflicting compartment',
+      initialPending: validPending,
+      errorPattern: /compartmentId 缺失或不一致/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: 'ocid1.inst.1', compartmentId: 'ocid1.comp.other', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'matched tag missing compartment',
+      initialPending: validPending,
+      errorPattern: /compartmentId 缺失或不一致/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: 'ocid1.inst.1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'matched tag conflicting AD',
+      initialPending: validPending,
+      errorPattern: /availabilityDomain 缺失或不一致/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: 'ocid1.inst.1', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-OTHER', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'matched tag missing AD',
+      initialPending: validPending,
+      errorPattern: /availabilityDomain 缺失或不一致/,
+      onHttp: (r) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify([
+          { id: 'ocid1.inst.1', compartmentId: 'ocid1.tenancy.oc1..t1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+        ])).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+    {
+      name: 'duplicate opc-next-page header',
+      initialPending: validPending,
+      errorPattern: /重复页码/,
+      onHttp: (r) => ({ status: 200, headers: { 'Opc-Next-Page': ['page-2'] }, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: r.url }),
+    },
+  ];
+
+  for (const tc of cases) {
+    const h = makeHarness({ [PERSISTENT_KEY_PENDING_LAUNCH]: tc.initialPending }, { onHttp: tc.onHttp });
+    const hadKeyBefore = Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH);
+    assert.equal(hadKeyBefore, true, `${tc.name}: pending key must exist before run`);
+    const snapshotBefore = h.pd[PERSISTENT_KEY_PENDING_LAUNCH] === undefined
+      ? undefined
+      : JSON.parse(JSON.stringify(h.pd[PERSISTENT_KEY_PENDING_LAUNCH]));
+    const nodeId = tc.node === 'init' ? NODE_LAUNCH_INITIALIZE : NODE_LAUNCH_CREATE_INSTANCE;
+    const handler = tc.node === 'init' ? HANDLER_LAUNCH_INITIALIZE : HANDLER_LAUNCH_CREATE_INSTANCE;
+    await withMockAm(h.handlers, () => {
+      for (let run = 0; run < 2; run += 1) {
+        const out = oraclePlugin.executeNode?.({ task: makeTask(tc.moduleOverrides), nodeId, handler });
+        assert.equal(out?.status, 'failed', `${tc.name} run ${run + 1}`);
+        assert.match(out?.resultMessage ?? '', tc.errorPattern, `${tc.name} run ${run + 1}`);
+        assert.equal(h.counts().posts, 0, `${tc.name} run ${run + 1}: zero POST`);
+        assert.equal(h.counts().discoverGets, 0, `${tc.name} run ${run + 1}: zero discover`);
+        assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), true, `${tc.name} run ${run + 1}: pending key must remain present`);
+        assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], snapshotBefore, `${tc.name} run ${run + 1}: pending unchanged`);
+      }
+    });
+  }
+});
+
+test('Q3 unique reconcile on later page commits before IP/patch, checks IP source, manual proxy, and complete ordering', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, validPending, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  // Unique match on page 2 with case-insensitive Opc-Next-Page and URL-encoded compartmentId
+  {
+    const taskWithProxy = makeTask({}, 'resin');
+    const h = makeHarness({ [PERSISTENT_KEY_PENDING_LAUNCH]: validPending }, {
+      onHttp: (req) => {
+        const u = new URL(req.url);
+        if (u.pathname === '/20160918/instances' && !u.searchParams.get('page')) {
+          return { status: 200, headers: { 'Opc-Next-Page': ['page/2+ok'] }, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/instances' && u.searchParams.get('page') === 'page/2+ok') {
+          return {
+            status: 200,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify([{
+              id: 'ocid1.inst.found',
+              compartmentId: 'ocid1.tenancy.oc1..t1',
+              displayName: 'oracle-arm-2c12g',
+              availabilityDomain: 'AD-1',
+              freeformTags: { autoManagerLaunchIntent: 'intent_abc123' },
+            }])).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        if (u.pathname === '/20160918/vnicAttachments') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+        }
+        throw new Error(`unexpected: ${u.pathname}`);
+      },
+    });
+    await withMockAm(h.handlers, () => {
+      assert.equal(oraclePlugin.executeNode?.({ task: taskWithProxy, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task: taskWithProxy, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task: taskWithProxy, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task: taskWithProxy, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task: taskWithProxy, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE })?.resultCode, 'success');
+    });
+    assert.equal(h.counts().posts, 0);
+    assert.equal(h.counts().discoverGets, 0);
+    assert.equal(h.counts().proxyResolves, 1);
+    assert.equal(h.counts().proxyReleases, 1);
+    assert.ok(h.listUrls[1]?.includes('page=page%2F2%2Bok'), 'next page token must be URL-encoded');
+    const commitIdx = h.events.indexOf('commitLaunched');
+    const ipIdx = h.events.indexOf('ipGet');
+    const patchIdx = h.events.indexOf('patch');
+    assert.ok(commitIdx >= 0 && ipIdx > commitIdx && patchIdx > ipIdx, 'must commit launched before IP lookup and patch');
+    assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
+    const foundLaunched = h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>;
+    assert.equal(foundLaunched.instanceId, 'ocid1.inst.found');
+    assert.equal(Object.prototype.hasOwnProperty.call(foundLaunched, 'pendingPublicIpLookup'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(foundLaunched, 'pendingPatchSources'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(foundLaunched, 'tenancy'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(foundLaunched, 'compartmentId'), false);
+    assert.deepEqual(h.patchCalls[0].fillIfEmpty, [{ [MODULE_SETTING_LAUNCH_AD]: 'AD-1' }]);
+  }
+
+  // Missing/mismatched source on pendingPublicIpLookup & manual create without proxy
+  const ipPendingBase = {
+    launched: true,
+    instanceId: 'ocid1.inst.ip',
+    displayName: 'd',
+    region: 'us-sanjose-1',
+    availabilityDomain: 'AD-1',
+    shape: OCI_SHAPE_ARM_FREE,
+    bootVolumeSizeInGBs: 50,
+    imageId: 'ocid1.image.m',
+    subnetId: 'ocid1.subnet.m',
+    sshUsername: 'ubuntu',
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+    launchedAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+    pendingPublicIpLookup: true,
+  };
+  {
+    const h = makeHarness({ [PERSISTENT_KEY_LAUNCHED_INSTANCE]: ipPendingBase });
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /缺少来源/);
+    });
+    assert.equal(h.counts().posts, 0);
+  }
+  {
+    const h = makeHarness({
+      [PERSISTENT_KEY_LAUNCHED_INSTANCE]: { ...ipPendingBase, tenancy: 'ocid1.tenancy.oc1..t1', compartmentId: 'ocid1.tenancy.oc1..t1' },
+    });
+    await withMockAm(h.handlers, () => {
+      const mismatch = oraclePlugin.executeNode?.({ task: makeTask({ [MODULE_SETTING_OCI_REGION]: 'us-phoenix-1' }), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(mismatch?.status, 'failed');
+      assert.match(mismatch?.resultMessage ?? '', /不一致/);
+      const noProxy = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(noProxy?.status, 'failed');
+      assert.match(noProxy?.resultMessage ?? '', /代理/);
+    });
+    assert.equal(h.counts().posts, 0);
+  }
+
+  // Cleanup error takes precedence over failure and already_launched in executeLaunchComplete
+  {
+    const h = makeHarness({}, { onHttp: () => ({ status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: '' }) });
+    h.runtimeState.set('oracle.failure', 'primary failure');
+    h.runtimeState.set('oracle.launch.runtime.already_done', 'true');
+    h.runtimeState.set('oracle.runtime.proxy', JSON.stringify({ enabled: true, source: 'resin', key: 'k' }));
+    const failingHandlers = {
+      ...h.handlers,
+      'proxy.releaseLease': () => { throw new Error('lease release failed'); },
+    };
+    await withMockAm(failingHandlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /primary failure/);
+      assert.match(out?.resultMessage ?? '', /lease release failed/);
+    });
+  }
+});
+
+test('Q3 post-commit patch/marker failures retry remaining work with zero proxy, preserve old/manual records, and reset clears 3 keys', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, validPending, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  const baseLaunched = {
+    launched: true,
+    instanceId: 'ocid1.inst.done',
+    displayName: 'd',
+    region: 'us-sanjose-1',
+    availabilityDomain: 'AD-1',
+    shape: OCI_SHAPE_ARM_FREE,
+    bootVolumeSizeInGBs: 50,
+    imageId: 'ocid1.image.m',
+    subnetId: 'ocid1.subnet.m',
+    sshUsername: 'ubuntu',
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+    launchedAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+  };
+
+  // Patch failure -> marker clear failure -> retry succeeds with zero proxy
+  {
+    let failPatch = true;
+    let failClear = false;
+    const h = makeHarness(
+      { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: { ...baseLaunched, pendingPatchSources: ['availabilityDomain'] } },
+      {
+        onPatch: () => { if (failPatch) throw new Error('patch failed'); return {}; },
+        onUpdate: (p) => { if (failClear && p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set) throw new Error('clear marker failed'); },
+      },
+    );
+    await withMockAm(h.handlers, () => {
+      const f1 = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(f1?.status, 'failed');
+      assert.match(f1?.resultMessage ?? '', /patch failed/);
+      assert.deepEqual((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>).pendingPatchSources, ['availabilityDomain']);
+
+      failPatch = false;
+      failClear = true;
+      const f2 = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(f2?.status, 'failed');
+      assert.match(f2?.resultMessage ?? '', /clear marker failed/);
+      assert.deepEqual((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>).pendingPatchSources, ['availabilityDomain']);
+
+      failClear = false;
+      const ok = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(ok?.signal, SIGNAL_ALREADY_LAUNCHED);
+      assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>).pendingPatchSources, undefined);
+      assert.equal(h.counts().proxyResolves, 0);
+
+      // Re-run after cleared (old/completed record) does NOT patch again
+      const patchCount = h.patchCalls.length;
+      const rerun = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(rerun?.signal, SIGNAL_ALREADY_LAUNCHED);
+      assert.equal(h.patchCalls.length, patchCount);
+
+      // Manual create on completed record uses default edge with RESULT_CODE_ALREADY_LAUNCHED
+      const manual = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(manual?.status, 'complete');
+      assert.equal(manual?.signal, undefined);
+      assert.equal(manual?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+
+      // Reset clears pendingLaunch, launchedInstance, cachedResources while keeping other keys
+      h.pd[PERSISTENT_KEY_PENDING_LAUNCH] = validPending;
+      h.pd[PERSISTENT_KEY_CACHED_RESOURCES] = { fingerprint: 'f' };
+      h.pd['other.key'] = 'keep';
+      oraclePlugin.resetTaskState?.({ task: makeTask() });
+      assert.equal(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], undefined);
+      assert.equal(h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE], undefined);
+      assert.equal(h.pd[PERSISTENT_KEY_CACHED_RESOURCES], undefined);
+      assert.equal(h.pd['other.key'], 'keep');
+    });
+  }
+
+  // Old launched record without recovery markers skips without patching or proxy
+  {
+    const h = makeHarness({ [PERSISTENT_KEY_LAUNCHED_INSTANCE]: baseLaunched });
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask({}, 'resin'), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+      assert.equal(out?.signal, SIGNAL_ALREADY_LAUNCHED);
+    });
+    assert.equal(h.patchCalls.length, 0);
+    assert.equal(h.counts().proxyResolves, 0);
+    assert.equal(h.counts().posts, 0);
+  }
+});
+
+test('Q3 pendingPublicIpLookup two-round recovery clears stale proxy/resources, uses distinct fresh leases, and queries only original instanceId', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+  const initialLaunched = {
+    launched: true,
+    instanceId: 'ocid1.inst.ip-rec',
+    displayName: 'd',
+    region: 'us-sanjose-1',
+    availabilityDomain: 'AD-1',
+    shape: OCI_SHAPE_ARM_FREE,
+    bootVolumeSizeInGBs: 50,
+    imageId: 'ocid1.image.m',
+    subnetId: 'ocid1.subnet.m',
+    sshUsername: 'ubuntu',
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIManualTestKey user@host',
+    launchedAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+    pendingPublicIpLookup: true,
+    tenancy: 'ocid1.tenancy.oc1..t1',
+    compartmentId: 'ocid1.tenancy.oc1..t1',
+  };
+
+  let leaseSeq = 0;
+  let failIpCommit = true;
+  const seenProxies: string[] = [];
+  const seenIpUrls: string[] = [];
+  const h = makeHarness(
+    { [PERSISTENT_KEY_LAUNCHED_INSTANCE]: initialLaunched },
+    {
+      onUpdate: (p) => {
+        if (failIpCommit && p.set && PERSISTENT_KEY_LAUNCHED_INSTANCE in p.set) {
+          throw new Error('clear ip todo failed');
+        }
+      },
+      onHttp: (req) => {
+        const u = new URL(req.url);
+        const proxy = (req as { proxy?: string }).proxy ?? '';
+        seenProxies.push(proxy);
+        seenIpUrls.push(req.url);
+        if (u.pathname === '/20160918/vnicAttachments') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ vnicId: 'ocid1.vnic.rec1' }])).toString('base64'), finalUrl: req.url };
+        }
+        if (u.pathname === '/20160918/vnics/ocid1.vnic.rec1') {
+          return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ publicIp: '129.146.9.9' })).toString('base64'), finalUrl: req.url };
+        }
+        throw new Error(`unexpected: ${u.pathname}`);
+      },
+    },
+  );
+  const customHandlers = {
+    ...h.handlers,
+    'proxy.resolveBrowser': () => {
+      leaseSeq += 1;
+      h.events.push(`proxyResolve:${leaseSeq}`);
+      return { enabled: true, source: 'resin', key: `am-proxy-ref:lease-${leaseSeq}`, trustedProxy: true, hideGatewayDetail: true };
+    },
+  };
+
+  // Seed stale proxy and stale resources before round 1
+  h.runtimeState.set('oracle.runtime.proxy', JSON.stringify({ enabled: true, source: 'resin', key: 'am-proxy-ref:stale' }));
+  h.runtimeState.set('oracle.launch.runtime.resources', JSON.stringify({ availabilityDomains: ['STALE'] }));
+
+  const task = makeTask({}, 'resin');
+  await withMockAm(customHandlers, () => {
+    // Round 1: fails saving cleared IP todo, preserves full record, releases lease-1
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+    assert.equal(h.runtimeState.get('oracle.runtime.proxy'), '');
+    assert.equal(h.runtimeState.get('oracle.launch.runtime.resources'), '');
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY })?.status, 'complete');
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+    const r1Create = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(r1Create?.status, 'failed');
+    assert.match(r1Create?.resultMessage ?? '', /clear ip todo failed/);
+    assertSameJsonFields(h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE], initialLaunched, 'round 1 IP todo preserved');
+    const r1Complete = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+    assert.equal(r1Complete?.resultCode, 'failure');
+    assert.equal(h.runtimeState.get('oracle.runtime.proxy'), '');
+
+    // Round 2: acquires lease-2, queries only original instanceId, persists publicIp & removes todo + sources
+    failIpCommit = false;
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY })?.status, 'complete');
+    assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+    const r2Create = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(r2Create?.status, 'complete');
+    assert.equal(r2Create?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+    const r2Complete = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_COMPLETE, handler: HANDLER_LAUNCH_COMPLETE });
+    assert.equal(r2Complete?.resultCode, RESULT_CODE_ALREADY_LAUNCHED);
+  });
+
+  assert.equal(leaseSeq, 2);
+  assert.equal(h.counts().posts, 0);
+  assert.equal(h.counts().discoverGets, 0);
+  assert.equal(h.counts().proxyReleases, 2);
+  assert.equal(seenProxies.every((p) => p !== 'am-proxy-ref:stale'), true);
+  assert.deepEqual(seenProxies.slice(0, 2), ['am-proxy-ref:lease-1', 'am-proxy-ref:lease-1']);
+  assert.deepEqual(seenProxies.slice(2, 4), ['am-proxy-ref:lease-2', 'am-proxy-ref:lease-2']);
+  assert.ok(seenIpUrls.every((u) => u.includes('instanceId=ocid1.inst.ip-rec') || u.includes('/vnics/ocid1.vnic.rec1')));
+
+  const finalLaunched = h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>;
+  assert.equal(finalLaunched.instanceId, 'ocid1.inst.ip-rec');
+  assert.equal(finalLaunched.publicIp, '129.146.9.9');
+  assert.equal(Object.prototype.hasOwnProperty.call(finalLaunched, 'pendingPublicIpLookup'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(finalLaunched, 'tenancy'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(finalLaunched, 'compartmentId'), false);
+});
+
+test('Q3 fillIfEmpty respects manual overrides, partial edits, SSH half-pair skip, independent fills, and cleared re-entry', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  const liveModule: Record<string, unknown> = {
+    [MODULE_SETTING_LAUNCH_AD]: 'MANUAL-AD-1',
+    [MODULE_SETTING_LAUNCH_SUBNET_ID]: 'USER-EDITED-SUBNET',
+    [MODULE_SETTING_LAUNCH_IMAGE_ID]: '',
+    [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: '',
+    [MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY]: 'USER-EDITED-PRIV-KEY',
+  };
+
+  const applyFillIfEmpty = (p: { fillIfEmpty?: Array<Record<string, unknown>> }) => {
+    const isEmpty = (v: unknown): boolean =>
+      v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+    for (const group of p.fillIfEmpty ?? []) {
+      const keys = Object.keys(group);
+      if (keys.length === 0) continue;
+      if (keys.every((k) => isEmpty(liveModule[k]))) {
+        for (const k of keys) {
+          liveModule[k] = group[k];
+        }
+      }
+    }
+    return JSON.parse(JSON.stringify(liveModule));
+  };
+
+  const h = makeHarness(
+    {
+      [PERSISTENT_KEY_LAUNCHED_INSTANCE]: {
+        launched: true,
+        instanceId: 'ocid1.inst.fill',
+        displayName: 'd',
+        region: 'us-sanjose-1',
+        availabilityDomain: 'AUTO-AD-1',
+        shape: OCI_SHAPE_ARM_FREE,
+        bootVolumeSizeInGBs: 50,
+        imageId: 'AUTO-IMAGE-1',
+        subnetId: 'AUTO-SUBNET-1',
+        sshUsername: 'ubuntu',
+        sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoPubKey auto@host',
+        sshPrivateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nauto\n-----END OPENSSH PRIVATE KEY-----',
+        launchedAt: Date.UTC(2026, 11, 25, 18, 0, 0),
+        pendingPatchSources: ['subnetId', 'imageId', 'sshKeyPair'],
+      },
+    },
+    { onPatch: applyFillIfEmpty },
+  );
+
+  await withMockAm(h.handlers, () => {
+    const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+    assert.equal(out?.signal, SIGNAL_ALREADY_LAUNCHED);
+    assert.equal(h.patchCalls.length, 1);
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_AD], 'MANUAL-AD-1');
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_SUBNET_ID], 'USER-EDITED-SUBNET');
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_IMAGE_ID], 'AUTO-IMAGE-1');
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY], '');
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY], 'USER-EDITED-PRIV-KEY');
+    assert.equal(Object.prototype.hasOwnProperty.call(h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>, 'pendingPatchSources'), false);
+
+    // After marker cleared, user manually clears imageId and re-runs: must NOT write back
+    liveModule[MODULE_SETTING_LAUNCH_IMAGE_ID] = '';
+    const out2 = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE });
+    assert.equal(out2?.signal, SIGNAL_ALREADY_LAUNCHED);
+    assert.equal(h.patchCalls.length, 1);
+    assert.equal(liveModule[MODULE_SETTING_LAUNCH_IMAGE_ID], '');
   });
 });

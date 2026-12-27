@@ -105,10 +105,11 @@ import {
   type GoogleFamilyDetailsKind,
 } from './protocol_family_overview.ts';
 import {
+  createFamilyMemberQueue,
   familyRoleDisplayLabel,
   filterGoogleFamilyInviteBlockedEmails,
-  getOrCreateFamilyMemberQueue,
   setFamilyRunPlan,
+  snapshotManagerAccountState,
   takeFamilyRunPlan,
   type GoogleFamilyMemberCandidate,
   type GoogleFamilyRunPlan,
@@ -827,7 +828,7 @@ export function inviteGoogleFamilyEmailsBatch(
 
 function inviteGoogleFamilyMembersBatch(
   task: RuntimeTask,
-  queue: ReturnType<typeof getOrCreateFamilyMemberQueue>,
+  queue: ReturnType<typeof createFamilyMemberQueue>,
   managerEmail: string,
   targetCount: number,
   alreadyOnInvitePage: boolean,
@@ -839,7 +840,7 @@ function inviteGoogleFamilyMembersBatch(
     const need = targetCount - invited.length;
     const batch: GoogleFamilyMemberCandidate[] = [];
     while (batch.length < need) {
-      const claimed = queue.claimNext(task, managerEmail);
+      const claimed = queue.claimNext(managerEmail);
       if (!claimed.hasNext || !claimed.candidate) break;
       batch.push(claimed.candidate);
     }
@@ -905,28 +906,6 @@ function inviteGoogleFamilyMembersBatch(
     }
   }
   return invited;
-}
-
-export function snapshotManagerAccountState(): Record<string, string> {
-  const keys = [
-    STATE_RECOVERY_EMAIL,
-    STATE_TWO_FACTOR_SECRET,
-    STATE_PHONE_NUMBER,
-    STATE_PHONE_CODE_URL,
-    STATE_MANUAL_ADD_MODE,
-    STATE_MANUAL_ADD_EXISTING,
-    STATE_DB_PASSWORD,
-    STATE_DB_TWO_FACTOR_SECRET,
-    STATE_DB_RECOVERY_EMAIL,
-    STATE_DB_PHONE_NUMBER,
-    STATE_DB_PHONE_CODE_URL,
-  ];
-  const snap: Record<string, string> = {};
-  for (const key of keys) {
-    const val = stateValue(key);
-    if (val) snap[key] = val;
-  }
-  return snap;
 }
 
 export function buildMemberAccountBinding(member: GoogleFamilyMemberCandidate): AccountPoolBinding {
@@ -1521,7 +1500,7 @@ function inviteBackfillFromManager(
   req: NodeRequest,
   task: RuntimeTask,
   plan: GoogleFamilyRunPlan,
-  queue: ReturnType<typeof getOrCreateFamilyMemberQueue>,
+  queue: ReturnType<typeof createFamilyMemberQueue>,
   neededInput: number,
 ): GoogleFamilyMemberCandidate[] {
   return withScopedRuntimeState(() => {
@@ -1739,7 +1718,7 @@ export function executeFamilyManagerSetup(req: NodeRequest): NodeOutcome {
     };
   }
 
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   let invited: GoogleFamilyMemberCandidate[];
   try {
     invited = inviteGoogleFamilyMembersBatch(
@@ -1793,8 +1772,16 @@ export function executeFamilyManagerSetup(req: NodeRequest): NodeOutcome {
 
 export function executeFamilyMembersJoin(req: NodeRequest): NodeOutcome {
   const task = asTask(req);
-  const plan = takeFamilyRunPlan(task);
-  if (!plan || plan.invited.length === 0) {
+  let plan: GoogleFamilyRunPlan | null;
+  try {
+    plan = takeFamilyRunPlan(task);
+  } catch (err) {
+    return failedOutcome(err);
+  }
+  if (!plan) {
+    return failedOutcome(new Error('家庭组建执行计划缺失，无法继续处理子号接受邀请'));
+  }
+  if (plan.invited.length === 0) {
     return {
       status: 'complete',
       resultCode: 'success',
@@ -1803,7 +1790,7 @@ export function executeFamilyMembersJoin(req: NodeRequest): NodeOutcome {
     };
   }
 
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   let pending = [...plan.invited];
   let joined = 0;
   let skipped = 0;
@@ -1876,11 +1863,11 @@ export function executeFamilyMemberAccept(req: NodeRequest): NodeOutcome {
   if (!managerEmail) return failedOutcome(new Error('Google 母号邮箱为空'));
 
   const targetRegion = lookupGoogleAccountPlayRegion(managerEmail);
-  const queue = getOrCreateFamilyMemberQueue(task);
+  const queue = createFamilyMemberQueue(task);
   const members: GoogleFamilyMemberCandidate[] = [];
   try {
     while (true) {
-      const claimed = queue.claimNext(task, managerEmail);
+      const claimed = queue.claimNext(managerEmail);
       if (!claimed.hasNext || !claimed.candidate) break;
       members.push(claimed.candidate);
     }

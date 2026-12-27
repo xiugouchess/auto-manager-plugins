@@ -98,11 +98,11 @@ complete
 
 ## 3. 节点与对外调用契约
 
-Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: true` 外部节点：
+Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `launch_instance` 5 个，见 4.5 节分表），均无 `exported: true` 外部节点。本节列出 `registration` 工作流的 17 个节点：
 
 | 节点 ID (`node.id`) | 处理器 | 依赖能力 | 信号与幂等状态 |
 | --- | --- | --- | --- |
-| `initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；清空 9 个运行时状态键 |
+| `initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；调用 `clearRuntimeResources()` 清空 12 个运行时状态键（含 9 个注册键与 3 个开机运行键） |
 | `open-signup` | `oracle.registration.open_signup` | `browser` | `default` / `failed` |
 | `fill-identity` | `oracle.registration.fill_identity` | `browser` | `default` / `failed` |
 | `solve-captcha` | `oracle.registration.solve_captcha` | `browser` | `default` / `failed`；调用 `browser.solveHcaptcha` |
@@ -128,7 +128,7 @@ Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: tru
 
 - **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession，适合挂载定时任务（如每 1–2 分钟高频尝试开机）。
 - **机型、系统与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，参数范围保留 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），默认系统镜像为 **Ubuntu 24.04 Minimal**（同时提供 Ubuntu 24.04、Ubuntu 22.04 Minimal、Ubuntu 22.04、Oracle Linux 9/8、Debian 12），引导卷硬盘支持 50–200 GB（默认 50 GB，OCI API 要求引导卷不小于 50 GB）。
-- **免费账号额度说明（仅说明，插件不收紧代码上限）**：当前 Oracle 免费账号的 ARM（`VM.Standard.A1.Flex`）月度免费额度已减半为 **1,500 OCPU 小时**（对应内存免费额度同步砍半，即 9,000 GB 小时；按全月 7×24 小时常开折算相当于 **2 核 / 12 GB**，这也是插件默认配置为 2C / 12G 的原因）；若按上限 4C / 24G 开机虽接口与插件校验允许，但会在半个月内耗尽免费额度。**AMD 免费机型与硬盘总额度不变**，账号总块存储/引导卷免费容量仍为 **200 GB**。
+- **免费账号额度说明（与插件校验边界区分）**：依据 Oracle 官方 [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) 文档，Always Free 的 A1（`VM.Standard.A1.Flex`）月度免费额度为 **1,500 OCPU 小时** 与 **9,000 GB 小时**，启动卷与块卷合计免费容量为 **200 GB**（实际租户可用额度以 Oracle 官方页面及目标租户控制台为准）。插件自身仅按固定默认值与输入范围做本地校验（ARM 默认 `2` 核 / `12` GB、输入范围 `1–4` 核 / `6–24` GB；引导卷默认 `50` GB、输入范围 `50–200` GB），不读取租户配额，也不收紧参数上限。
 
 ### 4.2 任务设置项
 
@@ -151,26 +151,29 @@ Oracle 插件所有 17 个节点均为工作流内部节点，无 `exported: tru
 
 ### 4.3 防重复开机、防死循环与防刷接口机制
 
-1. **防重复开机（本地记录短路跳过 + 任务重置重开）**：
-   - 任意一次开机成功后，插件立即将完整实例记录（`launched: true`、`instanceId`、`displayName`、`region`、`availabilityDomain`、`shape`、规格、引导卷大小、`publicIp`、`imageId`/`imageName`、`subnetId`、`sshUsername`、`sshPublicKey`、自动生成时的 `sshPrivateKey` 与 `launchedAt`）持久化到本任务 `PersistentData` 的 `oracle.launch.launchedInstance`。
-   - 后续无论是定时任务自动触发还是手动点击运行，首节点 `launch-initialize` 都会优先检查该本地记录：一旦命中，**不申请代理、不发任何 Oracle 远端 API 请求**，直接记录摘要日志并通过 `runtime.exportLine` 重新导出实例与自动生成的 SSH 密钥（防止运行日志 20 次会话轮转后丢失），随后发出 `already_launched` 信号跳过 `launch-acquire-proxy`、`launch-discover-resources`、`launch-create-instance` 直达收尾（统计码 `already_launched`）。
-   - 如确需同一任务重新开机，需点击任务「重置」（触发 `resetTaskState` 清理本任务的 `oracle.launch.launchedInstance` 与 `oracle.launch.cachedResources`）或新建任务。
-   - 任务间严格隔离：`PersistentData` 与 `runtime.patchModuleSettings` 均按宿主闭包绑定当前任务 ID，任务 A 已开机或回灌设置不会影响任务 B。
-2. **防资源探测刷接口与死循环（指纹缓存 + 单次重探 + 10 分钟冷却）**：
+1. **防重复开机（待确认意图持久化 + 只读对账 + 本地成功记录短路跳过 + 任务重置重开）**：
+   - 依据 `src/launch.ts` 实际执行次序：每次准备发起 `POST /20160918/instances` 前，先以 `randomHex(16)` 生成无业务含义的唯一标识，将 `opc-retry-token` 请求头与 `freeformTags.autoManagerLaunchIntent` 设为同一标识，并**先单次落盘**待确认记录 `oracle.launch.pendingLaunch`（含来源 `region`/`tenancy`/`compartmentId`、AD、显示名、规格、自动生成时的 SSH 对与 `pendingPatchSources` 字段名列表，不保存 API 私钥/令牌/签名/代理等凭据）。持久化失败直接中断且零 POST。
+   - **明确拒绝 vs 未知结果**：仅结构化 OCI 错误（`ociCode` 非空）且 HTTP 为 `400`/`401`/`403`/`404`，或 `500` + `InternalError` + `message` 精确为 `Out of host capacity` / `Out of host capacity.` 时，才先删除待确认记录（删除失败即中止）后走原有资源刷新冷却或换 AD 延迟逻辑。网络断连、2xx 无有效非空 `id`、无效 JSON、未知 5xx、无结构 4xx 等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不换 AD 或刷缓存。
+   - **分阶段恢复与只读对账**：下次 `launch-initialize`（或手动进入 `launch-create-instance`）优先检查 `oracle.launch.pendingLaunch`（畸形记录直接报错并保留原状，绝不按缺键新建）。待确认存在时跳过资源探测（经 `launch-acquire-proxy` 重新获取本轮代理），核对当前 `region`/`tenancy`/`compartmentId` 与发起时一致后，分页 `GET /20160918/instances`（检查重复 `opc-next-page` 页码）按同一意图标签匹配唯一实例 ID（禁止按同名匹配）；身份不符、零条、多条、坏页或查询错误均保留未决并停止，绝不重发创建。
+   - **原子转成功与按组补空**：创建返回 ID 或对账唯一命中后，立即在**一次** `persistentDataUpdate` 中 `set` `oracle.launch.launchedInstance` 并 `delete` `oracle.launch.pendingLaunch`，写入 `pendingPublicIpLookup: true`、`tenancy`/`compartmentId` 与 `pendingPatchSources`（先于任何公网 IP 查询、输出与回灌）。随后按需补查公网 IP（成功后移除附加来源字段），再调用 `runtime.patchModuleSettings({ fillIfEmpty })` 按组条件补空（AD、子网、镜像各一组，自动生成 SSH 公私钥同为一组；手填项排除；全部完成或无待办后清除 `pendingPatchSources`）。仅补配置时无需申请代理；若 `oracle.launch.launchedInstance` 已无待办（含旧版无恢复标记记录），`launch-initialize` 短路跳过并发出 `already_launched` 信号直达 `launch-complete`（手动进 `create` 走 default 边返回 `already_launched`）。
+   - 如确需同一任务重新开机，需先在 Oracle 控制台核实远端实例状态，再点击任务「重置」（触发 `resetTaskState` 清理本任务的 `oracle.launch.pendingLaunch`、`oracle.launch.launchedInstance` 与 `oracle.launch.cachedResources`，仅清本地记录，不影响远端实例或其它持久键）或新建任务。
+   - 任务间隔离：`PersistentData` 与 `runtime.patchModuleSettings` 均按宿主闭包绑定当前任务 ID，任务 A 的记录或回灌不会写入任务 B。
+2. **资源探测缓存与受控重探（指纹缓存 + 单次重探 + 10 分钟冷却）**：
    - 首次运行时，对留空的可用区 AD、公网子网（优先非 private 公网子网）与严格匹配架构及标准/Minimal 变体的最新官方镜像执行一次探测，按配置指纹（`tenancy` / `compartmentId` / `region` / `shape` / `osPreset` / 手动覆盖项）写入 `oracle.launch.cachedResources`。
-   - 后续高频定时重试期间，只要配置指纹未变，常规开机失败（库存不足 `500 Out of host capacity`、限流 `429`、配额上限 `LimitExceeded` / `QuotaExceeded`、网络波动等）**始终复用本地缓存，零远端探测请求**。
-   - 仅当「命中本地缓存」且 `LaunchInstance` 返回资源失效类错误（HTTP `404`，或涉及子网/镜像/可用区的 `400` 且排除配额上限错误）时，才触发一次受控重探：
-     - **冷却拦截**：若距离上次探测/重探不足 **10 分钟**（`LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 600,000ms`），直接报错跳过重探，防止定时任务每分钟反复刷探测接口；
-     - **新鲜探测失败不二次刷**：若本轮刚新鲜探测出的资源本身就报资源错，记录 `lastRefreshAt` 进入冷却并直接失败，不重复探测；
+   - 后续运行只要配置指纹未变，仅在明确的容量拒绝（`500` + `ociCode: "InternalError"` + `message` 精确为 `Out of host capacity` / `Out of host capacity.`）或结构化 `400`/`401`/`403`/`404`（`ociCode` 非空，如 `LimitExceeded` / `QuotaExceeded`）先删除待确认记录后，才复用指纹缓存而不重新发起远端探测。`429`、网络断连、2xx 缺失有效 `id`、无效 JSON、未知 5xx 或无结构 4xx 等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不走缓存后再次创建，下次运行仅做只读对账。
+   - 仅当「命中本地缓存」且 `LaunchInstance` 返回 `ociCode` 非空的结构化资源失效类错误（HTTP `404`，或涉及子网/镜像/可用区的 `400` 且排除配额上限错误）并已删除待确认记录时，才触发一次受控重探：
+     - **冷却拦截**：若距离上次探测/重探不足 **10 分钟**（`LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 600,000ms`），直接报错跳过重探；
+     - **新鲜探测失败不二次重探**：若本轮刚新鲜探测出的资源本身就报资源错，记录 `lastRefreshAt` 进入冷却并直接失败；
      - **结果无变化不重发开机**：重探后若 AD / 子网 / 镜像与缓存一致，直接报错停止，不发起重复 `POST /instances`；
-     - **至多重试 1 次**：仅当重探结果确实变化时，当轮用新资源立即重试 1 次开机；若仍报资源错直接终止，绝不递归死循环。
-3. **防认证/参数错误刷爆所有可用区（4xx 快速熔断）**：
-   - 当 `POST /20160918/instances` 返回 HTTP `400` / `401` / `403` / `404`（如密钥指纹不匹配、权限不足、参数非法、配额超限等）时，首个 AD 即刻中断整轮循环，不再无意义尝试其余 AD，也不进入多区域等待。
-4. **防多区域突发并发（多 AD 自动识别随机间隔）**：
-   - 开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 真随机等待 `[最小, 最大]` 秒后再发起下一次请求，平摊突发并发。
-   - 单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发 4xx 熔断时均不产生多余等待。
-5. **防失败误改写设置（仅开机成功回灌 + 仅填原留空项）**：
-   - 任何失败或库存不足重试期间均不回灌任务设置；仅在开机真正成功后，才将原表单留空且由插件自动探测/生成的 AD、子网 OCID、镜像 OCID 以及自动生成的 Ed25519 SSH 公私钥通过 `runtime.patchModuleSettings` 写回当前任务自身设置，不覆盖用户显式填写的字段。
+     - **当轮至多重试 1 次**：仅当重探结果确实变化时，当轮用新资源立即重试 1 次开机；若仍报资源错直接终止，不在同一轮次内递归重复探测。
+3. **4xx 快速熔断**：
+   - 当 `POST /20160918/instances` 返回 `ociCode` 非空的结构化 HTTP `400` / `401` / `403` / `404`（如密钥指纹不匹配、权限不足、参数非法、配额超限等）时，先删除 `oracle.launch.pendingLaunch` 并在首个 AD 即刻中断整轮循环，不再继续尝试其余 AD，也不进入多区域等待；无结构 4xx 视为未知结果，保留 `pendingLaunch` 并停止以待只读对账。
+4. **多区域防并发随机间隔（多 AD 自动识别）**：
+   - 仅在已明确的容量拒绝（`500` + `InternalError` + `Out of host capacity` / `Out of host capacity.`）并已删除待确认记录时才继续切换下一个 AD；开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 随机等待 `[最小, 最大]` 秒后再发起下一次请求。
+   - 未知结果（含 `429`、断连、未知 5xx、无结构 4xx）、单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发结构化 4xx 熔断时均不继续换 AD，也不产生多余等待。
+5. **成功回灌与回灌失败边界（按组条件补空）**：
+   - 任何开机失败或库存不足重试期间均不回灌任务设置；仅在 `oracle.launch.launchedInstance` 原子持久化并清除 `oracle.launch.pendingLaunch` 之后，才按 `pendingPatchSources` 通过 `runtime.patchModuleSettings({ fillIfEmpty })` 分组回灌（AD、子网、镜像各一组，自动生成 SSH 公私钥同为一组），初始手填项始终排除，不覆盖后续手改值或已核销后主动清空的字段。
+   - 若回灌调用或核销失败，不会撤销已创建的远端实例，也不会回滚已写入的 `oracle.launch.launchedInstance`；`pendingPatchSources` 会保留至下次运行自动续补完成（纯配置补写不重新申请代理、不发远端请求）。
 
 ### 4.4 信号流转与统计口径
 
@@ -194,8 +197,8 @@ launch-complete
 
 | 节点 ID (`node.id`) | 处理器 | 依赖能力 | 说明 |
 | --- | --- | --- | --- |
-| `launch-initialize` | `oracle.launch.initialize` | 无 | 读取本地开机记录（命中即重导实例/SSH 信息并发 `already_launched` 跳过远端），否则校验 OCI 凭据、规格与多区域防并发参数 |
-| `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请代理并记录运行代理 |
-| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 优先命中 `oracle.launch.cachedResources` 指纹缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存（不回灌设置） |
-| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 按 AD 顺序签发 OCI `LaunchInstance`（留空 SSH 公钥自动生成 Ed25519 密钥对；支持多 AD 随机防并发间隔、4xx 熔断及缓存资源单次冷却重探）；仅成功后落盘 `launchedInstance`、按需回灌留空设置并导出 |
-| `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约、清理临时状态并输出最终统计码（`success` / `already_launched` / `failure`） |
+| `launch-initialize` | `oracle.launch.initialize` | 无 | 优先读取 `oracle.launch.pendingLaunch`（畸形即停，存在则校验同源并进入只读对账）与 `oracle.launch.launchedInstance`（有 IP 待办则校验同源，仅配置待办则本地按组补空，无待办即重导并发 `already_launched` 跳过）；否则校验 OCI 凭据与规格参数 |
+| `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请本轮代理并记录运行代理 |
+| `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 待确认对账或已开机恢复阶段跳过探测；否则优先命中 `oracle.launch.cachedResources` 指纹缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存 |
+| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 优先只读对账未决意图或完成已有成功记录的 IP/配置待办（零 POST）；否则每次 POST 前先落盘 `pendingLaunch` 并携带同值 `opc-retry-token` 与标签，成功或唯一命中后原子替换 `launchedInstance`，再查公网 IP 与按 `fillIfEmpty` 组补空 |
+| `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约并清理临时状态；结果顺序优先返回清理错误，其次 `failure`，最后 `already_launched` / `success` |

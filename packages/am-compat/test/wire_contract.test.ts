@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { createMockAm } from '@am/sdk/testing';
+import { createMockAm, withMockAm } from '@am/sdk/testing';
 import {
   accountWebSessionKey,
   browserQueryElements,
@@ -51,14 +51,22 @@ import {
   accountPoolOutlookRecoveryEmail,
   browserGetHTML,
   browserGetHTMLResult,
+  documentDeleteWithTask,
+  documentReplaceAndClearTaskProfile,
   fsMkdir,
   fsWriteFile,
+  persistentDataUpdate,
   proxyReportResult,
+  runtimeClaimRunIndex,
+  runtimePatchModuleSettings,
   runtimeReadAssetBytes,
   runtimeStepOutputGet,
+  smsWaitCode,
+  tasksStartTask,
   type BrowserState,
   type ProxyResultRequest,
 } from '../src/index.ts';
+import type { SMSCodeResult, TaskRecord, TaskStartOptions } from '@am/sdk';
 
 test('browserQueryElements unwraps host BrowserElementSnapshot { url, title, elements }', () => {
   const mock = createMockAm({
@@ -484,11 +492,11 @@ test('mock capability surface matches the host wire contract', () => {
     return count + countMethods(methods);
   }, 0);
   assert.equal(namespaces.length, 26);
-  assert.equal(capabilityCount, 245);
+  assert.equal(capabilityCount, 248);
   assert.equal('accountPool' in mock.am, true);
 });
 
-test('SDK declarations exactly cover the 26 mock capabilities and 245 methods', () => {
+test('SDK declarations exactly cover the 26 mock capabilities and 248 methods', () => {
   const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
   const source = ts.createSourceFile(
     declarationPath,
@@ -545,7 +553,7 @@ test('SDK declarations exactly cover the 26 mock capabilities and 245 methods', 
   runtimeMethods.delete('log.info');
   runtimeMethods.delete('log.warn');
   runtimeMethods.delete('log.error');
-  assert.equal(declaredMethods.size, 245);
+  assert.equal(declaredMethods.size, 248);
   assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
 
   const dynamicReturns = new Set([
@@ -681,4 +689,252 @@ test('generic network capture, read-only frame primitives, and evalMainWorld pre
       preloadCapture: { captureId: 'cap-1', resourceId: 'res-1' },
     },
   });
+});
+
+test('tasksStartTask and smsWaitCode preserve strict wire contracts and compile-time types', () => {
+  type SdkStartArgs = Parameters<typeof am.tasks.startTask>;
+  type SdkStartParams = SdkStartArgs[0];
+  type CompatStartParams = Parameters<typeof tasksStartTask>;
+  type ValidSdkStart = { id: string; options: TaskStartOptions };
+  type SdkSmsHasReceivedAt = ReturnType<typeof am.sms.waitCode> extends { receivedAt: number } ? true : false;
+  type SdkStartReturnMatches = ReturnType<typeof am.tasks.startTask> extends TaskRecord ? true : false;
+  const validStart: SdkStartParams = { id: 'task_1', options: { runCount: 1, concurrency: 1 } };
+  const _validCompat: CompatStartParams = [validStart.id, validStart.options];
+  const _validSdkAssign: ValidSdkStart = validStart;
+  const _sdkSmsHasReceivedAt: SdkSmsHasReceivedAt = true;
+  const _sdkStartReturnMatches: SdkStartReturnMatches = true;
+  void [_validCompat, _validSdkAssign, _sdkSmsHasReceivedAt, _sdkStartReturnMatches];
+
+  // @ts-expect-error SDK startTask requires request parameter
+  const _sdkMissingRequest: SdkStartArgs = [];
+  // @ts-expect-error SDK startTask requires options
+  const _sdkMissingOptions: SdkStartParams = { id: 'task_1' };
+  // @ts-expect-error SDK startTask requires id
+  const _sdkMissingId: SdkStartParams = { options: { runCount: 1, concurrency: 1 } };
+  // @ts-expect-error SDK startTask requires runCount
+  const _sdkMissingRunCount: SdkStartParams = { id: 'task_1', options: { concurrency: 1 } };
+  // @ts-expect-error SDK startTask requires concurrency
+  const _sdkMissingConcurrency: SdkStartParams = { id: 'task_1', options: { runCount: 1 } };
+  // @ts-expect-error compat tasksStartTask requires arguments
+  const _compatMissingArgs: CompatStartParams = [];
+  // @ts-expect-error compat tasksStartTask requires string id
+  const _compatMissingId: CompatStartParams = [undefined, validStart.options];
+  // @ts-expect-error compat tasksStartTask requires options
+  const _compatMissingOptions: CompatStartParams = ['task_1'];
+  // @ts-expect-error compat tasksStartTask requires runCount
+  const _compatMissingRunCount: CompatStartParams = ['task_1', { concurrency: 1 }];
+  // @ts-expect-error compat tasksStartTask requires concurrency
+  const _compatMissingConcurrency: CompatStartParams = ['task_1', { runCount: 1 }];
+  // @ts-expect-error SMSCodeResult requires receivedAt
+  const _smsMissingReceivedAt: SMSCodeResult = { code: '123456' };
+  void [_sdkMissingRequest, _sdkMissingOptions, _sdkMissingId, _sdkMissingRunCount, _sdkMissingConcurrency];
+  void [_compatMissingArgs, _compatMissingId, _compatMissingOptions, _compatMissingRunCount, _compatMissingConcurrency];
+  void _smsMissingReceivedAt;
+
+  const taskResult = {
+    id: 'task_1',
+    name: 'demo',
+    status: 'running',
+    syncUid: '',
+    runnerNodeId: '',
+    moduleId: 'demo_mod',
+    module: 'demo_mod',
+    config: {},
+    nodes: [],
+    runStats: {},
+    runInfo: {},
+    cursorOrder: 0,
+    runIndex: 1,
+    sortOrder: 0,
+    groupId: 1,
+    createdAt: 1,
+    updatedAt: 2,
+    startedAt: 3,
+    stoppedAt: 0,
+  } satisfies TaskRecord;
+  const smsResult = { code: '654321', receivedAt: 1700000001234 } satisfies SMSCodeResult;
+
+  const mock = createMockAm({
+    'tasks.startTask': () => taskResult,
+    'sms.waitCode': () => smsResult,
+  });
+  const restore = mock.install();
+  try {
+    const started: TaskRecord = tasksStartTask('task_1', { runCount: 2, concurrency: 1 });
+    assert.deepEqual(started, taskResult);
+    const delivery: SMSCodeResult = smsWaitCode('lease_1');
+    const receivedAt: number = delivery.receivedAt;
+    assert.deepEqual(delivery, smsResult);
+    assert.equal(typeof receivedAt, 'number');
+    assert.equal(receivedAt, smsResult.receivedAt);
+  } finally {
+    restore();
+  }
+
+  assert.deepEqual(mock.calls, [
+    { cap: 'tasks.startTask', params: { id: 'task_1', options: { runCount: 2, concurrency: 1 } } },
+    { cap: 'sms.waitCode', params: { leaseId: 'lease_1' } },
+  ]);
+});
+
+test('document bound transaction wrappers forward params and propagate errors', () => {
+  const deleteParams = {
+    collection: 'intake_site_accounts',
+    key: 'site_1',
+    expected: { id: 'site_1', username: 'old' },
+    taskId: 'task_1',
+    expectedTaskSyncUid: 'sync_1',
+  };
+  const replaceParams = {
+    collection: 'intake_site_accounts',
+    key: 'site_1',
+    expected: { id: 'site_1', username: 'old' },
+    taskId: 'task_1',
+    expectedTaskSyncUid: 'sync_1',
+    value: { id: 'site_1', username: 'new' },
+  };
+  const mock = createMockAm({
+    'documents.deleteWithTask': () => ({ deleted: true }),
+    'documents.replaceAndClearTaskProfile': () => ({ updated: true }),
+  });
+  const restore = mock.install();
+  try {
+    assert.equal(documentDeleteWithTask(deleteParams), true);
+    assert.equal(documentReplaceAndClearTaskProfile(replaceParams), true);
+  } finally {
+    restore();
+  }
+  assert.deepEqual(mock.calls, [
+    { cap: 'documents.deleteWithTask', params: deleteParams },
+    { cap: 'documents.replaceAndClearTaskProfile', params: replaceParams },
+  ]);
+
+  const errMock = createMockAm({
+    'documents.deleteWithTask': () => {
+      throw new Error('delete conflict');
+    },
+    'documents.replaceAndClearTaskProfile': () => {
+      throw new Error('replace conflict');
+    },
+  });
+  const restoreErr = errMock.install();
+  try {
+    assert.throws(() => documentDeleteWithTask(deleteParams), /delete conflict/);
+    assert.throws(() => documentReplaceAndClearTaskProfile(replaceParams), /replace conflict/);
+  } finally {
+    restoreErr();
+  }
+});
+
+test('persistentDataUpdate forwards legacy set/delete, atomic append, return value, and errors', async () => {
+  const calls: unknown[] = [];
+  const legacyParams = { set: { cursor: 10 }, delete: ['oldKey'] };
+  const appendParams = {
+    append: {
+      key: 'nexbrowser',
+      field: 'proxies',
+      items: [{ host: 'p1.example.test', port: 1080 }],
+      set: { updatedAtUnixMilli: 1700000000000 },
+    },
+  };
+  await withMockAm(
+    {
+      'persistentData.update': (params) => {
+        calls.push(params);
+        return { ok: true, count: calls.length };
+      },
+    },
+    () => {
+      assert.deepEqual(persistentDataUpdate(legacyParams), { ok: true, count: 1 });
+      assert.deepEqual(persistentDataUpdate(appendParams), { ok: true, count: 2 });
+    },
+  );
+  assert.deepEqual(calls, [legacyParams, appendParams]);
+
+  await withMockAm(
+    {
+      'persistentData.update': () => {
+        throw new Error('append conflict');
+      },
+    },
+    () => {
+      assert.throws(() => persistentDataUpdate(appendParams), /append conflict/);
+    },
+  );
+});
+
+test('runtimePatchModuleSettings forwards fillIfEmpty, set, delete, return value, and errors', async () => {
+  const calls: unknown[] = [];
+  const params = {
+    fillIfEmpty: [
+      { fieldA: 'a', fieldB: 'b' },
+      { fieldC: 'c' },
+    ],
+    set: { explicitKey: 'v' },
+    delete: ['obsoleteKey'],
+  };
+  await withMockAm(
+    {
+      'runtime.patchModuleSettings': (received) => {
+        calls.push(received);
+        return { fieldA: 'a', fieldB: 'b', fieldC: 'c', explicitKey: 'v' };
+      },
+    },
+    () => {
+      const result = runtimePatchModuleSettings(params);
+      assert.deepEqual(result, { fieldA: 'a', fieldB: 'b', fieldC: 'c', explicitKey: 'v' });
+    },
+  );
+  assert.deepEqual(calls, [params]);
+
+  await withMockAm(
+    {
+      'runtime.patchModuleSettings': () => {
+        throw new Error('patch failed');
+      },
+    },
+    () => {
+      assert.throws(() => runtimePatchModuleSettings(params), /patch failed/);
+    },
+  );
+});
+
+test('runtimeClaimRunIndex forwards params, preserves 0 and -1, supports peek, and propagates errors', async () => {
+  const calls: unknown[] = [];
+  const replies = [0, 1, -1, 1];
+  await withMockAm(
+    {
+      'runtime.claimRunIndex': (received) => {
+        calls.push(received);
+        return replies.shift();
+      },
+    },
+    () => {
+      const first: number = runtimeClaimRunIndex('family_member_cursor', 2);
+      const peeked: number = runtimeClaimRunIndex('family_member_cursor', 2, true);
+      const exhausted: number = runtimeClaimRunIndex('family_member_cursor', 2);
+      const explicitFalse: number = runtimeClaimRunIndex('family_member_cursor', 2, false);
+      assert.equal(first, 0);
+      assert.equal(peeked, 1);
+      assert.equal(exhausted, -1);
+      assert.equal(explicitFalse, 1);
+    },
+  );
+  assert.deepEqual(calls, [
+    { key: 'family_member_cursor', limit: 2 },
+    { key: 'family_member_cursor', limit: 2, peek: true },
+    { key: 'family_member_cursor', limit: 2 },
+    { key: 'family_member_cursor', limit: 2, peek: false },
+  ]);
+
+  await withMockAm(
+    {
+      'runtime.claimRunIndex': () => {
+        throw new Error('claim failed');
+      },
+    },
+    () => {
+      assert.throws(() => runtimeClaimRunIndex('family_member_cursor', 2), /claim failed/);
+    },
+  );
 });
