@@ -6,10 +6,14 @@ import { describe, it } from 'node:test';
 import { withMockAm } from '@am/sdk/testing';
 import type { TaskConfig } from '@am/compat';
 import {
+  HANDLER_BROWSER_PROBE_OPEN,
   HANDLER_CAPTCHA_DIAGNOSTIC,
   HANDLER_RECAPTCHA_QUEUE,
   MODULE_BROWSER_PROBE,
   MODULE_GENERAL_AUTOMATION,
+  MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN,
+  MODULE_SETTING_BROWSER_PROBE_URLS,
+  MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS,
   MODULE_SETTING_CAPTCHA_MODE,
   MODULE_SETTING_CAPTCHA_SAMPLES,
   MODULE_SETTING_CAPTCHA_TYPE,
@@ -25,12 +29,15 @@ import {
   MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
   RECAPTCHA_QUEUE_COMMAND_COUNT,
   RESIN_IPINFO_RANGE_ALL,
+  WORKFLOW_BROWSER_PROBE,
   WORKFLOW_CAPTCHA_DIAGNOSTIC,
   WORKFLOW_RESIN_IPINFO_COLLECTION,
   WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   normalizeRequesterExamples,
   normalizeHcaptchaPrompt,
   normalizeHcaptchaPromptDir,
+  imageSize,
+  parseExampleDomObservation,
   executeHcaptchaDatasetCollection,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
@@ -44,6 +51,62 @@ import {
 
 function encodeUTF8Base64(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64');
+}
+
+function makeMinimalJpeg(width: number, height: number, marker = 0xc0): Buffer {
+  const buf = Buffer.alloc(17);
+  buf[0] = 0xff;
+  buf[1] = 0xd8;
+  buf[2] = 0xff;
+  buf[3] = marker;
+  buf.writeUInt16BE(11, 4); // segment length
+  buf[6] = 8; // precision
+  buf.writeUInt16BE(height, 7);
+  buf.writeUInt16BE(width, 9);
+  buf[11] = 1; // components
+  buf[12] = 1;
+  buf[13] = 0x11;
+  buf[14] = 0;
+  buf[15] = 0xff;
+  buf[16] = 0xd9;
+  return buf;
+}
+
+function encodeSimpleMsgpack(value: unknown): Buffer {
+  const chunks: Buffer[] = [];
+  const write = (v: unknown): void => {
+    if (v === null || v === undefined) {
+      chunks.push(Buffer.from([0xc0]));
+    } else if (typeof v === 'boolean') {
+      chunks.push(Buffer.from([v ? 0xc3 : 0xc2]));
+    } else if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0x7f) {
+      chunks.push(Buffer.from([v]));
+    } else if (typeof v === 'string') {
+      const b = Buffer.from(v, 'utf8');
+      if (b.length <= 31) chunks.push(Buffer.from([0xa0 | b.length]), b);
+      else if (b.length <= 0xff) chunks.push(Buffer.from([0xd9, b.length]), b);
+      else {
+        const hdr = Buffer.alloc(3);
+        hdr[0] = 0xda;
+        hdr.writeUInt16BE(b.length, 1);
+        chunks.push(hdr, b);
+      }
+    } else if (Array.isArray(v)) {
+      chunks.push(Buffer.from([0x90 | v.length]));
+      for (const item of v) write(item);
+    } else if (typeof v === 'object') {
+      const entries = Object.entries(v as Record<string, unknown>);
+      chunks.push(Buffer.from([0x80 | entries.length]));
+      for (const [k, val] of entries) {
+        write(k);
+        write(val);
+      }
+    } else {
+      throw new Error('unsupported test msgpack value: ' + typeof v);
+    }
+  };
+  write(value);
+  return Buffer.concat(chunks);
 }
 
 const PNG_1X1_BASE64 =
@@ -167,6 +230,8 @@ describe('general_automation manifest, describe & config', () => {
     let fetchCalls = 0;
     let screenshotCalls = 0;
     let evals = 0;
+    let exampleDomPolls = 0;
+    const callOrder: string[] = [];
     const written: Array<{ path: string; content: string; bytes: Buffer }> = [];
     const captured: Record<number, Array<Record<string, unknown>>> = {};
     const blobs: Record<string, Buffer> = {};
@@ -229,9 +294,9 @@ describe('general_automation manifest, describe & config', () => {
             { datapoint_uri: 'https://imgs.test/tip/tile-' + index + '-2.jpg', task_key: 'tk-' + index + '-2' },
           ],
         };
-        blobs['tile1-' + index] = Buffer.from('TILE-1-' + index, 'utf8');
-        blobs['tile2-' + index] = Buffer.from('TILE-2-' + index, 'utf8');
-        blobs['ex-' + index] = Buffer.from('EXAMPLE-' + index, 'utf8');
+        blobs['tile1-' + index] = makeMinimalJpeg(128, 128);
+        blobs['tile2-' + index] = makeMinimalJpeg(128, 128);
+        blobs['ex-' + index] = makeMinimalJpeg(110, 440);
         list.push(
           { resourceId: 'tile1-' + index, requestId: 'req-t1-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/tile-' + index + '-1.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['tile1-' + index].length },
           { resourceId: 'tile2-' + index, requestId: 'req-t2-' + index, contextId: 'tab-1', url: 'https://imgs.test/tip/tile-' + index + '-2.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['tile2-' + index].length },
@@ -265,6 +330,7 @@ describe('general_automation manifest, describe & config', () => {
         },
         'browser.openURL': () => {
           opens += 1;
+          callOrder.push('openURL');
           return { result: { url: 'https://example.test/demo' } };
         },
         'browser.frames.inspect': (p) => {
@@ -305,6 +371,7 @@ describe('general_automation manifest, describe & config', () => {
         },
         'browser.networkCapture.start': () => {
           captureStarted += 1;
+          callOrder.push('captureStart');
           return { captureId: 'cap-1' };
         },
         'browser.networkCapture.list': () => {
@@ -360,7 +427,45 @@ describe('general_automation manifest, describe & config', () => {
           }
           throw new Error('loaded resource not found');
         },
-        'browser.evalMainWorld': () => { evals += 1; throw new Error('evalMainWorld 不应该在明文 payload 路径被调用'); },
+        'browser.evalMainWorld': (p) => {
+          evals += 1;
+          const script = String((p as { request?: { script?: string } }).request?.script ?? '');
+          assert.ok(script.includes('.challenge-example'), '明文 payload 仅应调用示例图 DOM 检查脚本');
+          assert.equal(promptIndex, 4, '只有带 example 的第 5 题应检查示例图 DOM');
+          exampleDomPolls += 1;
+          if (exampleDomPolls === 1) {
+            // simulate pre-positionImage centered state (-180px, loading spinner still visible)
+            return {
+              value: [{
+                index: 0,
+                url: 'https://imgs.test/tip/example-4.jpg',
+                boxWidth: 90,
+                boxHeight: 90,
+                imgWidth: 90,
+                imgHeight: 360,
+                boxTop: 20,
+                imgTop: -115,
+                marginTopPx: -180,
+                loadingHidden: false,
+              }],
+            };
+          }
+          // settled state: frame index 2 (margin-top: -225px, imgTop: -160)
+          return {
+            value: [{
+              index: 0,
+              url: 'https://imgs.test/tip/example-4.jpg',
+              boxWidth: 90,
+              boxHeight: 90,
+              imgWidth: 90,
+              imgHeight: 360,
+              boxTop: 20,
+              imgTop: -160,
+              marginTopPx: -225,
+              loadingHidden: true,
+            }],
+          };
+        },
         'fs.writeFile': (p) => {
           const fp = String((p as { path?: string }).path ?? '');
           const b64 = String((p as { dataBase64?: string }).dataBase64 ?? '');
@@ -379,7 +484,9 @@ describe('general_automation manifest, describe & config', () => {
         assert.equal(captureReleased, 1);
         assert.equal(fetchCalls, 1);
         assert.equal(screenshotCalls, 5);
-        assert.equal(evals, 0);
+        assert.equal(evals, 2);
+        assert.equal(exampleDomPolls, 2);
+        assert.deepEqual(callOrder, ['captureStart', 'openURL']);
 
         // Flat layout: no /tasks/, /captcha/, /capture-metadata/, or /_debug/ folders
         for (const file of written) {
@@ -422,8 +529,18 @@ describe('general_automation manifest, describe & config', () => {
             prompt_raw: string;
             question: { path: string; sha256: string };
             captcha: { path: string; sha256: string };
-            resources: Array<{ role: string; path: string; sha256: string }>;
-            example: { path: string; sha256: string } | null;
+            resources: Array<{ role: string; path: string; sha256: string; image_size?: number[] }>;
+            example: {
+              path: string;
+              sha256: string;
+              kind?: string;
+              frame_count?: number;
+              frame_size?: number[];
+              sprite_frame_index_base?: number;
+              sprite_frame_index?: number;
+              image_size?: number[];
+            } | null;
+            capture?: { example_dom?: Array<{ spriteFrameIndex?: number; frameCount?: number }> };
           };
           assert.equal(meta.schema_version, 2);
           assert.equal(meta.sample_id, expectedHashes[i]);
@@ -437,10 +554,239 @@ describe('general_automation manifest, describe & config', () => {
             assert.ok(bytes, `meta ref missing on disk: ${ref.path}`);
             assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), ref.sha256);
           }
+          if (i === 4) {
+            assert.deepEqual(meta.resources[0]?.image_size, [128, 128]);
+            assert.equal(meta.example?.kind, 'vertical_sprite');
+            assert.equal(meta.example?.frame_count, 4);
+            assert.deepEqual(meta.example?.frame_size, [110, 110]);
+            assert.equal(meta.example?.sprite_frame_index_base, 0);
+            assert.equal(meta.example?.sprite_frame_index, 2);
+            assert.deepEqual(meta.example?.image_size, [110, 440]);
+            assert.equal(meta.capture?.example_dom?.[0]?.spriteFrameIndex, 2);
+          }
         }
         assert.equal(writtenByRel.get(`${expectedDirs[0]}/question.png`)!.toString('utf8'), 'PNG-THUMB-0');
       },
     );
+  });
+
+  it('parses PNG/JPEG/WebP dimensions and computes sprite frame index from DOM observations', () => {
+    assert.deepEqual(imageSize(Buffer.from(PNG_1X1_BASE64, 'base64')), { width: 3, height: 3 });
+    assert.deepEqual(imageSize(makeMinimalJpeg(110, 440, 0xc0)), { width: 110, height: 440 });
+    assert.deepEqual(imageSize(makeMinimalJpeg(128, 128, 0xc2)), { width: 128, height: 128 });
+    const vp8x = Buffer.alloc(30);
+    vp8x.write('RIFF', 0, 'ascii');
+    vp8x.write('WEBP', 8, 'ascii');
+    vp8x.write('VP8X', 12, 'ascii');
+    vp8x[24] = 109; // width - 1 = 109 => 110
+    vp8x[27] = 183; // height - 1 = 439 => 0x01b7
+    vp8x[28] = 1;
+    assert.deepEqual(imageSize(vp8x), { width: 110, height: 440 });
+    assert.equal(imageSize(Buffer.from('not-an-image', 'utf8')), undefined);
+
+    const settled = parseExampleDomObservation({
+      index: 0,
+      url: 'https://imgs.hcaptcha.com/abc',
+      boxWidth: 90,
+      boxHeight: 90,
+      imgWidth: 90,
+      imgHeight: 360,
+      boxTop: 20,
+      imgTop: -160,
+      marginTopPx: -225,
+      loadingHidden: true,
+    }, 0);
+    assert.equal(settled.frameCount, 4);
+    assert.equal(settled.spriteFrameIndex, 2);
+    assert.equal(settled.aligned, true);
+
+    const unsettled = parseExampleDomObservation({
+      index: 0,
+      url: 'https://imgs.hcaptcha.com/abc',
+      boxWidth: 90,
+      boxHeight: 90,
+      imgWidth: 90,
+      imgHeight: 360,
+      boxTop: 20,
+      imgTop: -115,
+      marginTopPx: -180,
+      loadingHidden: true,
+    }, 0);
+    assert.equal(unsettled.frameCount, 4);
+    assert.equal(unsettled.spriteFrameIndex, undefined);
+    assert.equal(unsettled.aligned, false);
+
+    const singleFrame = parseExampleDomObservation({
+      index: 0,
+      url: 'https://imgs.hcaptcha.com/single',
+      boxWidth: 90,
+      boxHeight: 90,
+      imgWidth: 90,
+      imgHeight: 90,
+      boxTop: 20,
+      imgTop: 20,
+      marginTopPx: -45,
+      loadingHidden: true,
+    }, 0);
+    assert.equal(singleFrame.frameCount, 1);
+    assert.equal(singleFrame.spriteFrameIndex, undefined);
+    assert.equal(singleFrame.aligned, true);
+  });
+
+  it('decodes encrypted getcaptcha payloads via live globalThis.hsw first and falls back to preloadCapture', async () => {
+    const runEncrypted = async (directHasHsw: boolean) => {
+      const payloadObj = {
+        request_type: 'image_label_binary',
+        requester_question: { en: 'Find all things that belong in the setting' },
+        requester_question_example: ['https://imgs.hcaptcha.com/exampleSpriteToken'],
+        request_config: { new_translation: true, cr: true, cr_ss: ['e72c54fc'] },
+        tasklist: [{ datapoint_uri: 'https://imgs.hcaptcha.com/tileToken1', task_key: 'tk-1' }],
+      };
+      const decodedMsgpackB64 = encodeSimpleMsgpack(payloadObj).toString('base64');
+      const encryptedRaw = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+      const tileJpeg = makeMinimalJpeg(128, 128);
+      const exJpeg = makeMinimalJpeg(110, 440);
+      const blobs: Record<string, Buffer> = {
+        'enc-1': encryptedRaw,
+        'hsw-1': Buffer.from('globalThis.hsw = () => {};', 'utf8'),
+        'tile-1': tileJpeg,
+        'ex-1': exJpeg,
+      };
+      const evalCalls: Array<{ targetId?: string; preloadCapture?: Record<string, unknown>; script?: string }> = [];
+      const written: Array<{ path: string; bytes: Buffer }> = [];
+      let checkboxClicked = false;
+      let nowMs = 20_000;
+
+      const req = {
+        task: {
+          id: 't-hc-enc',
+          config: {
+            runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+            module: {
+              [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/enc',
+              [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-enc',
+              [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-enc/',
+              [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
+              [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
+              [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: ['image_label_binary'],
+            },
+          },
+        },
+        nodeId: 'hcaptcha-dataset-collect',
+        handler: 'general_automation.hcaptcha_dataset.run',
+      };
+
+      const out = await withMockAm(
+        {
+          'runtime.stateGet': (p) =>
+            (p as { key?: string }).key === 'general_automation.runtime.browser_node'
+              ? { exists: true, value: JSON.stringify({ id: 'bn-enc' }) }
+              : { exists: false, value: '' },
+          'runtime.now': () => ({ unixMs: nowMs }),
+          'runtime.sleep': (p) => { nowMs += Number((p as { ms?: number }).ms ?? 0); return { sleptMs: 0 }; },
+          'runtime.log': () => ({}),
+          'crypto.hash': (p) => ({
+            digest: crypto.createHash('sha256').update(Buffer.from(String((p as { dataBase64?: string }).dataBase64 ?? ''), 'base64')).digest('hex'),
+          }),
+          'browser.networkCapture.start': () => ({ captureId: 'cap-enc' }),
+          'browser.networkCapture.release': () => ({ released: true }),
+          'browser.openURL': () => ({ result: { url: 'https://example.test/enc' } }),
+          'browser.frames.inspect': () => ({
+            frames: [
+              { readable: true, targetFound: true, targetSelector: '#checkbox', matchedSelectors: ['#checkbox'], text: 'I am human', targetId: 'f-cb', viewportWidth: 302, viewportHeight: 76 },
+              ...(checkboxClicked ? [{
+                readable: true, targetFound: true, targetSelector: '.challenge-view',
+                matchedSelectors: ['.challenge-view', '.prompt-text'],
+                text: 'Find all things that belong in the setting Skip EN',
+                url: 'https://newassets.hcaptcha.com/frame=challenge',
+                targetId: 'f-ch', viewportWidth: 400, viewportHeight: 600,
+              }] : []),
+            ],
+          }),
+          'browser.frames.click': () => {
+            checkboxClicked = true;
+            return { clicked: true, targetFound: true, targetSelector: '#checkbox', frameUrl: 'https://newassets.hcaptcha.com/frame=checkbox', frameWidth: 302, frameHeight: 76 };
+          },
+          'browser.frames.query': () => ({
+            targetId: 'f-ch', found: true,
+            url: 'https://newassets.hcaptcha.com/frame=challenge',
+            baseUri: 'https://newassets.hcaptcha.com/frame=challenge',
+            text: 'Find all things that belong in the setting',
+            selectorCounts: { '.prompt-text': 1, '.task-image': 1 },
+            selectorTexts: { '.prompt-text': 'Find all things that belong in the setting' },
+            media: [],
+          }),
+          'browser.networkCapture.list': () => ({
+            captureId: 'cap-enc',
+            active: true,
+            resources: [
+              ...(directHasHsw ? [] : [{ resourceId: 'hsw-1', requestId: 'r-hsw', contextId: 'tab-1', url: 'https://newassets.hcaptcha.com/c/abc/hsw.js', method: 'GET', status: 200, completed: true, mimeType: 'application/javascript', bytes: blobs['hsw-1'].length }]),
+              { resourceId: 'enc-1', requestId: 'r-enc', contextId: 'tab-1', url: 'https://api.hcaptcha.com/getcaptcha/site-key-enc', method: 'POST', status: 200, completed: true, mimeType: 'application/octet-stream', bytes: encryptedRaw.length },
+              { resourceId: 'tile-1', requestId: 'r-t1', contextId: 'tab-1', url: 'https://imgs.hcaptcha.com/tileToken1', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: tileJpeg.length },
+              { resourceId: 'ex-1', requestId: 'r-ex', contextId: 'tab-1', url: 'https://imgs.hcaptcha.com/exampleSpriteToken', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: exJpeg.length },
+            ],
+          }),
+          'browser.networkCapture.readChunk': (p) => {
+            const r = (p as { request?: { resourceId?: string; offset?: number } }).request ?? {};
+            const id = String(r.resourceId);
+            const buf = blobs[id] ?? Buffer.alloc(0);
+            const off = Number(r.offset ?? 0);
+            const slice = buf.subarray(off, off + 32768);
+            return { captureId: 'cap-enc', resourceId: id, offset: off, nextOffset: off + slice.length, totalBytes: buf.length, done: off + slice.length >= buf.length, data: slice.toString('base64') };
+          },
+          'browser.evalMainWorld': (p) => {
+            const r = (p as { request?: { targetId?: string; preloadCapture?: Record<string, unknown>; script?: string } }).request ?? {};
+            evalCalls.push({ targetId: r.targetId, preloadCapture: r.preloadCapture, script: r.script });
+            if (String(r.script ?? '').includes('.challenge-example')) {
+              return {
+                value: [{
+                  index: 0,
+                  url: 'https://imgs.hcaptcha.com/exampleSpriteToken',
+                  boxWidth: 90, boxHeight: 90, imgWidth: 90, imgHeight: 360,
+                  boxTop: 20, imgTop: -250, marginTopPx: -315, loadingHidden: true,
+                }],
+              };
+            }
+            if (!directHasHsw && !r.preloadCapture) {
+              return { value: { ok: false, reason: 'no_hsw' } };
+            }
+            return { value: { ok: true, data: decodedMsgpackB64 } };
+          },
+          'browser.frames.screenshot': () => {
+            const png = Buffer.from(PNG_1X1_BASE64, 'base64');
+            return { targetId: 'f-ch', format: 'png', data: png.toString('base64'), width: 3, height: 3, bytes: png.length };
+          },
+          'fs.writeFile': (p) => {
+            const fp = String((p as { path?: string }).path ?? '');
+            const buf = Buffer.from(String((p as { dataBase64?: string }).dataBase64 ?? ''), 'base64');
+            written.push({ path: fp, bytes: buf });
+            return { path: fp, bytesWritten: buf.length, sha256: 'ok' };
+          },
+        },
+        () => executeHcaptchaDatasetCollection(req),
+      );
+      return { out, evalCalls, written };
+    };
+
+    // Case 1: globalThis.hsw already loaded, hsw.js missing from network capture
+    const direct = await runEncrypted(true);
+    assert.equal(direct.out.status, 'complete', direct.out.resultMessage);
+    const hswCallsDirect = direct.evalCalls.filter((c) => !String(c.script ?? '').includes('.challenge-example'));
+    assert.equal(hswCallsDirect.length, 1);
+    assert.equal(hswCallsDirect[0].targetId, 'f-ch');
+    assert.equal(hswCallsDirect[0].preloadCapture, undefined);
+    const directMetaFile = direct.written.find((f) => f.path.endsWith('/meta.json'))!;
+    const directMeta = JSON.parse(directMetaFile.bytes.toString('utf8')) as { example: { sprite_frame_index?: number; frame_count?: number } };
+    assert.equal(directMeta.example.frame_count, 4);
+    assert.equal(directMeta.example.sprite_frame_index, 3);
+
+    // Case 2: direct frame lacks globalThis.hsw -> falls back to captured hsw.js via preloadCapture
+    const fallback = await runEncrypted(false);
+    assert.equal(fallback.out.status, 'complete', fallback.out.resultMessage);
+    const hswCallsFallback = fallback.evalCalls.filter((c) => !String(c.script ?? '').includes('.challenge-example'));
+    assert.equal(hswCallsFallback.length, 2);
+    assert.equal(hswCallsFallback[0].preloadCapture, undefined);
+    assert.deepEqual(hswCallsFallback[1].preloadCapture, { captureId: 'cap-enc', resourceId: 'hsw-1' });
   });
 
   it('normalizes resin & browser_probe configs and computes dynamic captcha requirements', () => {
@@ -913,5 +1259,82 @@ describe('recaptcha_queue via controlNodes.recognizeRecaptchaGridBatch & diagnos
         assert.match(String(out.resultMessage ?? ''), /browser release boom/);
       },
     );
+  });
+
+  it('normalizes browserProbeFailOnOpen and fails immediately after opening URL when enabled', async () => {
+    const def = generalAutomationPlugin.defaultConfig!({ moduleId: MODULE_BROWSER_PROBE }) as { config: TaskConfig };
+    assert.equal(def.config.module[MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN], false);
+
+    const normTrue = generalAutomationPlugin.normalizeConfig!({
+      moduleId: MODULE_BROWSER_PROBE,
+      config: {
+        runtime: { workflow: WORKFLOW_BROWSER_PROBE, executionRange: 'full' },
+        module: {
+          [MODULE_SETTING_BROWSER_PROBE_URLS]: 'https://example.test/a',
+          [MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS]: '30',
+          [MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN]: 'true',
+        },
+      },
+    }) as { config: TaskConfig };
+    assert.equal(normTrue.config.module[MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN], true);
+
+    const runOpen = async (failOnOpen: boolean) => {
+      let openedURL = '';
+      let sleepCalls = 0;
+      return withMockAm(
+        {
+          'runtime.stateGet': (p) =>
+            (p as { key?: string }).key === 'general_automation.runtime.browser_node'
+              ? { exists: true, value: JSON.stringify({ id: 'bn-probe-1' }) }
+              : { exists: false, value: '' },
+          'runtime.log': () => ({}),
+          'runtime.sleep': () => {
+            sleepCalls += 1;
+            return { sleptMs: 0 };
+          },
+          'browser.openURL': (p) => {
+            openedURL = String((p as { url?: string }).url ?? '');
+            return { result: { url: openedURL } };
+          },
+          'browser.getState': () => ({ url: openedURL, text: 'Example page body' }),
+        },
+        () => {
+          const out = generalAutomationPlugin.executeNode!({
+            task: {
+              id: 't-bp-1',
+              runIndex: 1,
+              config: {
+                runtime: { workflow: WORKFLOW_BROWSER_PROBE },
+                module: {
+                  [MODULE_SETTING_BROWSER_PROBE_URLS]: ['https://example.test/probe'],
+                  [MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS]: 15,
+                  [MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN]: failOnOpen,
+                },
+              },
+            },
+            nodeId: 'browser-probe-open-url',
+            handler: HANDLER_BROWSER_PROBE_OPEN,
+            workerId: 'w-bp-1',
+            executionId: 't-bp-1',
+            parentTaskId: 't-bp-1',
+          });
+          return { out, openedURL, sleepCalls };
+        },
+      );
+    };
+
+    const failed = await runOpen(true);
+    assert.equal(failed.openedURL, 'https://example.test/probe');
+    assert.equal(failed.sleepCalls, 0);
+    assert.equal(failed.out.status, 'failed');
+    assert.equal(failed.out.signal, 'failed');
+    assert.equal(failed.out.resultCode, 'failure');
+    assert.match(String(failed.out.resultMessage ?? ''), /打开即失败/);
+
+    const ok = await runOpen(false);
+    assert.equal(ok.openedURL, 'https://example.test/probe');
+    assert.equal(ok.sleepCalls, 1);
+    assert.equal(ok.out.status, 'complete');
+    assert.equal(ok.out.resultCode, 'success');
   });
 });

@@ -95,6 +95,7 @@ type Payload = {
 };
 
 const HCAPTCHA_FRAME_WAIT_MS = 15_000;
+const HCAPTCHA_EXAMPLE_SETTLE_WAIT_MS = 5_000;
 const HCAPTCHA_CAPTURE_POLL_MS = 250;
 const HCAPTCHA_FRAME_CLICK_ATTEMPTS = 12;
 const HCAPTCHA_FRAME_QUERY = {
@@ -148,10 +149,68 @@ function extension(mime: string): string {
   if (m.includes('mp4')) return '.mp4';
   return '.bin';
 }
-function pngSize(bytes: Uint8Array): { width: number; height: number } | undefined {
-  if (bytes.length < 24 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) return undefined;
-  const view = new DataView(bytes.buffer, bytes.byteOffset);
-  return { width: view.getUint32(16), height: view.getUint32(20) };
+export function imageSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let pos = 2;
+    while (pos < bytes.length) {
+      if (bytes[pos] !== 0xff) {
+        pos += 1;
+        continue;
+      }
+      while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+      if (pos >= bytes.length) break;
+      const marker = bytes[pos++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (pos + 2 > bytes.length) break;
+      const segmentLength = view.getUint16(pos);
+      if (segmentLength < 2 || pos + segmentLength > bytes.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && pos + 7 <= bytes.length) {
+        const height = view.getUint16(pos + 3);
+        const width = view.getUint16(pos + 5);
+        return width > 0 && height > 0 ? { width, height } : undefined;
+      }
+      pos += segmentLength;
+    }
+    return undefined;
+  }
+  if (
+    bytes.length >= 30 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X') {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      const width = view.getUint16(26, true) & 0x3fff;
+      const height = view.getUint16(28, true) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+      const bits = view.getUint32(21, true);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+  }
+  return undefined;
 }
 function save(path: string, bytes: Uint8Array): void {
   am.fs.writeFile({ path, dataBase64: bytesToBase64(bytes), createParents: true, atomic: true });
@@ -382,7 +441,7 @@ function captureKind(resource: CaptureResource): 'payload' | 'hsw' | 'media' | '
   const path = captureUrlPath(resource.url);
   if (path.includes('/getcaptcha/')) return 'payload';
   if (path.endsWith('/hsw.js')) return 'hsw';
-  if (resource.url.includes('imgs') && path.includes('/tip/')) return 'media';
+  if (resource.url.includes('imgs')) return 'media';
   return 'other';
 }
 
@@ -390,7 +449,198 @@ function normalizePromptText(value: string): string {
   return foldHomoglyphs(value).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+export type ExampleDomObservation = {
+  index: number;
+  url: string;
+  boxWidth: number;
+  boxHeight: number;
+  imgWidth: number;
+  imgHeight: number;
+  boxTop: number;
+  imgTop: number;
+  marginTopPx?: number;
+  loadingHidden: boolean;
+  frameCount: number;
+  spriteFrameIndex?: number;
+  aligned: boolean;
+};
+
+export function parseExampleDomObservation(raw: Record<string, unknown>, fallbackIndex: number): ExampleDomObservation {
+  const index = typeof raw.index === 'number' && Number.isInteger(raw.index) ? raw.index : fallbackIndex;
+  const url = text(raw.url);
+  const boxWidth = Number(raw.boxWidth ?? 0);
+  const boxHeight = Number(raw.boxHeight ?? 0);
+  const imgWidth = Number(raw.imgWidth ?? 0);
+  const imgHeight = Number(raw.imgHeight ?? 0);
+  const boxTop = Number(raw.boxTop ?? 0);
+  const imgTop = Number(raw.imgTop ?? 0);
+  const marginTopPx = typeof raw.marginTopPx === 'number' && Number.isFinite(raw.marginTopPx) ? raw.marginTopPx : undefined;
+  const loadingHidden = raw.loadingHidden !== false;
+
+  let frameCount = 1;
+  let spriteFrameIndex: number | undefined;
+  let aligned = true;
+
+  if (boxHeight > 0 && imgHeight > 0) {
+    const ratio = imgHeight / boxHeight;
+    if (ratio >= 1.5) {
+      frameCount = Math.max(2, Math.round(ratio));
+      const rectIdx = (boxTop - imgTop) / boxHeight;
+      const rectRounded = Math.round(rectIdx);
+      const rectAligned = Math.abs(rectIdx - rectRounded) <= 0.12 && rectRounded >= 0 && rectRounded < frameCount;
+      if (rectAligned) {
+        spriteFrameIndex = rectRounded;
+        aligned = true;
+      } else if (marginTopPx !== undefined) {
+        const marginIdx = (-marginTopPx - boxHeight / 2) / boxHeight;
+        const marginRounded = Math.round(marginIdx);
+        const marginAligned = Math.abs(marginIdx - marginRounded) <= 0.12 && marginRounded >= 0 && marginRounded < frameCount;
+        if (marginAligned) {
+          spriteFrameIndex = marginRounded;
+          aligned = true;
+        } else {
+          aligned = false;
+        }
+      } else {
+        aligned = false;
+      }
+    }
+  }
+
+  return {
+    index,
+    url,
+    boxWidth,
+    boxHeight,
+    imgWidth,
+    imgHeight,
+    boxTop,
+    imgTop,
+    ...(marginTopPx !== undefined ? { marginTopPx } : {}),
+    loadingHidden,
+    frameCount,
+    ...(spriteFrameIndex !== undefined ? { spriteFrameIndex } : {}),
+    aligned,
+  };
+}
+
+const EXAMPLE_DOM_INSPECT_SCRIPT = [
+  'const extractUrl = (bg) => {',
+  '  const m = String(bg || "").match(/url\\((?:"([^"]+)"|\'([^\']+)\'|([^)]+))\\)/i);',
+  '  return m ? (m[1] || m[2] || m[3] || "").trim() : "";',
+  '};',
+  'return [...document.querySelectorAll(".challenge-example")].map((el, index) => {',
+  '  const box = el.querySelector(".image-wrapper") || el;',
+  '  const img = el.querySelector(".image");',
+  '  const loader = el.querySelector(".loading-indicator");',
+  '  const boxR = box ? box.getBoundingClientRect() : null;',
+  '  const imgR = img ? img.getBoundingClientRect() : null;',
+  '  const cs = img ? getComputedStyle(img) : null;',
+  '  const loaderCs = loader ? getComputedStyle(loader) : null;',
+  '  const marginTopRaw = cs ? parseFloat(cs.marginTop) : NaN;',
+  '  const loaderOpacity = loaderCs ? parseFloat(loaderCs.opacity) : 0;',
+  '  return {',
+  '    index,',
+  '    url: extractUrl(cs ? cs.backgroundImage : ""),',
+  '    boxWidth: boxR ? boxR.width : 0,',
+  '    boxHeight: boxR ? boxR.height : 0,',
+  '    imgWidth: imgR ? imgR.width : 0,',
+  '    imgHeight: imgR ? imgR.height : 0,',
+  '    boxTop: boxR ? boxR.top : 0,',
+  '    imgTop: imgR ? imgR.top : 0,',
+  '    marginTopPx: Number.isFinite(marginTopRaw) ? marginTopRaw : null,',
+  '    loadingHidden: !loader || (Number.isFinite(loaderOpacity) && loaderOpacity <= 0.05),',
+  '  };',
+  '});',
+].join('\n');
+
+function inspectChallengeExamplesOnce(node: ControlNode, targetId: string): ExampleDomObservation[] | undefined {
+  try {
+    const evalResult = browserEvalMainWorld({
+      targetId,
+      script: EXAMPLE_DOM_INSPECT_SCRIPT,
+    }, node) as { value?: unknown };
+    if (!Array.isArray(evalResult?.value)) return undefined;
+    return evalResult.value
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item, idx) => parseExampleDomObservation(item, idx));
+  } catch (err) {
+    appendLog('warn', '读取示例图 DOM 位置失败: ' + (err instanceof Error ? err.message : String(err)));
+    return undefined;
+  }
+}
+
+function matchExampleObservation(
+  observations: ExampleDomObservation[],
+  resolvedUrl: string,
+  idx: number,
+  totalExpected: number,
+): ExampleDomObservation | undefined {
+  const key = urlKey(resolvedUrl);
+  const byUrl = observations.find((obs) => obs.url && captureUrlMatches(obs.url, key));
+  if (byUrl) return byUrl;
+  if (observations.length === totalExpected && idx < observations.length) return observations[idx];
+  if (totalExpected === 1 && observations.length === 1) return observations[0];
+  return undefined;
+}
+
+function waitForExampleObservations(
+  node: ControlNode,
+  targetId: string,
+  resolvedExampleUrls: string[],
+  mediaByUri: Map<string, MediaEntry>,
+  timeoutMs: number,
+): ExampleDomObservation[] {
+  if (!resolvedExampleUrls.length) return [];
+  const started = runtimeNow().unixMs;
+  let lastObserved: ExampleDomObservation[] = [];
+  for (;;) {
+    const observed = inspectChallengeExamplesOnce(node, targetId);
+    if (observed === undefined) return lastObserved;
+    lastObserved = observed;
+    const allReady = resolvedExampleUrls.every((resolvedUrl, idx) => {
+      const obs = matchExampleObservation(observed, resolvedUrl, idx, resolvedExampleUrls.length);
+      if (!obs) return false;
+      if (obs.boxWidth <= 0 || obs.boxHeight <= 0 || obs.imgWidth <= 0 || obs.imgHeight <= 0) return false;
+      if (!obs.url || !obs.loadingHidden || !obs.aligned) return false;
+      const hit = mediaByUri.get(urlKey(resolvedUrl));
+      const dim = hit ? imageSize(hit.bytes) : undefined;
+      const expectSprite = Boolean(dim && dim.width > 0 && dim.height >= dim.width * 1.5);
+      if (expectSprite && (obs.frameCount < 2 || obs.spriteFrameIndex === undefined)) return false;
+      return true;
+    });
+    if (allReady) return observed;
+    if (runtimeNow().unixMs - started >= timeoutMs) {
+      appendLog('warn', '等待示例图 DOM 渲染定位超时，使用最后一次观测结果');
+      return lastObserved;
+    }
+    runtimeSleep(HCAPTCHA_CAPTURE_POLL_MS);
+  }
+}
+
 type PayloadCandidate = { resource: CaptureResource; bytes: Uint8Array; payload: Payload };
+
+const HSW_DECODE_SCRIPT = [
+  'if (typeof globalThis.hsw !== "function") return { ok: false, reason: "no_hsw" };',
+  'const raw = atob(args.b64);',
+  'const input = new Uint8Array(raw.length);',
+  'for (let i = 0; i < raw.length; i++) input[i] = raw.charCodeAt(i);',
+  'const output = await globalThis.hsw(0, input);',
+  'const bytes = output instanceof Uint8Array ? output : Uint8Array.from(output);',
+  'let binary = ""; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));',
+  'return { ok: true, data: btoa(binary) };',
+].join('\n');
+
+function extractHswEvalBase64(evalResult: { value?: unknown } | undefined): { data?: string; missingHsw?: boolean } {
+  const val = evalResult?.value;
+  if (typeof val === 'string' && val) return { data: val };
+  if (val && typeof val === 'object') {
+    const obj = val as { ok?: unknown; data?: unknown; reason?: unknown };
+    if (obj.ok === true && typeof obj.data === 'string' && obj.data) return { data: obj.data };
+    if (obj.reason === 'no_hsw') return { missingHsw: true };
+  }
+  return {};
+}
 
 function tryDecodePayload(node: ControlNode, captureId: string, targetId: string, resource: CaptureResource): Payload | undefined {
   const bytes = readCaptureBytes(node, captureId, resource.resourceId);
@@ -401,26 +651,32 @@ function tryDecodePayload(node: ControlNode, captureId: string, targetId: string
       if (parsed.pass === true) return undefined;
       return parsed.request_config !== undefined ? parsed : undefined;
     }
-    // encrypted payload: preload captured hsw.js into the challenge frame main world, call hsw(0, bytes), decode msgpack
-    const hswResource = waitForCaptureResource(node, captureId, (r) =>
-      captureKind(r) === 'hsw' && r.completed && r.status >= 200 && r.status < 300,
-    15_000, '等待 hsw.js 网络捕获超时');
-    const evalResult = browserEvalMainWorld({
-      targetId: hswResource.contextId || targetId,
-      script: [
-        'const raw = atob(args.b64);',
-        'const input = new Uint8Array(raw.length);',
-        'for (let i = 0; i < raw.length; i++) input[i] = raw.charCodeAt(i);',
-        'if (typeof globalThis.hsw !== "function") throw new Error("hsw is not available");',
-        'const output = await globalThis.hsw(0, input);',
-        'const bytes = output instanceof Uint8Array ? output : Uint8Array.from(output);',
-        'let binary = ""; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));',
-        'return btoa(binary);',
-      ].join('\n'),
-      args: { b64: bytesToBase64(bytes) },
-      preloadCapture: { captureId, resourceId: hswResource.resourceId },
-    }, node) as { value?: unknown };
-    const decodedB64 = typeof evalResult?.value === 'string' ? evalResult.value : '';
+    const b64 = bytesToBase64(bytes);
+    // encrypted payload: first try globalThis.hsw already loaded in the challenge frame (avoids cache/order misses)
+    let decodedB64 = '';
+    try {
+      const directResult = browserEvalMainWorld({
+        targetId,
+        script: HSW_DECODE_SCRIPT,
+        args: { b64 },
+      }, node) as { value?: unknown };
+      decodedB64 = extractHswEvalBase64(directResult).data ?? '';
+    } catch {
+      decodedB64 = '';
+    }
+    if (!decodedB64) {
+      // fallback: preload captured hsw.js into its context or challenge frame, call hsw(0, bytes), decode msgpack
+      const hswResource = waitForCaptureResource(node, captureId, (r) =>
+        captureKind(r) === 'hsw' && r.completed && r.status >= 200 && r.status < 300,
+      15_000, '等待 hsw.js 网络捕获超时');
+      const evalResult = browserEvalMainWorld({
+        targetId: hswResource.contextId || targetId,
+        script: HSW_DECODE_SCRIPT,
+        args: { b64 },
+        preloadCapture: { captureId, resourceId: hswResource.resourceId },
+      }, node) as { value?: unknown };
+      decodedB64 = extractHswEvalBase64(evalResult).data ?? '';
+    }
     if (!decodedB64) return undefined;
     const payload = readMsgpack(base64ToBytes(decodedB64)) as Payload;
     return payload.request_config !== undefined ? payload : undefined;
@@ -484,6 +740,8 @@ function buildSampleFiles(
   questionPng: Uint8Array,
   mediaByUri: Map<string, MediaEntry>,
   captureMetadata: Record<string, unknown>,
+  baseUri = '',
+  exampleObservations: ExampleDomObservation[] = [],
 ): {
   files: SampleTaskFile[];
   meta: Record<string, unknown>;
@@ -515,6 +773,12 @@ function buildSampleFiles(
   let backgroundCount = 0;
   let videoCount = 0;
 
+  const lookupMedia = (rawUri: string): MediaEntry | undefined => {
+    if (!rawUri) return undefined;
+    const resolved = baseUri ? resolveRefUri(baseUri, rawUri) : rawUri;
+    return mediaByUri.get(urlKey(resolved)) ?? mediaByUri.get(urlKey(rawUri));
+  };
+
   const addMedia = (
     bytes: Uint8Array,
     mimeType: string,
@@ -523,7 +787,7 @@ function buildSampleFiles(
     extra: Record<string, unknown> = {},
   ): void => {
     files.push({ relPath, bytes });
-    const size = pngSize(bytes);
+    const size = imageSize(bytes);
     resources.push({
       role,
       sha256: hash(bytes),
@@ -535,7 +799,7 @@ function buildSampleFiles(
 
   tasklist.forEach((task, taskIndex) => {
     const dp = text(task.datapoint_uri);
-    const dpHit = dp ? mediaByUri.get(urlKey(dp)) : undefined;
+    const dpHit = lookupMedia(dp);
     if (dpHit) {
       const ext = extension(dpHit.mimeType);
       if (requestType === 'image_label_binary') {
@@ -566,7 +830,7 @@ function buildSampleFiles(
     }
     for (const entity of task.entities ?? []) {
       const eu = text(entity.entity_uri);
-      const eHit = eu ? mediaByUri.get(urlKey(eu)) : undefined;
+      const eHit = lookupMedia(eu);
       if (!eHit) continue;
       entityCount += 1;
       addMedia(
@@ -578,15 +842,36 @@ function buildSampleFiles(
       );
     }
   });
-  normalizeRequesterExamples(payload.requester_question_example).forEach((uri, idx) => {
-    const hit = mediaByUri.get(urlKey(uri));
+  const exampleUris = normalizeRequesterExamples(payload.requester_question_example);
+  exampleUris.forEach((uri, idx) => {
+    const resolved = baseUri ? resolveRefUri(baseUri, uri) : uri;
+    const hit = lookupMedia(uri);
     if (!hit) return;
     const rel = `example${idx === 0 ? '' : String(idx + 1)}${extension(hit.mimeType)}`;
     files.push({ relPath: rel, bytes: hit.bytes });
-    examples.push({ path: datasetPath(rel), sha256: hash(hit.bytes) });
+    const dim = imageSize(hit.bytes);
+    const obs = matchExampleObservation(exampleObservations, resolved, idx, exampleUris.length);
+    const domFrames = obs && obs.frameCount > 1 ? obs.frameCount : undefined;
+    const dimRatio = dim && dim.width > 0 && dim.height >= dim.width * 1.5 ? dim.height / dim.width : undefined;
+    const dimFrames = dimRatio !== undefined && Math.abs(dimRatio - Math.round(dimRatio)) <= 0.15
+      ? Math.round(dimRatio)
+      : undefined;
+    const frameCount = domFrames ?? dimFrames;
+    examples.push({
+      ...(frameCount && frameCount > 1 ? {
+        kind: 'vertical_sprite',
+        frame_count: frameCount,
+        ...(dim ? { frame_size: [dim.width, Math.round(dim.height / frameCount)] } : {}),
+        sprite_frame_index_base: 0,
+        ...(obs?.spriteFrameIndex !== undefined ? { sprite_frame_index: obs.spriteFrameIndex } : {}),
+      } : {}),
+      ...(dim ? { image_size: [dim.width, dim.height] } : {}),
+      path: datasetPath(rel),
+      sha256: hash(hit.bytes),
+    });
   });
 
-  const qSize = pngSize(questionPng);
+  const qSize = imageSize(questionPng);
   const meta: Record<string, unknown> = {
     schema_version: 2,
     sample_id: sampleId,
@@ -631,15 +916,15 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
     const node = getStoredBrowserNode();
     const remaining = () => Math.max(1, deadline - runtimeNow().unixMs);
 
-    // 1) open the page exactly once
-    browserOpenURL(pageUrl, node);
-
-    // 2) start generic network capture BEFORE clicking the checkbox
+    // 1) start generic network capture BEFORE opening the page so initial hsw.js is captured too
     const capture = browserNetworkCaptureStart({ rules: HCAPTCHA_CAPTURE_RULES, maxResources: 4096, maxTotalBytes: 256 << 20 }, node) as { captureId?: string };
     const captureId = text(capture?.captureId);
     if (!captureId) throw new Error('networkCapture.start 未返回 captureId');
 
     try {
+      // 2) open the page exactly once
+      browserOpenURL(pageUrl, node);
+
       // 3) click the hcaptcha checkbox to reveal the challenge iframe (existing frame path)
       clickFrameWhenReady(node, '#checkbox', Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining()));
 
@@ -752,6 +1037,17 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
           }
         }
 
+        // wait for example image rendering & sprite positionImage() offset to settle before reading DOM and taking screenshot
+        const resolvedExampleUrls = normalizeRequesterExamples(payload.requester_question_example)
+          .map((uri) => resolveRefUri(baseUri, uri));
+        const exampleObservations = waitForExampleObservations(
+          node,
+          targetId,
+          resolvedExampleUrls,
+          mediaByUri,
+          Math.min(HCAPTCHA_EXAMPLE_SETTLE_WAIT_MS, remaining()),
+        );
+
         // screenshot the challenge view via the frame primitive (not a full-page screenshot)
         const shot = browserFramesScreenshot({ targetId, selector: '.challenge-view' }, node) as FrameShotResult;
         if (!shot?.data) throw new Error('browser.frames.screenshot 未返回题图');
@@ -763,13 +1059,21 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
           captured_at: runtimeNow().unixMs,
           task_keys: (payload.tasklist ?? []).map((t) => t.task_key ?? '').filter(Boolean),
           datapoint_uris: (payload.tasklist ?? []).map((t) => t.datapoint_uri ?? '').filter(Boolean),
+          ...(exampleObservations.length > 0 ? { example_dom: exampleObservations } : {}),
           ...(pendingMedia.size > 0 ? { unresolved_media: [...pendingMedia.values()] } : {}),
         };
-        const built = buildSampleFiles(payload, payloadBytes, questionPng, mediaByUri, captureMetadata);
+        const built = buildSampleFiles(payload, payloadBytes, questionPng, mediaByUri, captureMetadata, baseUri, exampleObservations);
+        const firstExample = built.meta.example as Record<string, unknown> | null;
+        if (firstExample && firstExample.kind === 'vertical_sprite' && firstExample.sprite_frame_index === undefined) {
+          appendLog('warn', '检测到竖排雪碧图示例但未从 DOM 读到 sprite_frame_index: ' + built.sampleId);
+        }
         const rootDir = saveDir.replace(/[\\/]+$/, '');
         const prefix = rootDir + '/' + built.sampleRelDir;
         for (const file of built.files) save(prefix + '/' + file.relPath, file.bytes);
-        appendLog('info', 'hcaptcha 数据集样本已保存: ' + built.sampleId + ' ' + built.requestType + ' ' + built.prompt.slice(0, 120));
+        const spriteSuffix = firstExample && firstExample.kind === 'vertical_sprite'
+          ? ` | sprite=${String(firstExample.sprite_frame_index ?? '?')}/${String(firstExample.frame_count ?? '?')}`
+          : '';
+        appendLog('info', 'hcaptcha 数据集样本已保存: ' + built.sampleId + ' ' + built.requestType + ' ' + built.prompt.slice(0, 120) + spriteSuffix);
         written += 1;
         if (written >= loops) break;
         previousPrompt = payloadPrompt || domPrompt;

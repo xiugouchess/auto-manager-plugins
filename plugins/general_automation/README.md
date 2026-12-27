@@ -8,7 +8,7 @@
   - 插件 ID：`general_automation`
   - 模块 1：`general_automation`（任务类型 `general_automation`，默认工作流 `resin_ipinfo_collection`，支持并发）
     - 工作流 `resin_ipinfo_collection`（IP信息采集）：`resin_ipinfo-collection-initialize` → `resin_ipinfo-collection-run` → `resin_ipinfo-collection-complete`；支持 `full`（补缺模式）与 `all`（全量重采）两种执行范围。
-    - 工作流 `hcaptcha_dataset_collection`（hCaptcha 数据集采集，`adminOnly: true` 管理员专属工作流）：`hcaptcha-dataset-collection-initialize` → `hcaptcha-dataset-collection-run` → `hcaptcha-dataset-collection-complete`；单次 `browser.openURL` 后先用 `browser.networkCapture.*`（start/list/readChunk/release）抓 `/getcaptcha/`、`hsw.js` 与 imgs/tip 原始媒体，`browser.frames.query`/`screenshot`/`fetch` 读取 challenge iframe 题面、题图并补抓资源，加密 payload 走 `browser.evalMainWorld`（preloadCapture 加载 hsw.js）解密后自解码 msgpack；通过 `fs` 能力的 `am.fs.writeFile`（`createParents: true, atomic: true`）以扁平目录结构落盘至 `<saveDir>/<requestType>/<normalized_prompt>/<payload_sha256_16>/`，直接写入 `question.png`、`captcha.json`、`meta.json` 及原始媒体（`background.*`/`video.*`/`entities/00.*`/`tiles/01.*`/`example.*`）。
+    - 工作流 `hcaptcha_dataset_collection`（hCaptcha 数据集采集，`adminOnly: true` 管理员专属工作流）：`hcaptcha-dataset-collection-initialize` → `hcaptcha-dataset-collection-run` → `hcaptcha-dataset-collection-complete`；先启动 `browser.networkCapture.*`（start/list/readChunk/release）再单次 `browser.openURL` 以捕获 `/getcaptcha/`、`hsw.js` 与 `imgs` 原始媒体，`browser.frames.query`/`screenshot`/`fetch` 读取 challenge iframe 题面、题图并补抓资源，加密 payload 优先直接调用 challenge iframe 内已就绪的 `globalThis.hsw`（缺失时再通过 `preloadCapture` 加载捕获到的 `hsw.js`）解密并解码 msgpack；对带示例图的题目额外等待 `.challenge-example` 定位完成并读取 DOM 雪碧图帧偏移写入 `meta.json`（`kind: "vertical_sprite"`、`frame_count`、`frame_size`、`sprite_frame_index`）；通过 `fs` 能力的 `am.fs.writeFile`（`createParents: true, atomic: true`）以扁平目录结构落盘至 `<saveDir>/<requestType>/<normalized_prompt>/<payload_sha256_16>/`，直接写入 `question.png`、`captcha.json`、`meta.json` 及原始媒体（`background.*`/`video.*`/`entities/00.*`/`tiles/01.*`/`example.*`）。
   - 模块 2：`browser_probe`（任务类型 `browser_probe`，默认工作流 `browser_probe`，支持并发）
     1. `browser_probe`（打开网址测试）：`browser-probe-initialize` → `browser-probe-open-url` → `browser-probe-complete`
     2. `control_node_probe`（仅控制节点）：`browser-probe-initialize` → `resource-probe` → `browser-probe-complete`
@@ -26,7 +26,7 @@
 - **所需宿主能力（`manifest.json`）**：`http`、`protocol`、`browser`、`controlNodes`、`fs`、`proxy`、`webSession`、`runtime`。
 - **关键配置项**：
   - `resin_ipinfo_collection`：`module.resinIPInfoBaseUrl`、密钥 `module.resinIPInfoApiKey`、`module.resinIPInfoLeaseLimit`（`1..100`，默认 `10`），及通用 `proxy` 块；采集初始化时强制开启资源屏蔽（`blockResources: true`）。
-  - `browser_probe`：`module.browserProbeUrls`（多行 URL 列表）、`module.browserProbeWaitSeconds`（`0..3600`，默认 `60`）。
+  - `browser_probe`：`module.browserProbeUrls`（多行 URL 列表）、`module.browserProbeWaitSeconds`（`0..3600`，默认 `60`）、`module.browserProbeFailOnOpen`（布尔开关，默认 `false`，开启后打开目标 URL 即返回失败并跳过等待）。
   - `recaptcha_solve`：`module.recaptchaSolveCompletionMode`（`fixed_rounds` / `token`）、`module.recaptchaSolveRoundLimit`（`1..15`，默认 `3`）。
   - `turnstile_diagnostic`：`module.turnstileClickMethod`（`dom`/`native`/`human`/`vnc`）、`module.turnstileTimeoutSeconds`（`20..300`，默认 `60`）。
   - `captcha_diagnostic`：`module.captchaPageUrl`、`module.captchaType`（`hcaptcha`/`recaptcha_v2`）、`module.captchaMode`（`inspect`/`solve`）、`module.captchaSamples`（`1..100`）、`module.captchaSiteKey`。当 `captchaMode == "solve"` 时动态要求对应求解器能力（`hcaptchaSolver` 或 `recaptchaSolver`）。

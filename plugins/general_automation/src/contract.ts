@@ -81,6 +81,7 @@ export const RESIN_IPINFO_RANGE_ALL = 'all';
 
 export const MODULE_SETTING_BROWSER_PROBE_URLS = 'browserProbeUrls';
 export const MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS = 'browserProbeWaitSeconds';
+export const MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN = 'browserProbeFailOnOpen';
 export const BROWSER_PROBE_DEFAULT_WAIT_SECONDS = 60;
 
 export const MODULE_SETTING_TURNSTILE_CLICK_METHOD = 'turnstileClickMethod';

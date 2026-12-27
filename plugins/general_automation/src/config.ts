@@ -19,6 +19,7 @@ import {
   BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
   MODULE_BROWSER_PROBE,
   MODULE_GENERAL_AUTOMATION,
+  MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN,
   MODULE_SETTING_BROWSER_PROBE_URLS,
   MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS,
   MODULE_SETTING_CAPTCHA_MODE,
@@ -169,6 +170,12 @@ export function browserProbeSettingsSchema(): TaskSettingSection[] {
           layout: 'small',
           width: 'small',
           validation: { min: 0, max: 3600 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN}`,
+          label: '打开即失败',
+          flowLabel: '打开即失败',
+          controlType: SETTING_CONTROL.SWITCH,
         }),
       ],
     }),
@@ -395,6 +402,7 @@ export function generalAutomationDefaultConfig(moduleId: string): TaskConfig {
       ? {
           [MODULE_SETTING_BROWSER_PROBE_URLS]: [],
           [MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS]: BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+          [MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN]: false,
         }
       : {
           [MODULE_SETTING_RESIN_IPINFO_BASE_URL]: '',
@@ -449,6 +457,16 @@ function normalizeRawText(input: unknown): string {
   return '';
 }
 
+function normalizeBoolValue(input: unknown, fallback = false): boolean {
+  if (typeof input === 'boolean') return input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim().toLowerCase();
+    if (trimmed === 'true' || trimmed === '1') return true;
+    if (trimmed === 'false' || trimmed === '0') return false;
+  }
+  return fallback;
+}
+
 function boundedInt(input: unknown, min: number, max: number, fallback: number): number {
   let n = Number.NaN;
   if (typeof input === 'number' && Number.isInteger(input)) {
@@ -495,6 +513,10 @@ export function generalAutomationNormalizeConfig(
               0,
               Number.MAX_SAFE_INTEGER,
               BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+            ),
+            [MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN]: normalizeBoolValue(
+              mod[MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN],
+              false,
             ),
           },
         };

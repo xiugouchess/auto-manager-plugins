@@ -8,6 +8,7 @@ import {
 } from '@am/compat';
 import {
   BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
+  MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN,
   MODULE_SETTING_BROWSER_PROBE_URLS,
   MODULE_SETTING_BROWSER_PROBE_WAIT_SECONDS,
   WORKFLOW_GPU_CONTROL_NODE_PROBE,
@@ -59,6 +60,17 @@ export function executeBrowserProbeOpen(req: NodeRequest): NodeOutcome {
       normalized.length > 300 ? normalized.slice(0, 300) : normalized;
     if (pageText) {
       appendLog('info', `运行诊断：页面文本=${pageText}。`);
+    }
+
+    const rawFailOnOpen = mod[MODULE_SETTING_BROWSER_PROBE_FAIL_ON_OPEN];
+    const failOnOpen =
+      rawFailOnOpen === true ||
+      (typeof rawFailOnOpen === 'string' &&
+        ['true', '1'].includes(rawFailOnOpen.trim().toLowerCase()));
+    if (failOnOpen) {
+      const msg = `运行诊断：已启用打开即失败（${targetURL}）`;
+      appendLog('warn', `${msg}。`);
+      return failedOutcome(new Error(msg));
     }
 
     const rawWait = Number(
