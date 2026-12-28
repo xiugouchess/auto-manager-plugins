@@ -7,6 +7,7 @@ import { createMockAm, withMockAm } from '@am/sdk/testing';
 import {
   accountWebSessionKey,
   browserQueryElements,
+  browserQueryElementsSnapshot,
   browserFramesInspect,
   browserFramesClick,
   browserGetEnvironmentDiagnostics,
@@ -60,9 +61,11 @@ import {
   runtimeClaimRunIndex,
   runtimePatchModuleSettings,
   runtimeReadAssetBytes,
+  runtimeSaveDebugArtifact,
   runtimeStepOutputGet,
   smsWaitCode,
   tasksStartTask,
+  type BrowserElementSnapshot,
   type BrowserState,
   type ProxyResultRequest,
 } from '../src/index.ts';
@@ -89,6 +92,68 @@ test('browserQueryElements unwraps host BrowserElementSnapshot { url, title, ele
   }
   assert.equal(mock.calls.length, 1);
   assert.equal(mock.calls[0]?.cap, 'browser.queryElements');
+});
+
+test('browserQueryElementsSnapshot, browserGetHTMLResult, and runtimeSaveDebugArtifact preserve all host fields', () => {
+  let queryReply: unknown = {
+    url: 'https://signup.cloud.oracle.com/',
+    title: 'Oracle Cloud Free Tier Signup',
+    truncated: true,
+    extraField: 'keep-me',
+    elements: [
+      { selector: '#firstName', tagName: 'INPUT', id: 'firstName', visible: true, enabled: true },
+    ],
+  };
+  const mock = createMockAm({
+    'browser.queryElements': () => queryReply,
+    'browser.getHTML': () => ({
+      html: '<html>ok</html>',
+      url: 'https://example.test/page',
+      title: 'Page',
+      readyState: 'complete',
+      htmlLength: 17,
+      truncated: false,
+      frameId: 'main-frame',
+    }),
+    'runtime.saveDebugArtifact': () => ({
+      fileName: 'debug.json',
+      scopeId: 'scope-1',
+      url: '/artifacts/debug.json',
+      sha256: 'abc123',
+    }),
+  });
+  const restore = mock.install();
+  try {
+    const snap: BrowserElementSnapshot = browserQueryElementsSnapshot('#firstName', { id: 'bn-1' });
+    assert.equal(snap.url, 'https://signup.cloud.oracle.com/');
+    assert.equal(snap.title, 'Oracle Cloud Free Tier Signup');
+    assert.equal(snap.truncated, true);
+    assert.equal(snap.extraField, 'keep-me');
+    assert.equal(snap.elements.length, 1);
+    assert.equal(snap.elements[0]?.id, 'firstName');
+
+    queryReply = [{ selector: '#legacy', id: 'legacy' }];
+    const legacySnap = browserQueryElementsSnapshot('#legacy');
+    assert.equal(legacySnap.url, '');
+    assert.equal(legacySnap.title, '');
+    assert.equal(legacySnap.elements.length, 1);
+
+    queryReply = null;
+    assert.deepEqual(browserQueryElementsSnapshot('#empty'), { url: '', title: '', elements: [] });
+
+    const htmlRes = browserGetHTMLResult(0, { id: 'bn-1' });
+    assert.equal(htmlRes.html, '<html>ok</html>');
+    assert.equal(htmlRes.url, 'https://example.test/page');
+    assert.equal(htmlRes.frameId, 'main-frame');
+
+    const artifact = runtimeSaveDebugArtifact('debug', '.json', '{}');
+    assert.equal(artifact.fileName, 'debug.json');
+    assert.equal(artifact.scopeId, 'scope-1');
+    assert.equal(artifact.url, '/artifacts/debug.json');
+    assert.equal(artifact.sha256, 'abc123');
+  } finally {
+    restore();
+  }
 });
 
 test('accountPool Cloudflare and Outlook cleanup helpers preserve wire contracts', () => {

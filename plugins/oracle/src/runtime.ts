@@ -1,11 +1,11 @@
 import { AmError, NodeOutcome, outcomeFailed } from '@am/sdk';
 import {
   AccountPoolBinding,
-  BrowserElement,
   BrowserElementQuery,
+  BrowserElementSnapshot,
   BrowserState,
   ControlNode,
-  browserQueryElements,
+  browserQueryElementsSnapshot,
   runtimeNow,
   runtimeSleep,
   runtimeStateGet,
@@ -205,19 +205,8 @@ export function isSignupOrigin(rawUrl: string): boolean {
 export function queryElementSnapshot(
   query: BrowserElementQuery,
   node?: ControlNode,
-): { url: string; elements: BrowserElement[] } {
-  const raw = browserQueryElements(query, node) as unknown;
-  if (Array.isArray(raw)) {
-    return { url: '', elements: raw as BrowserElement[] };
-  }
-  if (raw && typeof raw === 'object') {
-    const snap = raw as { url?: string; elements?: BrowserElement[] };
-    return {
-      url: String(snap.url ?? ''),
-      elements: Array.isArray(snap.elements) ? snap.elements : [],
-    };
-  }
-  return { url: '', elements: [] };
+): BrowserElementSnapshot {
+  return browserQueryElementsSnapshot(query, node);
 }
 
 export function waitForCondition(

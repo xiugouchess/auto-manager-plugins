@@ -27,6 +27,7 @@ export interface BrowserHTMLResult {
   readyState: string;
   htmlLength: number;
   truncated: boolean;
+  [key: string]: unknown;
 }
 
 export interface BrowserActionResult {
@@ -52,6 +53,13 @@ export interface BrowserElement {
   visible?: boolean;
   enabled?: boolean;
   attributes?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+export interface BrowserElementSnapshot {
+  url: string;
+  title: string;
+  elements: BrowserElement[];
   [key: string]: unknown;
 }
 
@@ -123,23 +131,35 @@ export function browserGetElement(selector: string, node?: ControlNode): Browser
   return (am.browser.getElement({ ...nodePayload(node), selector }) as BrowserElement | null) ?? null;
 }
 
+export function browserQueryElementsSnapshot(
+  query: BrowserElementQuery | string,
+  node?: ControlNode,
+): BrowserElementSnapshot {
+  const queryObj = typeof query === 'string' ? { selector: query } : query;
+  const raw = am.browser.queryElements({ ...nodePayload(node), query: queryObj }) as
+    | BrowserElement[]
+    | (Partial<BrowserElementSnapshot> & Record<string, unknown>)
+    | null
+    | undefined;
+  if (Array.isArray(raw)) {
+    return { url: '', title: '', elements: raw };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      ...raw,
+      url: typeof raw.url === 'string' ? raw.url : '',
+      title: typeof raw.title === 'string' ? raw.title : '',
+      elements: Array.isArray(raw.elements) ? raw.elements : [],
+    };
+  }
+  return { url: '', title: '', elements: [] };
+}
+
 export function browserQueryElements(
   query: BrowserElementQuery | string,
   node?: ControlNode,
 ): BrowserElement[] {
-  const queryObj = typeof query === 'string' ? { selector: query } : query;
-  const raw = am.browser.queryElements({ ...nodePayload(node), query: queryObj }) as
-    | BrowserElement[]
-    | { elements?: BrowserElement[] }
-    | null
-    | undefined;
-  if (Array.isArray(raw)) {
-    return raw;
-  }
-  if (raw && typeof raw === 'object' && Array.isArray(raw.elements)) {
-    return raw.elements;
-  }
-  return [];
+  return browserQueryElementsSnapshot(query, node).elements;
 }
 
 export function browserFillCode(code: string, node?: ControlNode): unknown {
@@ -189,13 +209,14 @@ export function browserGetHTMLResult(maxLength = 0, node?: ControlNode): Browser
     };
   }
   if (res && typeof res === 'object') {
-    const obj = res as Partial<BrowserHTMLResult>;
+    const obj = res as Partial<BrowserHTMLResult> & Record<string, unknown>;
     const html = typeof obj.html === 'string' ? obj.html : '';
     const htmlLength =
       typeof obj.htmlLength === 'number' && Number.isFinite(obj.htmlLength)
         ? obj.htmlLength
         : html.length;
     return {
+      ...obj,
       html,
       url: typeof obj.url === 'string' ? obj.url : '',
       title: typeof obj.title === 'string' ? obj.title : '',

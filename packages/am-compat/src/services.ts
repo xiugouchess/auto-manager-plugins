@@ -770,10 +770,14 @@ export function runtimeSaveDebugArtifact(
   name: string,
   extension: string,
   payload: Uint8Array | string,
-): { fileName: string; scopeId: string; url: string } {
+): { fileName: string; scopeId: string; url: string; [key: string]: unknown } {
   const payloadBase64 = typeof payload === 'string' ? payload : bytesToBase64(payload);
-  const res = am.runtime.saveDebugArtifact({ name, extension, payloadBase64 });
+  const res = am.runtime.saveDebugArtifact({ name, extension, payloadBase64 }) as
+    | (Record<string, unknown> & { fileName?: unknown; scopeId?: unknown; url?: unknown })
+    | null
+    | undefined;
   return {
+    ...(res && typeof res === 'object' ? res : {}),
     fileName: String(res?.fileName ?? ''),
     scopeId: String(res?.scopeId ?? ''),
     url: String(res?.url ?? ''),

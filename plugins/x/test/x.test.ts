@@ -14,6 +14,7 @@ import {
   HANDLER_COMPLETE,
   HANDLER_CONFIRM_EMAIL,
   HANDLER_INITIALIZE,
+  HANDLER_OPEN_SIGNUP,
   HANDLER_PERSIST_ACCOUNT,
   HANDLER_SUBMIT_EMAIL,
   MODULE_SETTING_PRIME_CLICK,
@@ -594,4 +595,71 @@ test('task identity helpers require all top-level task identities', async () => 
   assert.throws(() => runtime.taskWorkerId({}), /missing required task identity: runWorkerId/);
   assert.throws(() => runtime.parentTaskId({}), /missing required task identity: parentTaskId/);
   assert.throws(() => runtime.taskExecutionId({}), /missing required task identity: executionId/);
+});
+
+test('open-signup preserves snapshot url from browser.queryElements', async () => {
+  const { plugin } = loadPluginForTest(xPlugin);
+  const state = new Map<string, string>([
+    [RUNTIME_STATE_BROWSER_NODE, JSON.stringify({ id: 'bn-x-open' })],
+    [RUNTIME_STATE_REGISTRATION, JSON.stringify({ runMode: RUN_MODE_SINGLE })],
+  ]);
+  let openedUrl = '';
+  let nowMs = 1_700_000_000_000;
+  let queryReply: Record<string, unknown> = {
+    url: 'https://x.com/',
+    title: 'X',
+    elements: [{ selector: 'input[name="username_or_email"]', visible: true, enabled: true }],
+  };
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'runtime.now': () => ({ unixMs: nowMs }),
+      'runtime.sleep': (raw) => {
+        nowMs += Number((raw as { ms?: number } | undefined)?.ms ?? 500);
+        return { sleptMs: 500 };
+      },
+      'browser.openURL': (raw) => {
+        openedUrl = String((raw as { url?: string } | undefined)?.url ?? '');
+        return { url: openedUrl, status: 'complete' };
+      },
+      'browser.queryElements': () => queryReply,
+    },
+    () => {
+      const okOut = plugin.executeNode!({
+        task: { id: 'task-x-open', moduleId: MODULE_X, config: defaultConfig() },
+        nodeId: NODE_OPEN_SIGNUP,
+        handler: HANDLER_OPEN_SIGNUP,
+        workerId: 'worker-x-open',
+        executionId: 'exec-x-open',
+        parentTaskId: 'task-x-open',
+      });
+      assert.equal(okOut.status, 'complete');
+      assert.equal(openedUrl, 'https://x.com/');
+
+      queryReply = {
+        url: 'https://other.example.com/',
+        title: 'Other',
+        elements: [{ selector: 'input[name="username_or_email"]', visible: true, enabled: true }],
+      };
+      const badOriginOut = plugin.executeNode!({
+        task: { id: 'task-x-open', moduleId: MODULE_X, config: defaultConfig() },
+        nodeId: NODE_OPEN_SIGNUP,
+        handler: HANDLER_OPEN_SIGNUP,
+        workerId: 'worker-x-open',
+        executionId: 'exec-x-open',
+        parentTaskId: 'task-x-open',
+      });
+      assert.equal(badOriginOut.status, 'failed');
+      assert.match(String(badOriginOut.resultMessage ?? ''), /等待 X 注册页就绪失败/);
+    },
+  );
 });

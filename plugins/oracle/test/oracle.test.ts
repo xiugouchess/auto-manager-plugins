@@ -5,6 +5,7 @@ import {
   HANDLER_COMPLETE,
   HANDLER_FILL_PAYMENT,
   HANDLER_INITIALIZE,
+  HANDLER_OPEN_SIGNUP,
   MODULE_ORACLE,
   MODULE_SETTING_BILLING_COUNTRY,
   MODULE_SETTING_CARD_CVN,
@@ -16,6 +17,7 @@ import {
   NODE_COMPLETE,
   NODE_FILL_PAYMENT,
   NODE_INITIALIZE,
+  NODE_OPEN_SIGNUP,
   NODE_WAIT_FOR_INSPECTION,
   RUNTIME_STATE_BROWSER_NODE,
   RUNTIME_STATE_FAILURE,
@@ -35,6 +37,7 @@ import {
   oracleMailMatches,
   oraclePlugin,
   possibleRegistrationPage,
+  queryElementSnapshot,
   redactOracleSecrets,
   registrationFailure,
   validateConfig,
@@ -492,6 +495,87 @@ test('complete always clears runtime resources and preserves upstream failure wi
       assert.match(String(out.resultMessage ?? ''), /lease release failed/);
       assert.equal(state.get('oracle.runtime.proxy'), '');
       assert.equal(state.get('oracle.failure'), '');
+    },
+  );
+});
+
+test('open-signup preserves snapshot url and metadata from browser.queryElements', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>([
+    [RUNTIME_STATE_BROWSER_NODE, JSON.stringify({ id: 'bn-ora-open' })],
+  ]);
+  let openedUrl = '';
+  let nowMs = 1_700_000_000_000;
+  let queryReply: Record<string, unknown> = {
+    url: 'https://signup.cloud.oracle.com/',
+    title: 'Oracle Cloud Free Tier Signup',
+    extraMeta: 'preserved',
+    elements: [
+      { id: 'firstName', visible: true },
+      { id: 'lastName', visible: true },
+      { id: 'email', visible: true },
+    ],
+  };
+
+  await withMockAm(
+    {
+      'runtime.stateGet': (raw) => {
+        const key = String((raw as { key?: string } | undefined)?.key ?? '');
+        return { exists: state.has(key), value: state.get(key) ?? '' };
+      },
+      'runtime.stateSet': (raw) => {
+        const payload = (raw as { key?: string; value?: string } | undefined) ?? {};
+        state.set(String(payload.key ?? ''), String(payload.value ?? ''));
+        return {};
+      },
+      'runtime.now': () => ({ unixMs: nowMs }),
+      'runtime.sleep': (raw) => {
+        nowMs += Number((raw as { ms?: number } | undefined)?.ms ?? 500);
+        return { sleptMs: 500 };
+      },
+      'browser.openURL': (raw) => {
+        openedUrl = String((raw as { url?: string } | undefined)?.url ?? '');
+        return { url: openedUrl, status: 'complete' };
+      },
+      'browser.queryElements': () => queryReply,
+    },
+    () => {
+      const snap = queryElementSnapshot({ selectors: ['#firstName', '#lastName', '#email'] }, { id: 'bn-ora-open' });
+      assert.equal(snap.url, 'https://signup.cloud.oracle.com/');
+      assert.equal(snap.title, 'Oracle Cloud Free Tier Signup');
+      assert.equal(snap.extraMeta, 'preserved');
+      assert.equal(snap.elements.length, 3);
+
+      const okOut = plugin.executeNode!({
+        task: { id: 'task-ora-open', moduleId: TASK_TYPE_ORACLE, config: {} },
+        nodeId: NODE_OPEN_SIGNUP,
+        handler: HANDLER_OPEN_SIGNUP,
+        workerId: 'worker-ora-open',
+        executionId: 'exec-ora-open',
+        parentTaskId: 'task-ora-open',
+      });
+      assert.equal(okOut.status, 'complete');
+      assert.equal(openedUrl, 'https://signup.cloud.oracle.com/');
+
+      queryReply = {
+        url: 'https://other.example.com/',
+        title: 'Other',
+        elements: [
+          { id: 'firstName', visible: true },
+          { id: 'lastName', visible: true },
+          { id: 'email', visible: true },
+        ],
+      };
+      const badOriginOut = plugin.executeNode!({
+        task: { id: 'task-ora-open', moduleId: TASK_TYPE_ORACLE, config: {} },
+        nodeId: NODE_OPEN_SIGNUP,
+        handler: HANDLER_OPEN_SIGNUP,
+        workerId: 'worker-ora-open',
+        executionId: 'exec-ora-open',
+        parentTaskId: 'task-ora-open',
+      });
+      assert.equal(badOriginOut.status, 'failed');
+      assert.match(String(badOriginOut.resultMessage ?? ''), /等待 Oracle 注册表单失败/);
     },
   );
 });
