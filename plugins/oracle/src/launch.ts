@@ -182,6 +182,7 @@ export interface ValidatedLaunchInput {
 }
 
 export const LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+export const LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS = 60 * 1000;
 
 export interface CachedLaunchResources {
   fingerprint: string;
@@ -979,13 +980,22 @@ function isDefiniteLaunchRejection(err: unknown): boolean {
   if (!(err instanceof OciApiError) || !err.ociCode) {
     return false;
   }
-  if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404) {
+  if (
+    err.status === 400 ||
+    err.status === 401 ||
+    err.status === 403 ||
+    err.status === 404 ||
+    err.status === 409 ||
+    err.status === 412 ||
+    err.status === 429
+  ) {
     return true;
   }
+  const trimmedMessage = err.ociMessage.trim();
   if (
     err.status === 500 &&
     err.ociCode === 'InternalError' &&
-    (err.ociMessage === 'Out of host capacity' || err.ociMessage === 'Out of host capacity.')
+    (trimmedMessage === 'Out of host capacity' || trimmedMessage === 'Out of host capacity.')
   ) {
     return true;
   }
@@ -993,7 +1003,16 @@ function isDefiniteLaunchRejection(err: unknown): boolean {
 }
 
 function isAbortAllAdsError(err: OciApiError): boolean {
-  return Boolean(err.ociCode) && (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404);
+  return (
+    Boolean(err.ociCode) &&
+    (err.status === 400 ||
+      err.status === 401 ||
+      err.status === 403 ||
+      err.status === 404 ||
+      err.status === 409 ||
+      err.status === 412 ||
+      err.status === 429)
+  );
 }
 
 export function isCachedResourceError(err: OciApiError): boolean {
@@ -1026,7 +1045,7 @@ function reconcilePendingLaunch(
   credentials: OciCredentials,
   pending: PendingLaunchRecord,
   proxy: ProxyBinding | undefined,
-): OciInstanceResponse {
+): OciInstanceResponse | null {
   ensureSameLaunchSource(credentials, pending.region, pending.tenancy, pending.compartmentId, '待确认开机记录');
 
   const seenPages = new Set<string>();
@@ -1082,10 +1101,19 @@ function reconcilePendingLaunch(
   }
 
   if (matches.length === 0) {
-    throw new AmError(
-      'PENDING_LAUNCH_NOT_FOUND',
-      `未查到匹配 intent=${pending.intentId} 的实例，已保留待确认记录并停止（绝不重发创建）`,
-    );
+    const elapsedMs = runtimeNow().unixMs - pending.createdAt;
+    if (elapsedMs < LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS) {
+      const graceSeconds = Math.round(LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS / 1000);
+      const remainingSeconds = Math.max(
+        1,
+        Math.ceil((LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS - Math.max(0, elapsedMs)) / 1000),
+      );
+      throw new AmError(
+        'PENDING_LAUNCH_NOT_FOUND',
+        `未查到匹配 intent=${pending.intentId} 的实例，距发起尚不足 ${graceSeconds} 秒保护期（剩余约 ${remainingSeconds} 秒），暂保留待确认记录并停止（绝不重发创建）`,
+      );
+    }
+    return null;
   }
   if (matches.length > 1) {
     throw new AmError(
@@ -1372,6 +1400,13 @@ export function executeLaunchCreateInstance(task: TaskLike): NodeOutcome {
     const input = validateLaunchInput(task);
     const proxy = requireEffectiveProxyForManual(task, loadRuntimeProxy());
     const matched = reconcilePendingLaunch(input.credentials, pending, proxy);
+    if (!matched) {
+      persistentDataUpdate({ delete: [PERSISTENT_KEY_PENDING_LAUNCH] });
+      const graceSeconds = Math.round(LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS / 1000);
+      const clearedMessage = `全分页只读对账确认远端未创建匹配 intent=${pending.intentId} 的实例（距发起已超过 ${graceSeconds} 秒），已自动清除待确认记录，下次运行将恢复正常开机`;
+      runtimeLog('warn', clearedMessage);
+      throw new AmError('PENDING_LAUNCH_CLEARED', clearedMessage);
+    }
     const committed = commitLaunchedRecordFromPending(pending, matched);
     const finished = finishLaunchedInstanceRecord(committed, input.credentials, proxy);
     stateSet(RUNTIME_STATE_LAUNCH_SUCCEEDED, 'true');

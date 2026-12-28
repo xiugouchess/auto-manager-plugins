@@ -12,6 +12,7 @@ import {
   HANDLER_LAUNCH_CREATE_INSTANCE,
   HANDLER_LAUNCH_DISCOVER_RESOURCES,
   HANDLER_LAUNCH_INITIALIZE,
+  LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS,
   LAUNCH_OS_UBUNTU_22_04_MINIMAL,
   LAUNCH_OS_UBUNTU_24_04,
   LAUNCH_OS_UBUNTU_24_04_MINIMAL,
@@ -1353,6 +1354,7 @@ function makeQ3Helpers(privateKeyPem: string) {
   function makeHarness(
     initialPd: Record<string, unknown> = {},
     opts?: {
+      nowMs?: () => number;
       onUpdate?: (p: { set?: Record<string, unknown>; delete?: string[] }, pd: Record<string, unknown>) => void;
       onPatch?: (p: { fillIfEmpty?: Array<Record<string, unknown>> }) => Record<string, unknown>;
       onHttp?: (req: { method: string; url: string; headers?: Record<string, string>; body?: string }, seq: number) => unknown;
@@ -1366,6 +1368,7 @@ function makeQ3Helpers(privateKeyPem: string) {
     const events: string[] = [];
     const postTokens: string[] = [];
     const listUrls: string[] = [];
+    const sleeps: number[] = [];
     const patchCalls: Array<{ fillIfEmpty?: Array<Record<string, unknown>> }> = [];
     let discoverGets = 0;
     let ipGets = 0;
@@ -1390,8 +1393,12 @@ function makeQ3Helpers(privateKeyPem: string) {
 
     const handlers = {
       ...realCryptoHandlers(),
-      'runtime.now': () => ({ unixMs: Date.UTC(2026, 11, 25, 18, 0, 0) }),
-      'runtime.sleep': () => ({ sleptMs: 0 }),
+      'runtime.now': () => ({ unixMs: opts?.nowMs ? opts.nowMs() : Date.UTC(2026, 11, 25, 18, 0, 0) }),
+      'runtime.sleep': (params: unknown) => {
+        const ms = Number((params as { ms?: number }).ms ?? 0);
+        sleeps.push(ms);
+        return { sleptMs: ms };
+      },
       'runtime.log': () => null,
       'runtime.exportLine': () => null,
       'runtime.setRunProxy': () => null,
@@ -1475,6 +1482,7 @@ function makeQ3Helpers(privateKeyPem: string) {
       events,
       postTokens,
       listUrls,
+      sleeps,
       patchCalls,
       seedResources,
       counts: () => ({ discoverGets, ipGets, proxyResolves, proxyReleases, posts: postTokens.length, lists: listUrls.length }),
@@ -1523,8 +1531,8 @@ test('Q3 unknown outcomes and commit failures preserve pending snapshot with sin
     { name: 'unknown 5xx', onHttp: (r) => ({ status: 503, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'ServiceUnavailable', message: 'busy' })).toString('base64'), finalUrl: r.url }) },
     { name: 'unstructured 400', onHttp: (r) => ({ status: 400, headers: {}, bodyBase64: Buffer.from('Bad Request').toString('base64'), finalUrl: r.url }) },
     { name: 'unstructured 404', onHttp: (r) => ({ status: 404, headers: {}, bodyBase64: Buffer.from('Not Found').toString('base64'), finalUrl: r.url }) },
+    { name: 'unstructured 429', onHttp: (r) => ({ status: 429, headers: {}, bodyBase64: Buffer.from('Too Many Requests').toString('base64'), finalUrl: r.url }) },
     { name: 'non-exact capacity 500', onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity extra' })).toString('base64'), finalUrl: r.url }) },
-    { name: 'whitespace-padded capacity 500', onHttp: (r) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: ' Out of host capacity ' })).toString('base64'), finalUrl: r.url }) },
     {
       name: 'definite rejection delete pending failure',
       blockDelete: true,
@@ -2133,4 +2141,298 @@ test('Q3 fillIfEmpty respects manual overrides, partial edits, SSH half-pair ski
     assert.equal(h.patchCalls.length, 1);
     assert.equal(liveModule[MODULE_SETTING_LAUNCH_IMAGE_ID], '');
   });
+});
+
+test('structured 429/409/412 clear pendingLaunch and abort remaining ADs, while whitespace-padded capacity 500 clears pendingLaunch and rotates AD', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  // Structured 429 / 409 / 412: definite rejection + abort all remaining ADs + 0 multi-AD sleeps
+  for (const tc of [
+    { status: 429, code: 'TooManyRequests', message: 'Too many requests for the user' },
+    { status: 409, code: 'Conflict', message: 'Resource conflict' },
+    { status: 412, code: 'IncorrectState', message: 'Precondition failed' },
+  ]) {
+    const h = makeHarness({}, {
+      onHttp: (req) => ({
+        status: tc.status,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify({ code: tc.code, message: tc.message })).toString('base64'),
+        finalUrl: req.url,
+      }),
+    });
+    h.seedResources(['PHX-AD-1', 'PHX-AD-2', 'PHX-AD-3']);
+    const task = makeTask({
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: true,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: 3,
+      [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: 5,
+    });
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed', `HTTP ${tc.status} must fail`);
+      assert.match(out?.resultMessage ?? '', new RegExp(tc.code));
+    });
+    assert.equal(h.counts().posts, 1, `HTTP ${tc.status} must abort remaining ADs after first rejection`);
+    assert.equal(h.sleeps.length, 0, `HTTP ${tc.status} must not sleep for next AD`);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false, `HTTP ${tc.status} must delete pendingLaunch`);
+  }
+
+  // Whitespace-padded 500 Out of host capacity: definite rejection, clears pendingLaunch, continues to AD-2
+  {
+    const h = makeHarness({}, {
+      onHttp: (req) => ({
+        status: 500,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: ' Out of host capacity. \n' })).toString('base64'),
+        finalUrl: req.url,
+      }),
+    });
+    h.seedResources(['AD-1', 'AD-2']);
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /Out of host capacity/);
+    });
+    assert.equal(h.postTokens.length, 2, 'trimmed capacity error must rotate through all ADs');
+    assert.notEqual(h.postTokens[0], h.postTokens[1]);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
+  }
+});
+
+test('pendingLaunch reconciliation auto-clears 0 matches only after grace period, preserves cache, and still guards anomalies & real matches', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, validPending, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  // 1) Within grace period (59,999ms) and backward clock skew (-5,000ms): keep pendingLaunch
+  for (const offsetMs of [-5_000, LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS - 1]) {
+    const h = makeHarness(
+      { [PERSISTENT_KEY_PENDING_LAUNCH]: validPending },
+      {
+        nowMs: () => validPending.createdAt + offsetMs,
+        onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: r.url }),
+      },
+    );
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /保护期/);
+    });
+    assert.equal(h.counts().posts, 0);
+    assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], validPending, `offset=${offsetMs}: pending preserved`);
+  }
+
+  // 2) At/after grace period with clean multi-page 0 matches (even with same displayName different tag):
+  //    auto-clears pendingLaunch, keeps cachedResources & other keys, 0 POSTs in reconcile run, next run launches normally!
+  {
+    let now = validPending.createdAt + LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS;
+    const cachedSample = {
+      fingerprint: '',
+      availabilityDomains: ['AD-1'],
+      subnetId: 'ocid1.subnet.m',
+      imageId: 'ocid1.image.m',
+      imageName: 'custom',
+      cachedAt: validPending.createdAt,
+    };
+    let allowPost = false;
+    const h = makeHarness(
+      {
+        [PERSISTENT_KEY_PENDING_LAUNCH]: validPending,
+        'other.key': 'keep',
+      },
+      {
+        nowMs: () => now,
+        onHttp: (req) => {
+          const u = new URL(req.url);
+          if (req.method === 'GET' && u.pathname === '/20160918/instances') {
+            if (!u.searchParams.get('page')) {
+              return {
+                status: 200,
+                headers: { 'opc-next-page': ['p2'] },
+                bodyBase64: Buffer.from(
+                  JSON.stringify([
+                    {
+                      id: 'ocid1.inst.unrelated',
+                      displayName: 'oracle-arm-2c12g',
+                      compartmentId: 'ocid1.tenancy.oc1..t1',
+                      availabilityDomain: 'AD-1',
+                      freeformTags: { autoManagerLaunchIntent: 'different_intent' },
+                    },
+                  ]),
+                ).toString('base64'),
+                finalUrl: req.url,
+              };
+            }
+            return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+          }
+          if (req.method === 'GET' && u.pathname === '/20160918/availabilityDomains') {
+            return { status: 200, headers: {}, bodyBase64: Buffer.from(JSON.stringify([{ name: 'AD-1' }])).toString('base64'), finalUrl: req.url };
+          }
+          if (req.method === 'POST' && u.pathname === '/20160918/instances') {
+            assert.equal(allowPost, true, 'must not POST during reconcile run');
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.inst.recovered', availabilityDomain: 'AD-1', shape: OCI_SHAPE_ARM_FREE })).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (req.method === 'GET' && u.pathname === '/20160918/vnicAttachments') {
+            return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+          }
+          throw new Error(`unexpected: ${req.method} ${req.url}`);
+        },
+      },
+    );
+
+    const task = makeTask();
+    await withMockAm(h.handlers, () => {
+      // Seed matching fingerprint cachedResources to prove auto-clear preserves it
+      const fp = crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify({
+            tenancy: 'ocid1.tenancy.oc1..t1',
+            compartmentId: 'ocid1.tenancy.oc1..t1',
+            region: 'us-sanjose-1',
+            shape: OCI_SHAPE_ARM_FREE,
+            osPreset: LAUNCH_OS_UBUNTU_24_04_MINIMAL,
+            manualAd: '',
+            manualSubnetId: 'ocid1.subnet.m',
+            manualImageId: 'ocid1.image.m',
+          }),
+        )
+        .digest('hex');
+      h.pd[PERSISTENT_KEY_CACHED_RESOURCES] = { ...cachedSample, fingerprint: fp };
+
+      // Reconcile run: clears pendingLaunch with 0 POSTs and 0 discovery GETs
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+      const recOut = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(recOut?.status, 'failed');
+      assert.match(recOut?.resultMessage ?? '', /已自动清除待确认记录/);
+      assert.equal(h.counts().lists, 2, 'must scan all pages before auto-clearing');
+      assert.equal(h.counts().posts, 0, 'reconcile run must never send POST');
+      assert.equal(h.counts().discoverGets, 0);
+      assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
+      assert.ok(h.pd[PERSISTENT_KEY_CACHED_RESOURCES], 'auto-clear must preserve cachedResources');
+      assert.equal(h.pd['other.key'], 'keep');
+
+      // Next scheduled run: reuses cachedResources (0 discover GETs) and launches cleanly!
+      allowPost = true;
+      now += 120_000;
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_ACQUIRE_PROXY, handler: HANDLER_LAUNCH_ACQUIRE_PROXY })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+      const nextOut = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(nextOut?.status, 'complete');
+      assert.equal(nextOut?.resultCode, 'success');
+      assert.equal(h.counts().discoverGets, 0, 'preserved cachedResources avoids re-discovery');
+      assert.equal(h.counts().posts, 1);
+      assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.recovered');
+    });
+  }
+
+  // 3) Delete failure during auto-clear preserves pendingLaunch cleanly
+  {
+    const h = makeHarness(
+      { [PERSISTENT_KEY_PENDING_LAUNCH]: validPending },
+      {
+        nowMs: () => validPending.createdAt + 120_000,
+        onUpdate: (p) => {
+          if (p.delete?.includes(PERSISTENT_KEY_PENDING_LAUNCH)) throw new Error('disk io error');
+        },
+        onHttp: (r) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: r.url }),
+      },
+    );
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /disk io error/);
+    });
+    assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], validPending, 'delete failure preserves pendingLaunch');
+  }
+
+  // 4) After grace period (120s), anomalies MUST STILL preserve pendingLaunch and never auto-clear
+  for (const tc of [
+    {
+      name: 'http 500 during list',
+      onHttp: (r: { url: string }) => ({ status: 500, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'boom' })).toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'bad page non-array',
+      onHttp: (r: { url: string }) => ({ status: 200, headers: {}, bodyBase64: Buffer.from('{}').toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'duplicate opc-next-page',
+      onHttp: (r: { url: string }) => ({ status: 200, headers: { 'opc-next-page': ['loop'] }, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: r.url }),
+    },
+    {
+      name: 'ambiguous two matches',
+      onHttp: (r: { url: string }) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(
+          JSON.stringify([
+            { id: 'ocid1.inst.1', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+            { id: 'ocid1.inst.2', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+          ]),
+        ).toString('base64'),
+        finalUrl: r.url,
+      }),
+    },
+  ]) {
+    const h = makeHarness(
+      { [PERSISTENT_KEY_PENDING_LAUNCH]: validPending },
+      { nowMs: () => validPending.createdAt + 120_000, onHttp: tc.onHttp },
+    );
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed', tc.name);
+    });
+    assertSameJsonFields(h.pd[PERSISTENT_KEY_PENDING_LAUNCH], validPending, `${tc.name}: preserved after grace period`);
+  }
+
+  // 5) After grace period (120s), if remote instance actually exists, commits launchedInstance and NEVER double-launches
+  {
+    const h = makeHarness(
+      { [PERSISTENT_KEY_PENDING_LAUNCH]: validPending },
+      {
+        nowMs: () => validPending.createdAt + 120_000,
+        onHttp: (req) => {
+          const u = new URL(req.url);
+          if (u.pathname === '/20160918/instances') {
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(
+                JSON.stringify([
+                  {
+                    id: 'ocid1.inst.real',
+                    compartmentId: 'ocid1.tenancy.oc1..t1',
+                    displayName: 'oracle-arm-2c12g',
+                    availabilityDomain: 'AD-1',
+                    freeformTags: { autoManagerLaunchIntent: 'intent_abc123' },
+                  },
+                ]),
+              ).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (u.pathname === '/20160918/vnicAttachments') {
+            return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+          }
+          throw new Error(`unexpected: ${req.url}`);
+        },
+      },
+    );
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task: makeTask(), nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'complete');
+      assert.equal(out?.resultCode, 'success');
+    });
+    assert.equal(h.counts().posts, 0);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
+    assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.real');
+  }
 });

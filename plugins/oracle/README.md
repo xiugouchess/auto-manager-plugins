@@ -153,24 +153,24 @@ Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `la
 
 1. **防重复开机（待确认意图持久化 + 只读对账 + 本地成功记录短路跳过 + 任务重置重开）**：
    - 依据 `src/launch.ts` 实际执行次序：每次准备发起 `POST /20160918/instances` 前，先以 `randomHex(16)` 生成无业务含义的唯一标识，将 `opc-retry-token` 请求头与 `freeformTags.autoManagerLaunchIntent` 设为同一标识，并**先单次落盘**待确认记录 `oracle.launch.pendingLaunch`（含来源 `region`/`tenancy`/`compartmentId`、AD、显示名、规格、自动生成时的 SSH 对与 `pendingPatchSources` 字段名列表，不保存 API 私钥/令牌/签名/代理等凭据）。持久化失败直接中断且零 POST。
-   - **明确拒绝 vs 未知结果**：仅结构化 OCI 错误（`ociCode` 非空）且 HTTP 为 `400`/`401`/`403`/`404`，或 `500` + `InternalError` + `message` 精确为 `Out of host capacity` / `Out of host capacity.` 时，才先删除待确认记录（删除失败即中止）后走原有资源刷新冷却或换 AD 延迟逻辑。网络断连、2xx 无有效非空 `id`、无效 JSON、未知 5xx、无结构 4xx 等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不换 AD 或刷缓存。
-   - **分阶段恢复与只读对账**：下次 `launch-initialize`（或手动进入 `launch-create-instance`）优先检查 `oracle.launch.pendingLaunch`（畸形记录直接报错并保留原状，绝不按缺键新建）。待确认存在时跳过资源探测（经 `launch-acquire-proxy` 重新获取本轮代理），核对当前 `region`/`tenancy`/`compartmentId` 与发起时一致后，分页 `GET /20160918/instances`（检查重复 `opc-next-page` 页码）按同一意图标签匹配唯一实例 ID（禁止按同名匹配）；身份不符、零条、多条、坏页或查询错误均保留未决并停止，绝不重发创建。
+   - **明确拒绝 vs 未知结果**：仅结构化 OCI 错误（`ociCode` 非空）且 HTTP 为 `400`/`401`/`403`/`404`/`409`/`412`/`429`，或 `500` + `InternalError` + `trim()` 后的 `message` 为 `Out of host capacity` / `Out of host capacity.` 时，才先删除待确认记录（删除失败即中止）后走原有资源刷新冷却、中止本轮或换 AD 延迟逻辑。网络断连、2xx 无有效非空 `id`、无效 JSON、未知 5xx、无结构 4xx（含无结构 429）等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不换 AD 或刷缓存。
+   - **分阶段恢复、只读对账与宽限期后自动解锁**：下次 `launch-initialize`（或手动进入 `launch-create-instance`）优先检查 `oracle.launch.pendingLaunch`（畸形记录直接报错并保留原状，绝不按缺键新建）。待确认存在时跳过资源探测（经 `launch-acquire-proxy` 重新获取本轮代理），核对当前 `region`/`tenancy`/`compartmentId` 与发起时一致后，分页 `GET /20160918/instances`（检查重复 `opc-next-page` 页码）按同一意图标签匹配唯一实例 ID（禁止按同名匹配）；身份不符、多条、坏页或查询错误均保留未决并停止，绝不重发创建。当全分页干净完成且零条匹配时：若距发起不足 60 秒保护期（含时钟回拨）仍保留未决并报错；若已满 60 秒则自动删除 `oracle.launch.pendingLaunch`（保留 `cachedResources`）并结束本轮对账（本轮零 POST），下次运行自动恢复正常开机尝试。
    - **原子转成功与按组补空**：创建返回 ID 或对账唯一命中后，立即在**一次** `persistentDataUpdate` 中 `set` `oracle.launch.launchedInstance` 并 `delete` `oracle.launch.pendingLaunch`，写入 `pendingPublicIpLookup: true`、`tenancy`/`compartmentId` 与 `pendingPatchSources`（先于任何公网 IP 查询、输出与回灌）。随后按需补查公网 IP（成功后移除附加来源字段），再调用 `runtime.patchModuleSettings({ fillIfEmpty })` 按组条件补空（AD、子网、镜像各一组，自动生成 SSH 公私钥同为一组；手填项排除；全部完成或无待办后清除 `pendingPatchSources`）。仅补配置时无需申请代理；若 `oracle.launch.launchedInstance` 已无待办（含旧版无恢复标记记录），`launch-initialize` 短路跳过并发出 `already_launched` 信号直达 `launch-complete`（手动进 `create` 走 default 边返回 `already_launched`）。
    - 如确需同一任务重新开机，需先在 Oracle 控制台核实远端实例状态，再点击任务「重置」（触发 `resetTaskState` 清理本任务的 `oracle.launch.pendingLaunch`、`oracle.launch.launchedInstance` 与 `oracle.launch.cachedResources`，仅清本地记录，不影响远端实例或其它持久键）或新建任务。
    - 任务间隔离：`PersistentData` 与 `runtime.patchModuleSettings` 均按宿主闭包绑定当前任务 ID，任务 A 的记录或回灌不会写入任务 B。
 2. **资源探测缓存与受控重探（指纹缓存 + 单次重探 + 10 分钟冷却）**：
    - 首次运行时，对留空的可用区 AD、公网子网（优先非 private 公网子网）与严格匹配架构及标准/Minimal 变体的最新官方镜像执行一次探测，按配置指纹（`tenancy` / `compartmentId` / `region` / `shape` / `osPreset` / 手动覆盖项）写入 `oracle.launch.cachedResources`。
-   - 后续运行只要配置指纹未变，仅在明确的容量拒绝（`500` + `ociCode: "InternalError"` + `message` 精确为 `Out of host capacity` / `Out of host capacity.`）或结构化 `400`/`401`/`403`/`404`（`ociCode` 非空，如 `LimitExceeded` / `QuotaExceeded`）先删除待确认记录后，才复用指纹缓存而不重新发起远端探测。`429`、网络断连、2xx 缺失有效 `id`、无效 JSON、未知 5xx 或无结构 4xx 等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不走缓存后再次创建，下次运行仅做只读对账。
+   - 后续运行只要配置指纹未变，仅在明确的容量拒绝（`500` + `ociCode: "InternalError"` + `trim()` 后 `message` 为 `Out of host capacity` / `Out of host capacity.`）或结构化 `400`/`401`/`403`/`404`/`409`/`412`/`429`（`ociCode` 非空，如 `LimitExceeded` / `QuotaExceeded` / `TooManyRequests`）先删除待确认记录后，才复用指纹缓存而不重新发起远端探测。网络断连、2xx 缺失有效 `id`、无效 JSON、未知 5xx 或无结构 4xx（含无结构 429）等未知结果一律保留 `oracle.launch.pendingLaunch` 并立即报错停止，绝不走缓存后再次创建，下次运行仅做只读对账。
    - 仅当「命中本地缓存」且 `LaunchInstance` 返回 `ociCode` 非空的结构化资源失效类错误（HTTP `404`，或涉及子网/镜像/可用区的 `400` 且排除配额上限错误）并已删除待确认记录时，才触发一次受控重探：
      - **冷却拦截**：若距离上次探测/重探不足 **10 分钟**（`LAUNCH_RESOURCE_REFRESH_COOLDOWN_MS = 600,000ms`），直接报错跳过重探；
      - **新鲜探测失败不二次重探**：若本轮刚新鲜探测出的资源本身就报资源错，记录 `lastRefreshAt` 进入冷却并直接失败；
      - **结果无变化不重发开机**：重探后若 AD / 子网 / 镜像与缓存一致，直接报错停止，不发起重复 `POST /instances`；
      - **当轮至多重试 1 次**：仅当重探结果确实变化时，当轮用新资源立即重试 1 次开机；若仍报资源错直接终止，不在同一轮次内递归重复探测。
-3. **4xx 快速熔断**：
-   - 当 `POST /20160918/instances` 返回 `ociCode` 非空的结构化 HTTP `400` / `401` / `403` / `404`（如密钥指纹不匹配、权限不足、参数非法、配额超限等）时，先删除 `oracle.launch.pendingLaunch` 并在首个 AD 即刻中断整轮循环，不再继续尝试其余 AD，也不进入多区域等待；无结构 4xx 视为未知结果，保留 `pendingLaunch` 并停止以待只读对账。
+3. **4xx / 429 快速熔断**：
+   - 当 `POST /20160918/instances` 返回 `ociCode` 非空的结构化 HTTP `400` / `401` / `403` / `404` / `409` / `412` / `429`（如密钥指纹不匹配、权限不足、参数非法、配额超限、触发限流 `TooManyRequests` 等）时，先删除 `oracle.launch.pendingLaunch` 并在当前 AD 即刻中断整轮循环，不再继续尝试其余 AD，也不进入多区域等待；无结构 4xx（含无结构 429）视为未知结果，保留 `pendingLaunch` 并停止以待只读对账。
 4. **多区域防并发随机间隔（多 AD 自动识别）**：
-   - 仅在已明确的容量拒绝（`500` + `InternalError` + `Out of host capacity` / `Out of host capacity.`）并已删除待确认记录时才继续切换下一个 AD；开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 随机等待 `[最小, 最大]` 秒后再发起下一次请求。
-   - 未知结果（含 `429`、断连、未知 5xx、无结构 4xx）、单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发结构化 4xx 熔断时均不继续换 AD，也不产生多余等待。
+   - 仅在已明确的容量拒绝（`500` + `InternalError` + `trim()` 后 `Out of host capacity` / `Out of host capacity.`）并已删除待确认记录时才继续切换下一个 AD；开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 随机等待 `[最小, 最大]` 秒后再发起下一次请求。
+   - 未知结果（断连、未知 5xx、无结构 4xx）、单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发结构化 4xx/429 熔断时均不继续换 AD，也不产生多余等待。
 5. **成功回灌与回灌失败边界（按组条件补空）**：
    - 任何开机失败或库存不足重试期间均不回灌任务设置；仅在 `oracle.launch.launchedInstance` 原子持久化并清除 `oracle.launch.pendingLaunch` 之后，才按 `pendingPatchSources` 通过 `runtime.patchModuleSettings({ fillIfEmpty })` 分组回灌（AD、子网、镜像各一组，自动生成 SSH 公私钥同为一组），初始手填项始终排除，不覆盖后续手改值或已核销后主动清空的字段。
    - 若回灌调用或核销失败，不会撤销已创建的远端实例，也不会回滚已写入的 `oracle.launch.launchedInstance`；`pendingPatchSources` 会保留至下次运行自动续补完成（纯配置补写不重新申请代理、不发远端请求）。
