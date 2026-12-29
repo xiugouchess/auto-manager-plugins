@@ -3,10 +3,13 @@ import test from 'node:test';
 import { loadPluginForTest, withMockAm } from '@am/sdk/testing';
 import {
   HANDLER_COMPLETE,
+  HANDLER_DIAGNOSTIC_INITIALIZE,
+  HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA,
   HANDLER_FILL_PAYMENT,
   HANDLER_INITIALIZE,
   HANDLER_OPEN_SIGNUP,
   MODULE_ORACLE,
+  MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
   MODULE_SETTING_BILLING_COUNTRY,
   MODULE_SETTING_CARD_CVN,
   MODULE_SETTING_CARD_NUMBER,
@@ -26,16 +29,20 @@ import {
   SIGNAL_POSSIBLE_SUCCESS,
   SIGNAL_REGISTRATION_REJECTED,
   TASK_TYPE_ORACLE,
+  TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
   WORKFLOW_REGISTRATION,
+  WORKFLOW_REGISTRATION_DIAGNOSTIC,
   billingCountryOptions,
   checkFormOrigin,
   checkPaymentVerificationError,
   defaultConfig,
+  defaultDiagnosticConfig,
   expiryOption,
   homeRegionOptions,
   normalizeConfig,
   oracleMailMatches,
   oraclePlugin,
+  registrationDiagnosticWorkflow,
   possibleRegistrationPage,
   queryElementSnapshot,
   redactOracleSecrets,
@@ -45,17 +52,138 @@ import {
   verificationLink,
 } from '../src/index.ts';
 
-test('describe exports oracle module, registration (17) + launch_instance (5) nodes, option counts (205/41/3), and transitions', () => {
+test('diagnostic workflow stops after hcaptcha token and has no mail or payment stages', () => {
+  const workflow = registrationDiagnosticWorkflow();
+  assert.equal(workflow.id, WORKFLOW_REGISTRATION_DIAGNOSTIC);
+  assert.equal(workflow.moduleId, MODULE_ORACLE_REGISTRATION_DIAGNOSTIC);
+  assert.equal(workflow.nodes?.length, 5);
+  assert.equal(workflow.runtimeRequirements?.mail, undefined);
+  assert.equal(workflow.runtimeRequirements?.hcaptchaSolver, true);
+  const ids = (workflow.nodes ?? []).map((n) => n.id);
+  assert.deepEqual(ids, [
+    'diagnostic-initialize',
+    'diagnostic-open-signup',
+    'diagnostic-fill-identity',
+    'diagnostic-solve-captcha',
+    'diagnostic-complete',
+  ]);
+  assert.ok(!ids.some((id) => id.includes('payment') || id.includes('verification')));
+
+  const cfg = defaultDiagnosticConfig();
+  assert.equal(cfg.runtime?.workflow, WORKFLOW_REGISTRATION_DIAGNOSTIC);
+  assert.equal(Object.keys(cfg.module as Record<string, unknown>).length, 3);
+});
+
+test('diagnostic solve returns token success without waiting for page completion', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>([
+    [
+      'oracle.runtime.browserNode',
+      JSON.stringify({ id: 'bn-diag-1' }),
+    ],
+  ]);
+  await withMockAm(
+    {
+      'runtime.stateGet': (p) => {
+        const key = String((p as { key?: string }).key ?? '');
+        return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (p) => {
+        const { key, value } = p as { key: string; value: string };
+        state.set(key, value);
+        return {};
+      },
+      'browser.getState': () => ({ url: 'https://signup.cloud.oracle.com/', text: '' }),
+      'browser.solveHcaptcha': () => ({
+        phase: 'passed',
+        token: 'diagnostic-token-abc',
+        rounds: 1,
+        attempts: 1,
+        durationMs: 1234,
+        type: 'hcaptcha',
+      }),
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: { id: 'diag-task', moduleId: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC, config: {} },
+        nodeId: 'diagnostic-solve-captcha',
+        handler: HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA,
+        workerId: 'diag-worker',
+        executionId: 'diag-task',
+        parentTaskId: 'diag-task',
+      });
+      assert.equal(out.status, 'complete');
+      assert.equal(out.resultCode, 'success');
+      assert.equal(out.data?.tokenLength, 'diagnostic-token-abc'.length);
+      assert.equal(out.data?.phase, 'passed');
+      assert.match(String(out.resultMessage ?? ''), /token/);
+      assert.equal(out.signal, undefined);
+    },
+  );
+});
+
+test('diagnostic initialize only requires identity fields, not payment data', async () => {
+  const { plugin } = loadPluginForTest(oraclePlugin);
+  const state = new Map<string, string>();
+  let initCalls = 0;
+  await withMockAm(
+    {
+      'runtime.stateGet': (p) => {
+        const key = String((p as { key?: string }).key ?? '');
+        return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+      },
+      'runtime.stateSet': (p) => {
+        const { key, value } = p as { key: string; value: string };
+        state.set(key, value);
+        return {};
+      },
+      'runtime.log': () => null,
+      'runtime.setRunAccount': () => ({}),
+      'accountPool.resolvePool': () => ({
+        pool: 'outlook',
+        account: { id: 'acc-1', pool: 'outlook', email: 'taro@outlook.com' },
+      }),
+      'controlNodes.initBrowser': () => {
+        initCalls += 1;
+        return { node: { id: 'bn-diag-init' }, meta: {} };
+      },
+    },
+    () => {
+      const out = plugin.executeNode!({
+        task: {
+          id: 'diag-init-task',
+          moduleId: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
+          config: {
+            account: { source: 'outlook' },
+            proxy: { source: 'none' },
+            module: { billingCountry: 'United States', firstName: 'Alice', lastName: 'Chen' },
+          },
+        },
+        nodeId: 'diagnostic-initialize',
+        handler: HANDLER_DIAGNOSTIC_INITIALIZE,
+        workerId: 'diag-init-worker',
+        executionId: 'diag-init-task',
+        parentTaskId: 'diag-init-task',
+      });
+      assert.equal(out.status, 'complete');
+      assert.equal(initCalls, 1);
+      assert.ok(state.get(RUNTIME_STATE_BROWSER_NODE)?.includes('bn-diag-init'));
+    },
+  );
+});
+
+test('describe exports oracle module, registration (17) + launch_instance (5) nodes, diagnostic (5) nodes, option counts (205/41/3), and transitions', () => {
   const { plugin } = loadPluginForTest(oraclePlugin);
   const described = plugin.describe();
 
-  assert.equal(described.modules?.length, 1);
+  assert.equal(described.modules?.length, 2);
   assert.equal(described.modules?.[0].id, MODULE_ORACLE);
-  assert.equal(described.taskTypes?.length, 1);
+  assert.equal(described.modules?.[1].id, 'oracle_registration_diagnostic');
+  assert.equal(described.taskTypes?.length, 2);
   assert.equal(described.taskTypes?.[0].id, TASK_TYPE_ORACLE);
   assert.equal(described.taskTypes?.[0].accountPluginPools?.length, 7);
 
-  assert.equal(described.workflows?.length, 2);
+  assert.equal(described.workflows?.length, 3);
   const wf = described.workflows?.find((w) => w.id === WORKFLOW_REGISTRATION);
   assert.ok(wf);
   assert.equal(wf.id, WORKFLOW_REGISTRATION);
@@ -70,7 +198,15 @@ test('describe exports oracle module, registration (17) + launch_instance (5) no
   });
 
   assert.equal(wf.nodes?.length, 17);
-  assert.equal(described.nodes?.length, 22);
+  assert.equal(described.nodes?.length, 27);
+
+  const diagnostic = described.workflows?.find((w) => w.id === 'registration_diagnostic');
+  assert.ok(diagnostic);
+  assert.equal(diagnostic.moduleId, 'oracle_registration_diagnostic');
+  assert.equal(diagnostic.nodes?.length, 5);
+  assert.equal(diagnostic.nodes?.[0].id, 'diagnostic-initialize');
+  assert.equal(diagnostic.nodes?.[4].id, 'diagnostic-complete');
+  assert.equal(diagnostic.runtimeRequirements?.mail, undefined);
 
   assert.equal(billingCountryOptions().length, 205);
   assert.equal(homeRegionOptions().length, 41);

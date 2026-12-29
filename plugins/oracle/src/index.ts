@@ -1,7 +1,9 @@
 import { registerPlugin, type QuickFillRequest } from '@am/sdk';
 import {
+  defaultDiagnosticConfig,
   defaultConfig,
   describe,
+  MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
   normalizeConfig,
   quickFill,
   runtimeRequirements,
@@ -15,16 +17,20 @@ export const oraclePlugin = registerPlugin({
   describe() {
     return describe();
   },
-  defaultConfig() {
+  defaultConfig(req) {
+    const moduleId = String((req as { module?: unknown } | undefined)?.module ?? '').trim();
+    if (moduleId === MODULE_ORACLE_REGISTRATION_DIAGNOSTIC) {
+      return defaultDiagnosticConfig();
+    }
     return defaultConfig();
   },
   normalizeConfig(req) {
-    const payload = (req as { config?: unknown } | undefined)?.config;
-    return normalizeConfig(payload);
+    const payload = req as { config?: unknown; module?: unknown } | undefined;
+    return normalizeConfig(payload?.config, String(payload?.module ?? ''));
   },
   validateConfig(req) {
-    const payload = (req as { config?: unknown } | undefined)?.config;
-    validateConfig(payload);
+    const payload = req as { config?: unknown; module?: unknown } | undefined;
+    validateConfig(payload?.config, String(payload?.module ?? ''));
     return null;
   },
   settingConfigValues(req) {
@@ -32,8 +38,8 @@ export const oraclePlugin = registerPlugin({
     return settingConfigValues(payload?.config ?? {}, payload?.key ?? '');
   },
   runtimeRequirements(req) {
-    const payload = (req as { config?: unknown } | undefined)?.config;
-    return runtimeRequirements(payload);
+    const payload = req as { config?: unknown; module?: unknown } | undefined;
+    return runtimeRequirements(payload?.config, String(payload?.module ?? ''));
   },
   quickFill(req) {
     return quickFill(req as QuickFillRequest);

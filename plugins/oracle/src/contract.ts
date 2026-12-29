@@ -2,6 +2,9 @@ export const TASK_TYPE_ORACLE = 'oracle';
 export const MODULE_ORACLE = 'oracle';
 export const WORKFLOW_REGISTRATION = 'registration';
 export const WORKFLOW_LAUNCH_INSTANCE = 'launch_instance';
+export const TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC = 'oracle_registration_diagnostic';
+export const MODULE_ORACLE_REGISTRATION_DIAGNOSTIC = 'oracle_registration_diagnostic';
+export const WORKFLOW_REGISTRATION_DIAGNOSTIC = 'registration_diagnostic';
 
 export const QUICK_FILL_OCI_CONFIG = 'oci_config';
 
@@ -88,6 +91,11 @@ export const NODE_SUBMIT_REGISTRATION = 'submit-registration';
 export const NODE_CHECK_RESULT = 'check-result';
 export const NODE_WAIT_FOR_INSPECTION = 'wait-for-inspection';
 export const NODE_COMPLETE = 'complete';
+export const NODE_DIAGNOSTIC_INITIALIZE = 'diagnostic-initialize';
+export const NODE_DIAGNOSTIC_OPEN_SIGNUP = 'diagnostic-open-signup';
+export const NODE_DIAGNOSTIC_FILL_IDENTITY = 'diagnostic-fill-identity';
+export const NODE_DIAGNOSTIC_SOLVE_CAPTCHA = 'diagnostic-solve-captcha';
+export const NODE_DIAGNOSTIC_COMPLETE = 'diagnostic-complete';
 
 export const NODE_LAUNCH_INITIALIZE = 'launch-initialize';
 export const NODE_LAUNCH_ACQUIRE_PROXY = 'launch-acquire-proxy';
@@ -112,6 +120,11 @@ export const HANDLER_SUBMIT_REGISTRATION = 'oracle.registration.submit_registrat
 export const HANDLER_CHECK_RESULT = 'oracle.registration.check_result';
 export const HANDLER_WAIT_FOR_INSPECTION = 'oracle.registration.wait_for_inspection';
 export const HANDLER_COMPLETE = 'oracle.registration.complete';
+export const HANDLER_DIAGNOSTIC_INITIALIZE = 'oracle.registration_diagnostic.initialize';
+export const HANDLER_DIAGNOSTIC_OPEN_SIGNUP = 'oracle.registration_diagnostic.open_signup';
+export const HANDLER_DIAGNOSTIC_FILL_IDENTITY = 'oracle.registration_diagnostic.fill_identity';
+export const HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA = 'oracle.registration_diagnostic.solve_captcha';
+export const HANDLER_DIAGNOSTIC_COMPLETE = 'oracle.registration_diagnostic.complete';
 
 export const HANDLER_LAUNCH_INITIALIZE = 'oracle.launch.initialize';
 export const HANDLER_LAUNCH_ACQUIRE_PROXY = 'oracle.launch.acquire_proxy';

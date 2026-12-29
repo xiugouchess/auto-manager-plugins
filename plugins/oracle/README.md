@@ -1,8 +1,11 @@
 # Oracle 插件
 
-Oracle 插件包含两个工作流：
+Oracle 插件包含三个工作流：
 1. `registration`（注册）：Oracle Cloud（`signup.cloud.oracle.com`）云账号注册的浏览器自动化流程。
 2. `launch_instance`（实例开机）：Oracle Cloud 免费实例（AMD `VM.Standard.E2.1.Micro` / ARM `VM.Standard.A1.Flex`）纯 API 自动开机工作流，支持一键填写 OCI `[DEFAULT]` 配置片段、多行明文私钥输入、代理池接入、多区域防并发随机间隔、区域资源（AD / 公网子网 / 镜像）持久化缓存、开机成功后回灌设置与本地记录防重复开机短路跳过及任务重置清理。
+3. `registration_diagnostic`（运行诊断）：从 `registration` 复制出的精简诊断流程，只走「初始化 → 打开 Oracle 注册页 → 填写注册身份 → 通过 hCaptcha 并拿到 token」，此时立即成功退出，不执行邮箱验证、资料、支付或提交注册步骤。
+
+> 该诊断模块的 taskType 与 moduleId 都是 `oracle_registration_diagnostic`，独立账号插件 ID 为 `oracle_registration_diagnostic`，避免与 Oracle 注册的 `oracle` 冲突。节点组和模块标签为「运行诊断」。
 
 ---
 
