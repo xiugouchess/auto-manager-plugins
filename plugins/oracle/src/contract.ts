@@ -46,6 +46,9 @@ export const MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY = 'launchSshPrivateKey';
 export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED = 'launchMultiAdDelayEnabled';
 export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS = 'launchMultiAdDelayMinSeconds';
 export const MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS = 'launchMultiAdDelayMaxSeconds';
+export const MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS = 'launchRetryUntilSuccess';
+export const MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS = 'launchRetryMinSeconds';
+export const MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS = 'launchRetryMaxSeconds';
 
 export const LAUNCH_SHAPE_TYPE_ARM = 'arm';
 export const LAUNCH_SHAPE_TYPE_AMD = 'amd';
@@ -73,6 +76,10 @@ export const LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS = 3;
 export const LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS = 5;
 export const LAUNCH_MIN_MULTI_AD_DELAY_SECONDS = 0;
 export const LAUNCH_MAX_MULTI_AD_DELAY_SECONDS = 300;
+export const LAUNCH_DEFAULT_RETRY_MIN_SECONDS = 60;
+export const LAUNCH_DEFAULT_RETRY_MAX_SECONDS = 120;
+export const LAUNCH_MIN_RETRY_SECONDS = 5;
+export const LAUNCH_MAX_RETRY_SECONDS = 86400;
 
 export const NODE_INITIALIZE = 'initialize';
 export const NODE_OPEN_SIGNUP = 'open-signup';
@@ -136,6 +143,7 @@ export const SIGNAL_POSSIBLE_SUCCESS = 'possible_success';
 export const SIGNAL_EMAIL_VERIFICATION_FAILED = 'email_verification_failed';
 export const SIGNAL_REGISTRATION_REJECTED = 'registration_rejected';
 export const SIGNAL_ALREADY_LAUNCHED = 'already_launched';
+export const SIGNAL_RETRY_LATER = 'retry_later';
 
 export const RESULT_CODE_ALREADY_LAUNCHED = 'already_launched';
 
@@ -156,6 +164,7 @@ export const RUNTIME_STATE_BROWSER_NODE = 'oracle.runtime.browserNode';
 export const RUNTIME_STATE_LAUNCH_ALREADY_DONE = 'oracle.launch.runtime.already_done';
 export const RUNTIME_STATE_LAUNCH_RESOURCES = 'oracle.launch.runtime.resources';
 export const RUNTIME_STATE_LAUNCH_SUCCEEDED = 'oracle.launch.runtime.succeeded';
+export const RUNTIME_STATE_LAUNCH_ATTEMPT_COUNT = 'oracle.launch.runtime.attempt_count';
 
 export const DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS = 120;
 export const ACCOUNT_SOURCE_MANUAL = 'manual';

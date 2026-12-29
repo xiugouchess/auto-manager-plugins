@@ -105,7 +105,7 @@ Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `la
 
 | 节点 ID (`node.id`) | 处理器 | 依赖能力 | 信号与幂等状态 |
 | --- | --- | --- | --- |
-| `initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；调用 `clearRuntimeResources()` 清空 12 个运行时状态键（含 9 个注册键与 3 个开机运行键） |
+| `initialize` | `oracle.registration.initialize` | `account_pool`, `browser`, `proxy`, `web_session` | `default` / `failed`；调用 `clearRuntimeResources()` 清空 13 个运行时状态键（含 9 个注册键与 4 个开机运行键） |
 | `open-signup` | `oracle.registration.open_signup` | `browser` | `default` / `failed` |
 | `fill-identity` | `oracle.registration.fill_identity` | `browser` | `default` / `failed` |
 | `solve-captcha` | `oracle.registration.solve_captcha` | `browser` | `default` / `failed`；调用 `browser.solveHcaptcha` |
@@ -129,7 +129,7 @@ Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `la
 
 ### 4.1 免费账号额度与工作流定位
 
-- **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession，适合挂载定时任务（如每 1–2 分钟高频尝试开机）。
+- **纯 API 执行（`executionKind: "api"`）**：仅接入代理池（`runtimeRequirements: { proxy: true }`），不接入账号池、不启动浏览器与 WebSession；既支持单次执行配合定时任务，也支持开启「持续重试开机」在单次任务内按间隔轮询直至开机成功（配合 `progressLogProjectionStrategy: "replace_by_slot"` 原地替换进度日志，避免高频定时产生大量任务事件或冲刷开机成功后的日志与 SSH 密钥）。
 - **机型、系统与硬盘**：支持 ARM 免费机型（`VM.Standard.A1.Flex`，默认 2C / 12G，参数范围保留 1–4 核与 6–24 GB）与 AMD 免费机型（`VM.Standard.E2.1.Micro`），默认系统镜像为 **Ubuntu 24.04 Minimal**（同时提供 Ubuntu 24.04、Ubuntu 22.04 Minimal、Ubuntu 22.04、Oracle Linux 9/8、Debian 12），引导卷硬盘支持 50–200 GB（默认 50 GB，OCI API 要求引导卷不小于 50 GB）。
 - **免费账号额度说明（与插件校验边界区分）**：依据 Oracle 官方 [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) 文档，Always Free 的 A1（`VM.Standard.A1.Flex`）月度免费额度为 **1,500 OCPU 小时** 与 **9,000 GB 小时**，启动卷与块卷合计免费容量为 **200 GB**（实际租户可用额度以 Oracle 官方页面及目标租户控制台为准）。插件自身仅按固定默认值与输入范围做本地校验（ARM 默认 `2` 核 / `12` GB、输入范围 `1–4` 核 / `6–24` GB；引导卷默认 `50` GB、输入范围 `50–200` GB），不读取租户配额，也不收紧参数上限。
 
@@ -149,6 +149,8 @@ Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `la
 | 实例配置（`oracle_instance_spec`） | `module.launchDisplayName` | 实例名称（可选） | `input` | 留空自动命名（如 `oracle-arm-2c12g` / `oracle-amd-micro`） |
 | 实例配置（`oracle_instance_spec`） | `module.launchMultiAdDelayEnabled` | 多区域防并发 | `switch` | 默认关闭；开启后在多可用区区域尝试相邻 AD 间自动插入随机间隔 |
 | 实例配置（`oracle_instance_spec`） | `module.launchMultiAdDelayMinSeconds` / `launchMultiAdDelayMaxSeconds` | 随机最小 / 最大秒数 | `number` | 仅开启「多区域防并发」时显示；默认 `3`–`5` 秒，范围 `0–300` 秒（最大需 `> 0` 且 `>= 最小`） |
+| 实例配置（`oracle_instance_spec`） | `module.launchRetryUntilSuccess` | 持续重试开机 | `switch` | 默认关闭（单次运行）；开启后单次任务内持续按轮次间隔重试直至开机成功或遇致命错误/手动停止，进度日志按 `oracle-launch-loop` 槽位原地替换 |
+| 实例配置（`oracle_instance_spec`） | `module.launchRetryMinSeconds` / `launchRetryMaxSeconds` | 轮次最小 / 最大间隔(秒) | `number` | 仅开启「持续重试开机」时显示；默认 `60`–`120` 秒，范围 `5–86400` 秒（最大需 `>= 最小`；相等即固定间隔，超过 10 分钟自动分段可中断休眠） |
 | 资源覆盖（`oracle_instance_advanced`） | `module.launchAvailabilityDomain` / `launchSubnetId` / `launchImageId` | 指定 AD / 子网 / 镜像 | `input` | 留空自动探测并持久化缓存；仅在开机成功后将实际命中的值回灌至对应留空项 |
 | 资源覆盖（`oracle_instance_advanced`） | `module.launchSshPublicKey` / `launchSshPrivateKey` | SSH 公钥 / SSH 私钥 | `textarea` (`raw`) | 公钥留空时自动生成 OpenSSH Ed25519 密钥对；仅开机成功后回灌公私钥到此处供随时查看复制 |
 
@@ -174,7 +176,12 @@ Oracle 插件共注册 22 个工作流内部节点（`registration` 17 个 + `la
 4. **多区域防并发随机间隔（多 AD 自动识别）**：
    - 仅在已明确的容量拒绝（`500` + `InternalError` + `trim()` 后 `Out of host capacity` / `Out of host capacity.`）并已删除待确认记录时才继续切换下一个 AD；开启 `launchMultiAdDelayEnabled` 后自动识别当前区域是否含多个可用区（`availabilityDomains.length > 1`，如凤凰城 3 个 AD）：仅在相邻 AD 尝试之间（AD-1 → AD-2、AD-2 → AD-3）调用主机 `am.crypto.randomBytes` 随机等待 `[最小, 最大]` 秒后再发起下一次请求。
    - 未知结果（断连、未知 5xx、无结构 4xx）、单 AD 区域（如圣何塞）、手动指定单个 AD、最后一个 AD、提前开机成功或触发结构化 4xx/429 熔断时均不继续换 AD，也不产生多余等待。
-5. **成功回灌与回灌失败边界（按组条件补空）**：
+5. **持续重试开机与槽位原地替换日志（单任务常驻抢机，零日志膨胀）**：
+   - 工作流启用 `progressLogProjectionStrategy: "replace_by_slot"` 与 `progressLogScope: "task_run"`。开启 `launchRetryUntilSuccess` 后：
+     - **进度日志原地替换**：循环内每轮尝试、多 AD 间隔、无容量、`429` 限流与只读对账状态统一发往 `runtime.logEvent({ kind: 'progress', slot: 'oracle-launch-loop' })`，在线程与总览视图中原地覆盖同一行，不追加历史也不产生日志膨胀；仅在开机成功时写入永久成功日志、导出实例信息与 SSH 公私钥、回灌设置并直接结束任务，避免高频定时任务将成功日志轮转冲走。
+     - **可重试 vs 致命中止**：`500 Out of host capacity` 与结构化 `429 TooManyRequests`（后者立即跳过本轮剩余 AD）清锁后随机休眠 `[最小, 最大]` 秒进入下一轮；未知结果（断连/超时/未知 5xx/2xx 缺 ID）保留 `pendingLaunch` 并至少等待 60 秒后自动只读对账（远端查到唯一实例直接转成功，确认 0 匹配后自动清锁并继续下一轮，列表接口瞬时错误则休眠后重试只读对账）；结构化 `400`/`401`/`403`/`404`/`409`/`412`（非可刷新资源错）、对账异常（多匹配/坏页/来源不符/畸形记录）、持久化失败及手动停止均立即中止循环，不空转刷接口。
+     - **分批自循环避免宿主机调用上限**：单次节点执行每完成 50 轮（`LAUNCH_RETRY_BATCH_ROUNDS = 50`）休眠后通过 `retry_later` 信号（`intent: "retry"`, `resetNodeIds: ["launch-create-instance"]`）自循环进入新 JS 虚拟机，累计轮次保存在 `oracle.launch.runtime.attempt_count`，避免长时间运行触及宿主机单次调用上限（`10,000`）。
+6. **成功回灌与回灌失败边界（按组条件补空）**：
    - 任何开机失败或库存不足重试期间均不回灌任务设置；仅在 `oracle.launch.launchedInstance` 原子持久化并清除 `oracle.launch.pendingLaunch` 之后，才按 `pendingPatchSources` 通过 `runtime.patchModuleSettings({ fillIfEmpty })` 分组回灌（AD、子网、镜像各一组，自动生成 SSH 公私钥同为一组），初始手填项始终排除，不覆盖后续手改值或已核销后主动清空的字段。
    - 若回灌调用或核销失败，不会撤销已创建的远端实例，也不会回滚已写入的 `oracle.launch.launchedInstance`；`pendingPatchSources` 会保留至下次运行自动续补完成（纯配置补写不重新申请代理、不发远端请求）。
 
@@ -186,7 +193,12 @@ launch-initialize
   ├─ already_launched -> launch-complete (跳过代理、探测与创建节点，统计码 already_launched)
   └─ failed           -> launch-complete (跳过后续业务节点, failFlow=true, 统计码 failure)
 
-launch-acquire-proxy / launch-discover-resources / launch-create-instance
+launch-create-instance
+  ├─ default     -> launch-complete (开机成功或已开机补查完成)
+  ├─ retry_later -> launch-create-instance (持续重试每 50 轮分批自循环重置 JS 虚拟机，保持同槽位替换日志)
+  └─ failed      -> launch-complete (跳过剩余业务节点并归还代理租约, failFlow=true, 统计码 failure)
+
+launch-acquire-proxy / launch-discover-resources
   └─ failed           -> launch-complete (跳过剩余业务节点并归还代理租约, failFlow=true, 统计码 failure)
 
 launch-complete
@@ -203,5 +215,5 @@ launch-complete
 | `launch-initialize` | `oracle.launch.initialize` | 无 | 优先读取 `oracle.launch.pendingLaunch`（畸形即停，存在则校验同源并进入只读对账）与 `oracle.launch.launchedInstance`（有 IP 待办则校验同源，仅配置待办则本地按组补空，无待办即重导并发 `already_launched` 跳过）；否则校验 OCI 凭据与规格参数 |
 | `launch-acquire-proxy` | `oracle.launch.acquire_proxy` | `proxy` | 代理来源非 `none` 时从任务代理池申请本轮代理并记录运行代理 |
 | `launch-discover-resources` | `oracle.launch.discover_resources` | `proxy` | 待确认对账或已开机恢复阶段跳过探测；否则优先命中 `oracle.launch.cachedResources` 指纹缓存，未命中时查 AD / 首个公网子网 / 最新兼容镜像并落盘缓存 |
-| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 优先只读对账未决意图或完成已有成功记录的 IP/配置待办（零 POST）；否则每次 POST 前先落盘 `pendingLaunch` 并携带同值 `opc-retry-token` 与标签，成功或唯一命中后原子替换 `launchedInstance`，再查公网 IP 与按 `fillIfEmpty` 组补空 |
+| `launch-create-instance` | `oracle.launch.create_instance` | `proxy` | 优先只读对账未决意图或完成已有成功记录的 IP/配置待办（零 POST）；否则每次 POST 前先落盘 `pendingLaunch` 并携带同值 `opc-retry-token` 与标签，成功或唯一命中后原子替换 `launchedInstance`，再查公网 IP 与按 `fillIfEmpty` 组补空；开启「持续重试开机」时以 `oracle-launch-loop` 槽位原地替换进度日志并按 50 轮分批自循环直至开机成功或遇致命错误/手动停止 |
 | `launch-complete` | `oracle.launch.complete` | `proxy` | 上报代理结果、归还租约并清理临时状态；结果顺序优先返回清理错误，其次 `failure`，最后 `already_launched` / `success` |

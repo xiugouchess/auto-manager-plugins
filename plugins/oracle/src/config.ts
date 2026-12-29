@@ -14,6 +14,8 @@ import {
   EXECUTION_KIND,
   OBSERVATION_SOURCE,
   POOL,
+  PROGRESS_LOG_PROJECTION,
+  PROGRESS_LOG_SCOPE,
   SETTING_BLOCK,
   SETTING_CONTROL,
   STATS_AGGREGATION_STRATEGY,
@@ -66,6 +68,8 @@ import {
   LAUNCH_DEFAULT_BOOT_VOLUME_GB,
   LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
   LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
+  LAUNCH_DEFAULT_RETRY_MAX_SECONDS,
+  LAUNCH_DEFAULT_RETRY_MIN_SECONDS,
   LAUNCH_OS_UBUNTU_24_04_MINIMAL,
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
@@ -94,6 +98,9 @@ import {
   MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
+  MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS,
+  MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS,
+  MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
   MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
   MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
@@ -141,6 +148,7 @@ import {
   SIGNAL_EMAIL_VERIFICATION_FAILED,
   SIGNAL_POSSIBLE_SUCCESS,
   SIGNAL_REGISTRATION_REJECTED,
+  SIGNAL_RETRY_LATER,
   TASK_TYPE_ORACLE,
   TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
   WORKFLOW_LAUNCH_INSTANCE,
@@ -378,6 +386,8 @@ export function registrationWorkflow(): WorkflowDefinition {
     runInfo: statistics.map((stat) => ({ code: stat.code, label: stat.label })),
     runPolicy: {
       statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+      progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
+      progressLogScope: PROGRESS_LOG_SCOPE.TASK_RUN,
     },
   };
 }
@@ -493,6 +503,8 @@ export function registrationDiagnosticWorkflow(): WorkflowDefinition {
     runInfo: statistics.map((stat) => ({ code: stat.code, label: stat.label })),
     runPolicy: {
       statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+      progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
+      progressLogScope: PROGRESS_LOG_SCOPE.TASK_RUN,
     },
   };
 }
@@ -516,6 +528,15 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
     all: [
       {
         key: `module.${MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED}`,
+        op: VISIBILITY_OP.IN,
+        values: ['true'],
+      },
+    ],
+  };
+  const retryUntilSuccessVisibility = {
+    all: [
+      {
+        key: `module.${MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS}`,
         op: VISIBILITY_OP.IN,
         values: ['true'],
       },
@@ -712,6 +733,31 @@ export function launchInstanceSettingsSchema(): TaskSettingSection[] {
           visibility: multiAdDelayVisibility,
           meta: { row: 3 },
         }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS}`,
+          label: '持续重试开机',
+          flowLabel: '持续重试开机',
+          controlType: SETTING_CONTROL.SWITCH,
+          meta: { row: 4 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS}`,
+          label: '轮次最小间隔(秒)',
+          flowLabel: '轮次最小间隔(秒)',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: retryUntilSuccessVisibility,
+          meta: { row: 4 },
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS}`,
+          label: '轮次最大间隔(秒)',
+          flowLabel: '轮次最大间隔(秒)',
+          controlType: SETTING_CONTROL.NUMBER,
+          width: 'small',
+          visibility: retryUntilSuccessVisibility,
+          meta: { row: 4 },
+        }),
       ],
     }),
     settingsSection({
@@ -806,6 +852,13 @@ export function launchInstanceWorkflow(): WorkflowDefinition {
     { from: NODE_LAUNCH_CREATE_INSTANCE, to: NODE_LAUNCH_COMPLETE, signal: 'default', intent: 'normal' },
     {
       from: NODE_LAUNCH_CREATE_INSTANCE,
+      to: NODE_LAUNCH_CREATE_INSTANCE,
+      signal: SIGNAL_RETRY_LATER,
+      intent: 'retry',
+      resetNodeIds: [NODE_LAUNCH_CREATE_INSTANCE],
+    },
+    {
+      from: NODE_LAUNCH_CREATE_INSTANCE,
       to: NODE_LAUNCH_COMPLETE,
       signal: 'failed',
       intent: 'failed',
@@ -835,6 +888,8 @@ export function launchInstanceWorkflow(): WorkflowDefinition {
     runInfo: statistics.map((stat) => ({ code: stat.code, label: stat.label })),
     runPolicy: {
       statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
+      progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
+      progressLogScope: PROGRESS_LOG_SCOPE.TASK_RUN,
     },
   };
 }
@@ -1084,6 +1139,9 @@ export function defaultLaunchModule(): Record<string, unknown> {
     [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED]: false,
     [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
     [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
+    [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: false,
+    [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: LAUNCH_DEFAULT_RETRY_MIN_SECONDS,
+    [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: LAUNCH_DEFAULT_RETRY_MAX_SECONDS,
   };
 }
 
@@ -1249,12 +1307,17 @@ export function normalizeConfig(rawCfg: unknown, moduleId?: string): TaskConfig 
       [MODULE_SETTING_LAUNCH_BOOT_VOLUME_GB]: LAUNCH_DEFAULT_BOOT_VOLUME_GB,
       [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MIN_SECONDS,
       [MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MAX_SECONDS]: LAUNCH_DEFAULT_MULTI_AD_DELAY_MAX_SECONDS,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: LAUNCH_DEFAULT_RETRY_MIN_SECONDS,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: LAUNCH_DEFAULT_RETRY_MAX_SECONDS,
     };
     for (const key of Object.keys(moduleOut)) {
       if (rawMod[key] === undefined) {
         continue;
       }
-      if (key === MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED) {
+      if (
+        key === MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_ENABLED ||
+        key === MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS
+      ) {
         moduleOut[key] = configHelpers.getBool(rawMod, key, false);
       } else if (key in numericDefaults) {
         moduleOut[key] = normalizeNumberSetting(rawMod[key], numericDefaults[key]);

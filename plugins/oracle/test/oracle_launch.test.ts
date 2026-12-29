@@ -12,7 +12,9 @@ import {
   HANDLER_LAUNCH_CREATE_INSTANCE,
   HANDLER_LAUNCH_DISCOVER_RESOURCES,
   HANDLER_LAUNCH_INITIALIZE,
+  LAUNCH_LOOP_PROGRESS_SLOT,
   LAUNCH_PENDING_RECONCILE_CLEAR_GRACE_MS,
+  LAUNCH_RETRY_BATCH_ROUNDS,
   LAUNCH_OS_UBUNTU_22_04_MINIMAL,
   LAUNCH_OS_UBUNTU_24_04,
   LAUNCH_OS_UBUNTU_24_04_MINIMAL,
@@ -28,6 +30,9 @@ import {
   MODULE_SETTING_LAUNCH_MULTI_AD_DELAY_MIN_SECONDS,
   MODULE_SETTING_LAUNCH_OCPUS,
   MODULE_SETTING_LAUNCH_OS_PRESET,
+  MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS,
+  MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS,
+  MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS,
   MODULE_SETTING_LAUNCH_SHAPE_TYPE,
   MODULE_SETTING_LAUNCH_SSH_PRIVATE_KEY,
   MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY,
@@ -50,7 +55,9 @@ import {
   PERSISTENT_KEY_PENDING_LAUNCH,
   QUICK_FILL_OCI_CONFIG,
   RESULT_CODE_ALREADY_LAUNCHED,
+  RUNTIME_STATE_LAUNCH_ATTEMPT_COUNT,
   SIGNAL_ALREADY_LAUNCHED,
+  SIGNAL_RETRY_LATER,
   WORKFLOW_LAUNCH_INSTANCE,
   buildOciSignedHeaders,
   convertEd25519PemToOpenSsh,
@@ -63,6 +70,7 @@ import {
   redactOracleSecrets,
   resolveOsPreset,
   selectBestImage,
+  sleepChunked,
   validateLaunchInput,
 } from '../src/index.ts';
 
@@ -1355,6 +1363,7 @@ function makeQ3Helpers(privateKeyPem: string) {
     initialPd: Record<string, unknown> = {},
     opts?: {
       nowMs?: () => number;
+      onSleep?: (ms: number) => void;
       onUpdate?: (p: { set?: Record<string, unknown>; delete?: string[] }, pd: Record<string, unknown>) => void;
       onPatch?: (p: { fillIfEmpty?: Array<Record<string, unknown>> }) => Record<string, unknown>;
       onHttp?: (req: { method: string; url: string; headers?: Record<string, string>; body?: string }, seq: number) => unknown;
@@ -1369,6 +1378,9 @@ function makeQ3Helpers(privateKeyPem: string) {
     const postTokens: string[] = [];
     const listUrls: string[] = [];
     const sleeps: number[] = [];
+    const normalLogs: Array<{ level: string; message: string }> = [];
+    const progressLogs: Array<{ level: string; message: string; kind?: string; slot?: string; overviewMessage?: string }> = [];
+    const exportedLines: string[] = [];
     const patchCalls: Array<{ fillIfEmpty?: Array<Record<string, unknown>> }> = [];
     let discoverGets = 0;
     let ipGets = 0;
@@ -1397,10 +1409,29 @@ function makeQ3Helpers(privateKeyPem: string) {
       'runtime.sleep': (params: unknown) => {
         const ms = Number((params as { ms?: number }).ms ?? 0);
         sleeps.push(ms);
+        opts?.onSleep?.(ms);
         return { sleptMs: ms };
       },
-      'runtime.log': () => null,
-      'runtime.exportLine': () => null,
+      'runtime.log': (params: unknown) => {
+        const p = params as { level?: string; message?: string };
+        normalLogs.push({ level: String(p.level ?? ''), message: String(p.message ?? '') });
+        return null;
+      },
+      'runtime.logEvent': (params: unknown) => {
+        const p = params as { level?: string; message?: string; kind?: string; slot?: string; overviewMessage?: string };
+        progressLogs.push({
+          level: String(p.level ?? ''),
+          message: String(p.message ?? ''),
+          kind: p.kind,
+          slot: p.slot,
+          overviewMessage: p.overviewMessage,
+        });
+        return null;
+      },
+      'runtime.exportLine': (params: unknown) => {
+        exportedLines.push(String((params as { line?: string }).line ?? ''));
+        return null;
+      },
       'runtime.setRunProxy': () => null,
       'runtime.setLastProxy': () => null,
       'runtime.stateGet': (params: unknown) => {
@@ -1483,6 +1514,9 @@ function makeQ3Helpers(privateKeyPem: string) {
       postTokens,
       listUrls,
       sleeps,
+      normalLogs,
+      progressLogs,
+      exportedLines,
       patchCalls,
       seedResources,
       counts: () => ({ discoverGets, ipGets, proxyResolves, proxyReleases, posts: postTokens.length, lists: listUrls.length }),
@@ -2435,4 +2469,506 @@ test('pendingLaunch reconciliation auto-clears 0 matches only after grace period
     assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
     assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.real');
   }
+});
+
+test('continuous retry settings schema, workflow replace_by_slot policy, self-loop transition, validation, and chunked sleep', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const described = oraclePlugin.describe();
+  const launchWf = (described.workflows ?? []).find((w) => w.id === WORKFLOW_LAUNCH_INSTANCE);
+  assert.ok(launchWf);
+
+  // Workflow runPolicy uses replace_by_slot scoped to task_run
+  const runPolicy = launchWf.runPolicy as Record<string, unknown> | undefined;
+  assert.equal(runPolicy?.progressLogProjectionStrategy, 'replace_by_slot');
+  assert.equal(runPolicy?.progressLogScope, 'task_run');
+
+  // Self-loop transition for batch rollover
+  const transitions = launchWf.transitions as Array<{
+    from?: string;
+    to?: string;
+    signal?: string;
+    intent?: string;
+    resetNodeIds?: string[];
+  }>;
+  const retryEdge = transitions.find(
+    (edge) => edge.from === NODE_LAUNCH_CREATE_INSTANCE && edge.signal === SIGNAL_RETRY_LATER,
+  );
+  assert.deepEqual(retryEdge, {
+    from: NODE_LAUNCH_CREATE_INSTANCE,
+    to: NODE_LAUNCH_CREATE_INSTANCE,
+    signal: SIGNAL_RETRY_LATER,
+    intent: 'retry',
+    resetNodeIds: [NODE_LAUNCH_CREATE_INSTANCE],
+  });
+
+  // Settings schema & visibility
+  const sections = (launchWf.settingsSchema ?? []) as Array<{
+    id: string;
+    items: Array<{ key: string; controlType: string; visibility?: unknown }>;
+  }>;
+  const specSection = sections.find((s) => s.id === 'oracle_instance_spec');
+  assert.ok(specSection);
+  const toggleItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS}`);
+  const minItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS}`);
+  const maxItem = specSection.items.find((i) => i.key === `module.${MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS}`);
+  assert.equal(toggleItem?.controlType, 'switch');
+  assert.equal(minItem?.controlType, 'number');
+  assert.equal(maxItem?.controlType, 'number');
+  assert.deepEqual(minItem?.visibility, {
+    all: [{ key: `module.${MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS}`, op: 'in', values: ['true'] }],
+  });
+  assert.deepEqual(maxItem?.visibility, minItem?.visibility);
+
+  // Normalization defaults
+  const defaults = normalizeConfig({ runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE } });
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS], false);
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS], 60);
+  assert.equal(defaults.module[MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS], 120);
+
+  const normalizedOn = normalizeConfig({
+    runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+    module: {
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: 'true',
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: '30',
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: '90',
+    },
+  });
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS], true);
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS], 30);
+  assert.equal(normalizedOn.module[MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS], 90);
+
+  const makeTask = (modOverrides: Record<string, unknown>) => ({
+    config: {
+      runtime: { workflow: WORKFLOW_LAUNCH_INSTANCE },
+      module: {
+        ...defaults.module,
+        [MODULE_SETTING_OCI_USER]: 'ocid1.user.oc1..u1',
+        [MODULE_SETTING_OCI_FINGERPRINT]: 'aa:bb:cc',
+        [MODULE_SETTING_OCI_TENANCY]: 'ocid1.tenancy.oc1..t1',
+        [MODULE_SETTING_OCI_REGION]: 'us-sanjose-1',
+        [MODULE_SETTING_OCI_PRIVATE_KEY]: privateKeyPem,
+        ...modOverrides,
+      },
+    },
+  });
+
+  // Valid fixed and ranged intervals
+  const fixed = validateLaunchInput(
+    makeTask({
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 60,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 60,
+    }),
+  );
+  assert.equal(fixed.retryUntilSuccess, true);
+  assert.equal(fixed.retryMinSeconds, 60);
+  assert.equal(fixed.retryMaxSeconds, 60);
+
+  // Invalid bounds rejected when enabled
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+          [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 4,
+          [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 60,
+        }),
+      ),
+    /最小间隔/,
+  );
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+          [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 60,
+          [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 86401,
+        }),
+      ),
+    /最大间隔/,
+  );
+  assert.throws(
+    () =>
+      validateLaunchInput(
+        makeTask({
+          [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+          [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 120,
+          [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 60,
+        }),
+      ),
+    /不能小于最小间隔/,
+  );
+
+  // Disabled switch skips bounds validation
+  const disabled = validateLaunchInput(
+    makeTask({
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: false,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 1,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 0,
+    }),
+  );
+  assert.equal(disabled.retryUntilSuccess, false);
+
+  // sleepChunked splits durations > 600,000ms cleanly
+  const sleepChunks: number[] = [];
+  await withMockAm(
+    {
+      'runtime.sleep': (params: unknown) => {
+        const ms = Number((params as { ms?: number }).ms ?? 0);
+        sleepChunks.push(ms);
+        return { sleptMs: ms };
+      },
+    },
+    () => {
+      sleepChunked(1_250_000);
+    },
+  );
+  assert.deepEqual(sleepChunks, [600_000, 600_000, 50_000]);
+});
+
+test('continuous retry loop uses slot-replaced progress logs, handles capacity + 429 + unknown reconcile, and exports SSH keys on success', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  let now = Date.UTC(2026, 11, 29, 12, 0, 0);
+  let postCall = 0;
+  let listCalls = 0;
+
+  const h = makeHarness({}, {
+    nowMs: () => now,
+    onSleep: (ms) => {
+      now += ms;
+    },
+    onHttp: (req) => {
+      const u = new URL(req.url);
+      if (req.method === 'POST' && u.pathname === '/20160918/instances') {
+        postCall += 1;
+        // Round 1 (AD-1, AD-2): both Out of host capacity
+        if (postCall <= 2) {
+          return {
+            status: 500,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        // Round 2 (AD-1): 429 TooManyRequests -> clears pending, aborts AD-2, sleeps, continues
+        if (postCall === 3) {
+          return {
+            status: 429,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ code: 'TooManyRequests', message: 'Too many requests' })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        // Round 3 (AD-1): network drop (unknown outcome) -> preserves pending, sleeps >= 60s, reconciles
+        if (postCall === 4) {
+          throw new Error('socket hang up');
+        }
+        // Round 4 (AD-1): succeeds!
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(
+            JSON.stringify({ id: 'ocid1.inst.loopok', availabilityDomain: 'AD-1', shape: OCI_SHAPE_ARM_FREE }),
+          ).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (req.method === 'GET' && u.pathname === '/20160918/instances') {
+        listCalls += 1;
+        // First reconcile: transient 503 -> stays read-only, sleeps, retries reconcile
+        if (listCalls === 1) {
+          return {
+            status: 503,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ code: 'ServiceUnavailable', message: 'busy' })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        // Second reconcile: clean 0 matches after 60s -> auto-clears pending, resumes Round 4
+        return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+      }
+      if (req.method === 'GET' && u.pathname === '/20160918/vnicAttachments') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify([{ vnicId: 'ocid1.vnic.loopok' }])).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (req.method === 'GET' && u.pathname === '/20160918/vnics/ocid1.vnic.loopok') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ publicIp: '129.146.10.99' })).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      throw new Error(`unexpected: ${req.method} ${req.url}`);
+    },
+  });
+  h.seedResources(['AD-1', 'AD-2']);
+
+  // Leave SSH public key blank so auto-generated SSH keypair is exported + backfilled on success
+  const task = makeTask({
+    [MODULE_SETTING_LAUNCH_SSH_PUBLIC_KEY]: '',
+    [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+    [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 15,
+    [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 15,
+  });
+
+  await withMockAm(h.handlers, () => {
+    const out = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(out?.status, 'complete');
+    assert.equal(out?.resultCode, 'success');
+    assert.equal((out?.data as Record<string, unknown>)?.instanceId, 'ocid1.inst.loopok');
+  });
+
+  assert.equal(postCall, 5, 'R1(2 ADs) + R2(429 on AD-1, skipped AD-2) + R3(network drop) + R4(success)');
+  assert.equal(listCalls, 2, 'reconcile retried transiently after 503 then cleared on 0 matches');
+  // Every sleep: R1=15s, R2(429)=15s, R3(unknown)=60s (>= grace), reconcile 503=15s
+  assert.deepEqual(h.sleeps, [15_000, 15_000, 60_000, 15_000]);
+  // All loop logs went through progress slot (zero normal runtime.log chatter during retries; only 1 final success log!)
+  assert.ok(h.progressLogs.length >= 8);
+  assert.equal(
+    h.progressLogs.every((e) => e.kind === 'progress' && e.slot === LAUNCH_LOOP_PROGRESS_SLOT && e.overviewMessage === e.message),
+    true,
+  );
+  assert.equal(h.normalLogs.length, 1, 'only final launch success summary should emit a normal log');
+  assert.match(h.normalLogs[0].message, /ocid1\.inst\.loopok/);
+  // Exported lines contain instance summary AND auto-generated SSH public/private keys
+  assert.ok(h.exportedLines.some((line) => line.includes('ocid1.inst.loopok')));
+  assert.ok(h.exportedLines.some((line) => line.includes('BEGIN OPENSSH PRIVATE KEY')));
+  assert.equal(Object.prototype.hasOwnProperty.call(h.pd, PERSISTENT_KEY_PENDING_LAUNCH), false);
+  assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.loopok');
+  assert.equal(h.runtimeState.get(RUNTIME_STATE_LAUNCH_ATTEMPT_COUNT), '4');
+});
+
+test('continuous retry starting from pre-existing pendingLaunch reconciles, hydrates cachedResources, and aborts on fatal errors', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, validPending, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  // 1) Pre-existing pendingLaunch (launch-discover-resources skipped so runtime resources empty):
+  //    reconciles 0 matches after grace -> clears pending -> hydrates cachedResources (0 discover GETs) -> launches!
+  {
+    let now = validPending.createdAt + 120_000;
+    const fp = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          tenancy: 'ocid1.tenancy.oc1..t1',
+          compartmentId: 'ocid1.tenancy.oc1..t1',
+          region: 'us-sanjose-1',
+          shape: OCI_SHAPE_ARM_FREE,
+          osPreset: LAUNCH_OS_UBUNTU_24_04_MINIMAL,
+          manualAd: '',
+          manualSubnetId: 'ocid1.subnet.m',
+          manualImageId: 'ocid1.image.m',
+        }),
+      )
+      .digest('hex');
+
+    const h = makeHarness(
+      {
+        [PERSISTENT_KEY_PENDING_LAUNCH]: validPending,
+        [PERSISTENT_KEY_CACHED_RESOURCES]: {
+          fingerprint: fp,
+          availabilityDomains: ['AD-1'],
+          subnetId: 'ocid1.subnet.m',
+          imageId: 'ocid1.image.m',
+          imageName: 'custom',
+          cachedAt: validPending.createdAt,
+        },
+      },
+      {
+        nowMs: () => now,
+        onSleep: (ms) => {
+          now += ms;
+        },
+        onHttp: (req) => {
+          const u = new URL(req.url);
+          if (req.method === 'GET' && u.pathname === '/20160918/instances') {
+            return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+          }
+          if (req.method === 'POST' && u.pathname === '/20160918/instances') {
+            return {
+              status: 200,
+              headers: {},
+              bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.inst.hydrated', availabilityDomain: 'AD-1', shape: OCI_SHAPE_ARM_FREE })).toString('base64'),
+              finalUrl: req.url,
+            };
+          }
+          if (req.method === 'GET' && u.pathname === '/20160918/vnicAttachments') {
+            return { status: 200, headers: {}, bodyBase64: Buffer.from('[]').toString('base64'), finalUrl: req.url };
+          }
+          throw new Error(`unexpected: ${req.method} ${req.url}`);
+        },
+      },
+    );
+    const task = makeTask({
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 10,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 10,
+    });
+    await withMockAm(h.handlers, () => {
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_INITIALIZE, handler: HANDLER_LAUNCH_INITIALIZE })?.status, 'complete');
+      assert.equal(oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_DISCOVER_RESOURCES, handler: HANDLER_LAUNCH_DISCOVER_RESOURCES })?.status, 'complete');
+      const out = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'complete');
+      assert.equal(out?.resultCode, 'success');
+    });
+    assert.equal(h.counts().lists, 1);
+    assert.equal(h.counts().discoverGets, 0, 'hydrated from cachedResources with zero discovery calls');
+    assert.equal(h.counts().posts, 1);
+    assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.hydrated');
+  }
+
+  // 2) Fatal errors in continuous mode MUST abort immediately (never spin)
+  for (const tc of [
+    {
+      name: 'structured 401 auth error',
+      initialPd: {},
+      onHttp: (r: { url: string }) => ({ status: 401, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'NotAuthenticated', message: 'bad key' })).toString('base64'), finalUrl: r.url }),
+      pattern: /NotAuthenticated/,
+    },
+    {
+      name: 'structured 400 LimitExceeded',
+      initialPd: {},
+      onHttp: (r: { url: string }) => ({ status: 400, headers: {}, bodyBase64: Buffer.from(JSON.stringify({ code: 'LimitExceeded', message: 'limit hit' })).toString('base64'), finalUrl: r.url }),
+      pattern: /LimitExceeded/,
+    },
+    {
+      name: 'ambiguous reconcile matches',
+      initialPd: { [PERSISTENT_KEY_PENDING_LAUNCH]: validPending },
+      onHttp: (r: { url: string }) => ({
+        status: 200,
+        headers: {},
+        bodyBase64: Buffer.from(
+          JSON.stringify([
+            { id: 'ocid1.inst.1', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+            { id: 'ocid1.inst.2', compartmentId: 'ocid1.tenancy.oc1..t1', availabilityDomain: 'AD-1', freeformTags: { autoManagerLaunchIntent: 'intent_abc123' } },
+          ]),
+        ).toString('base64'),
+        finalUrl: r.url,
+      }),
+      pattern: /查到 2 个匹配/,
+    },
+  ]) {
+    const h = makeHarness(tc.initialPd, {
+      nowMs: () => validPending.createdAt + 120_000,
+      onHttp: tc.onHttp,
+    });
+    h.seedResources(['AD-1', 'AD-2']);
+    const task = makeTask({
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 10,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 10,
+    });
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed', tc.name);
+      assert.match(out?.resultMessage ?? '', tc.pattern, tc.name);
+    });
+    assert.equal(h.sleeps.length, 0, `${tc.name}: fatal error must abort with 0 sleeps`);
+  }
+
+  // 3) Context cancellation during sleep aborts immediately
+  {
+    const h = makeHarness({}, {
+      onSleep: () => {
+        throw new Error('context canceled');
+      },
+      onHttp: (r) => ({
+        status: 500,
+        headers: {},
+        bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'),
+        finalUrl: r.url,
+      }),
+    });
+    h.seedResources(['AD-1']);
+    const task = makeTask({
+      [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+      [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 10,
+      [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 10,
+    });
+    await withMockAm(h.handlers, () => {
+      const out = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+      assert.equal(out?.status, 'failed');
+      assert.match(out?.resultMessage ?? '', /context canceled/);
+    });
+    assert.equal(h.counts().posts, 1);
+  }
+});
+
+test('continuous retry emits SIGNAL_RETRY_LATER after LAUNCH_RETRY_BATCH_ROUNDS and seamlessly continues count in next batch', async () => {
+  const { privateKeyPem } = makeTestRsaPem();
+  const { makeTask, makeHarness } = makeQ3Helpers(privateKeyPem);
+
+  let postCount = 0;
+  const h = makeHarness({}, {
+    onHttp: (req) => {
+      const u = new URL(req.url);
+      if (req.method === 'POST' && u.pathname === '/20160918/instances') {
+        postCount += 1;
+        if (postCount <= LAUNCH_RETRY_BATCH_ROUNDS + 1) {
+          return {
+            status: 500,
+            headers: {},
+            bodyBase64: Buffer.from(JSON.stringify({ code: 'InternalError', message: 'Out of host capacity.' })).toString('base64'),
+            finalUrl: req.url,
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ id: 'ocid1.inst.batch2', availabilityDomain: 'AD-1', shape: OCI_SHAPE_ARM_FREE })).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (req.method === 'GET' && u.pathname === '/20160918/vnicAttachments') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify([{ vnicId: 'ocid1.vnic.loopok' }])).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      if (req.method === 'GET' && u.pathname === '/20160918/vnics/ocid1.vnic.loopok') {
+        return {
+          status: 200,
+          headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ publicIp: '129.146.10.99' })).toString('base64'),
+          finalUrl: req.url,
+        };
+      }
+      throw new Error(`unexpected: ${req.method} ${req.url}`);
+    },
+  });
+  h.seedResources(['AD-1']);
+
+  const task = makeTask({
+    [MODULE_SETTING_LAUNCH_RETRY_UNTIL_SUCCESS]: true,
+    [MODULE_SETTING_LAUNCH_RETRY_MIN_SECONDS]: 10,
+    [MODULE_SETTING_LAUNCH_RETRY_MAX_SECONDS]: 10,
+  });
+
+  await withMockAm(h.handlers, () => {
+    // Batch 1: runs exactly LAUNCH_RETRY_BATCH_ROUNDS (50) rounds then emits SIGNAL_RETRY_LATER
+    const batch1 = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(batch1?.status, 'complete');
+    assert.equal(batch1?.signal, SIGNAL_RETRY_LATER);
+    assert.equal(postCount, LAUNCH_RETRY_BATCH_ROUNDS);
+    assert.equal(h.runtimeState.get(RUNTIME_STATE_LAUNCH_ATTEMPT_COUNT), String(LAUNCH_RETRY_BATCH_ROUNDS));
+    assert.equal(h.sleeps.length, LAUNCH_RETRY_BATCH_ROUNDS);
+
+    // Batch 2 (simulating Runner self-looping into a fresh JS VM): resumes at round 51, succeeds on round 52!
+    const batch2 = oraclePlugin.executeNode?.({ task, nodeId: NODE_LAUNCH_CREATE_INSTANCE, handler: HANDLER_LAUNCH_CREATE_INSTANCE });
+    assert.equal(batch2?.status, 'complete');
+    assert.equal(batch2?.signal, undefined);
+    assert.equal(batch2?.resultCode, 'success');
+    assert.equal(postCount, LAUNCH_RETRY_BATCH_ROUNDS + 2);
+    assert.equal(h.runtimeState.get(RUNTIME_STATE_LAUNCH_ATTEMPT_COUNT), String(LAUNCH_RETRY_BATCH_ROUNDS + 2));
+    assert.equal((h.pd[PERSISTENT_KEY_LAUNCHED_INSTANCE] as Record<string, unknown>)?.instanceId, 'ocid1.inst.batch2');
+  });
 });
