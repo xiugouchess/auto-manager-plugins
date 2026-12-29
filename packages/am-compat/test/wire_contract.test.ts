@@ -24,6 +24,7 @@ import {
   browserClickRecaptchaGridCells,
   browserReloadRecaptchaGrid,
   browserGetHcaptchaToken,
+  browserHcaptchaStatus,
   browserCaptureHcaptchaChallenge,
   browserRefreshHcaptchaChallenge,
   browserExportBrowserPlaces,
@@ -449,6 +450,7 @@ test('new browser wrappers and frame target/lifecycle IDs preserve wire contract
     'browser.clickRecaptchaGridCells': () => ({ clicked: 2, verifyClick: true }),
     'browser.reloadRecaptchaGrid': () => ({ reloadClick: true }),
     'browser.getHcaptchaToken': () => ({ url: 'https://example.com', token: 'htok', checked: true, present: true, challengeVisible: false }),
+    'browser.hcaptchaStatus': () => ({ url: 'https://example.com', token: '', checked: false, present: true, challengeVisible: true, status: 'loading' }),
     'browser.captureHcaptchaChallenge': () => ({ found: true, challengeId: 'hc-1' }),
     'browser.refreshHcaptchaChallenge': () => ({ refreshed: true }),
     'browser.exportBrowserPlaces': () => ({ bookmarks: [], history: [] }),
@@ -477,6 +479,7 @@ test('new browser wrappers and frame target/lifecycle IDs preserve wire contract
     assert.equal(browserClickRecaptchaGridCells(challenge, [0, 3], { clickVerify: true, dynamic: false }, node).clicked, 2);
     assert.equal(browserReloadRecaptchaGrid(challenge, node).reloadClick, true);
     assert.equal(browserGetHcaptchaToken(node).token, 'htok');
+    assert.equal(browserHcaptchaStatus(node).status, 'loading');
     assert.equal(browserCaptureHcaptchaChallenge(node).challengeId, 'hc-1');
     assert.deepEqual(browserRefreshHcaptchaChallenge('hc-1', node), { refreshed: true });
     assert.deepEqual(browserExportBrowserPlaces(node), { bookmarks: [], history: [] });
@@ -500,7 +503,8 @@ test('new browser wrappers and frame target/lifecycle IDs preserve wire contract
   }
 
   const byCap = new Map(mock.calls.map((c) => [c.cap, c.params as Record<string, unknown>]));
-  assert.equal(byCap.size, 20);
+  assert.equal(byCap.size, 21);
+  assert.deepEqual(byCap.get('browser.hcaptchaStatus'), { node });
   assert.deepEqual(byCap.get('browser.clickAndFollow'), { node, request: { selector: 'a.next' }, timeoutMs: 5000 });
   assert.deepEqual(byCap.get('browser.restoreFollowContext'), { node, source: { sourceTabId: 'tab-1', beforeUrl: 'https://example.com' } });
   assert.deepEqual(byCap.get('browser.ensureLoopbackPage'), { node, url: 'http://127.0.0.1:8080/cb' });
@@ -557,11 +561,11 @@ test('mock capability surface matches the host wire contract', () => {
     return count + countMethods(methods);
   }, 0);
   assert.equal(namespaces.length, 26);
-  assert.equal(capabilityCount, 248);
+  assert.equal(capabilityCount, 249);
   assert.equal('accountPool' in mock.am, true);
 });
 
-test('SDK declarations exactly cover the 26 mock capabilities and 248 methods', () => {
+test('SDK declarations exactly cover the 26 mock capabilities and 249 methods', () => {
   const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
   const source = ts.createSourceFile(
     declarationPath,
@@ -618,7 +622,7 @@ test('SDK declarations exactly cover the 26 mock capabilities and 248 methods', 
   runtimeMethods.delete('log.info');
   runtimeMethods.delete('log.warn');
   runtimeMethods.delete('log.error');
-  assert.equal(declaredMethods.size, 248);
+  assert.equal(declaredMethods.size, 249);
   assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
 
   const dynamicReturns = new Set([

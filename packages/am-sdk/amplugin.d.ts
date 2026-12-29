@@ -914,6 +914,16 @@ export type HcaptchaTokenState = {
   checked: boolean;
   present: boolean;
   challengeVisible: boolean;
+  status?: string;
+};
+
+export type HcaptchaStatus = {
+  url: string;
+  token: string;
+  checked: boolean;
+  present: boolean;
+  challengeVisible: boolean;
+  status: string;
 };
 export type HcaptchaChallenge = {
   found: boolean;
@@ -1048,6 +1058,7 @@ export interface BrowserCapability {
   reloadRecaptchaGrid(params:{node?:BrowserNode;challenge:BrowserRecaptchaGridChallenge|Record<string,unknown>}):BrowserRecaptchaGridClickResult;
   solveRecaptchaV2(params:Record<string,unknown>):BrowserRecaptchaV2ChallengeResult;
   getHcaptchaToken(params?:{node?:BrowserNode}):HcaptchaTokenState;
+  hcaptchaStatus(params?:{node?:BrowserNode}):HcaptchaStatus;
   captureHcaptchaChallenge(params?:{node?:BrowserNode}):HcaptchaChallenge;
   refreshHcaptchaChallenge(params:{node?:BrowserNode;challengeId:string}):{refreshed:boolean};
   solveHcaptcha(params:Record<string,unknown>):CaptchaChallengeResult;

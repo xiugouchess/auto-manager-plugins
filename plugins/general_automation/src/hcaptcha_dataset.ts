@@ -1,18 +1,25 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
 import {
   base64ToBytes,
+  browserClick,
   browserEvalMainWorld,
   browserExecuteAction,
+  browserFill,
   browserFramesClick,
   browserFramesFetch,
   browserFramesInspect,
   browserFramesQuery,
   browserFramesScreenshot,
+  browserGetElement,
+  browserHcaptchaStatus,
+  browserGetState,
   browserNetworkCaptureList,
   browserNetworkCaptureReadChunk,
   browserNetworkCaptureRelease,
   browserNetworkCaptureStart,
   browserOpenURL,
+  browserQueryElements,
+  browserSolveTurnstile,
   bytesToBase64,
   runtimeNow,
   runtimeSleep,
@@ -22,17 +29,459 @@ import {
 import {
   HCAPTCHA_DATASET_DEFAULT_LOOPS,
   HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
+  LINUXDO_LOGIN_DISABLED,
+  LINUXDO_LOGIN_MANUAL,
+  LINUXDO_LOGIN_PASSWORD,
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
   MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
   MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
   MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
   MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  RUNTIME_SIGNAL_CONTINUE,
 } from './contract.ts';
-import { appendLog, asTaskObj, failedOutcome, getStoredBrowserNode, initializeBrowserRuntime } from './runtime.ts';
+import {
+  STATE_HCAPTCHA_CAPTURE_ID,
+  appendLog,
+  asTaskObj,
+  failedOutcome,
+  getStateString,
+  getStoredBrowserNode,
+  initializeBrowserRuntime,
+  setStateString,
+} from './runtime.ts';
 
 export const HCAPTCHA_DATASET_CHUNK_BYTES = 32 * 1024;
 export const HCAPTCHA_DATASET_TYPES = ['image_drag_drop', 'image_label_area_select', 'image_label_binary'] as const;
+
+const LINUXDO_LOGIN_URL = 'https://linux.do/login';
+const LINUXDO_AUTHORIZATION_SELECTOR = 'button, a, [role="button"], input[type="submit"]';
+const LINUXDO_AUTHORIZATION_PATTERN =
+  '(?i)(允许|授权|authorize|allow|continue|继续|点击继续|proceed)';
+const LINUXDO_USERNAME_SELECTOR = '#login-account-name';
+const LINUXDO_PASSWORD_SELECTOR = '#login-account-password';
+const LINUXDO_LOGGED_OUT_SELECTOR =
+  '#dialog-holder.dialog-container__logout-refresh[role="dialog"][aria-modal="true"]';
+const LINUXDO_LOGIN_POLL_MS = 700;
+const LINUXDO_LOGIN_TIMEOUT_MS = 90_000;
+
+type LinuxDoPage =
+  | 'unknown'
+  | 'authenticated'
+  | 'captcha'
+  | 'login'
+  | 'login_pending'
+  | 'authorization';
+
+type LinuxDoObservation = {
+  url: string;
+  title: string;
+  text: string;
+  readyState: string;
+  loading: boolean;
+  pendingUrl: string;
+  lastNavigationError: string;
+  page: LinuxDoPage;
+};
+
+function browserStateSnapshot(): {
+  url: string;
+  title: string;
+  text: string;
+  readyState: string;
+  loading: boolean;
+  pendingUrl: string;
+  lastNavigationError: string;
+} {
+  const raw = browserGetState() as Record<string, unknown> | null;
+  return {
+    url: text(raw?.url),
+    title: text(raw?.title),
+    text: text(raw?.text),
+    readyState: text(raw?.readyState),
+    loading: Boolean(raw?.loading),
+    pendingUrl: text(raw?.pendingUrl),
+    lastNavigationError: text(raw?.lastNavigationError),
+  };
+}
+
+function pressKey(key: string, node: ControlNode): void {
+  browserExecuteAction('press_key', { key }, 0, node);
+}
+
+function isLinuxDoURL(raw: string): boolean {
+  try {
+    const host = new URL(raw.trim()).hostname.toLowerCase();
+    return host === 'linux.do' || host.endsWith('.linux.do');
+  } catch {
+    return false;
+  }
+}
+
+function isLinuxDoLoginURL(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.hostname.toLowerCase() === 'linux.do' && parsed.pathname.replace(/\/+$/, '') === '/login';
+  } catch {
+    return false;
+  }
+}
+
+function linuxDoLoginMethod(mod: Record<string, unknown>): string {
+  const value = text(mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]).toLowerCase();
+  if (value === LINUXDO_LOGIN_PASSWORD || value === LINUXDO_LOGIN_MANUAL || value === LINUXDO_LOGIN_DISABLED) {
+    return value;
+  }
+  return LINUXDO_LOGIN_DISABLED;
+}
+
+function linuxDoPasswordCredentials(mod: Record<string, unknown>): { username: string; password: string } {
+  const username = text(mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]);
+  const password = text(mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]);
+  if (!username || !password) throw new Error('LinuxDo 账号密码登录需要填写账号和密码');
+  return { username, password };
+}
+
+function hasLinuxDoHcaptchaModal(node: ControlNode): boolean {
+  const snap = browserQueryElements({
+    selector: '#discourse-modal-title, .d-modal .d-modal__footer button',
+    visibleOnly: true,
+    max: 2,
+  }, node);
+  return snap.length > 0;
+}
+
+function isLinuxDoCaptchaText(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower.includes('hcaptcha') || lower.includes('h-captcha') ||
+    lower.includes('验证成功。正在等待 connect.linux.do 响应');
+}
+
+function isLinuxDoCaptchaPage(
+  node: ControlNode,
+  state: Pick<LinuxDoObservation, 'text'>,
+): boolean {
+  const captchaState = browserHcaptchaStatus(node) as Record<string, unknown> | null;
+  const captchaStatus = text(captchaState?.status);
+  if (captchaStatus === 'passed' || captchaStatus === 'not_present') return false;
+  if (captchaStatus === 'pending_click' || captchaStatus === 'loading') return true;
+  if (isLinuxDoCaptchaText(state.text)) return true;
+  const snap = browserQueryElements({
+    selectors: [
+      '#h-captcha-field',
+      '.h-captcha',
+      '.captcha-container',
+      'iframe[src*="hcaptcha"]',
+      'iframe[title="hCaptcha challenge"]',
+      'iframe[src*="frame=challenge"]',
+      'textarea[name="h-captcha-response"]',
+    ],
+    visibleOnly: true,
+    max: 1,
+  }, node);
+  return snap.length > 0;
+}
+
+function linuxDoCaptchaStatus(node: ControlNode): string {
+  const state = browserHcaptchaStatus(node) as Record<string, unknown> | null;
+  const explicit = text(state?.status);
+  if (explicit) return explicit;
+  if (!state || !Boolean(state.present)) return 'not_present';
+  if (text(state.token) !== '' || Boolean(state.checked)) return 'passed';
+  if (Boolean(state.challengeVisible)) return 'loading';
+  return 'pending_click';
+}
+
+function waitForLinuxDoChallengeWake(node: ControlNode, timeoutMs: number): void {
+  waitUntil(timeoutMs, HCAPTCHA_CAPTURE_POLL_MS, () => {
+    const status = linuxDoCaptchaStatus(node);
+    if (status === 'not_present' || status === 'passed') return undefined;
+    const frame = promptFrame(inspectFrames(node));
+    if (!frame) return undefined;
+    const prompt = promptFromFrame(frame);
+    return prompt || undefined;
+  }, { errorMessage: '等待 LinuxDo 登录后 hCAPTCHA 题目出现超时' });
+}
+
+function hasLinuxDoLoginForm(node: ControlNode): boolean {
+  const snap = browserQueryElements({
+    selector: `${LINUXDO_USERNAME_SELECTOR}, ${LINUXDO_PASSWORD_SELECTOR}`,
+    visibleOnly: true,
+    max: 2,
+  }, node);
+  return snap.length > 0;
+}
+
+function hasLinuxDoLoginFormElement(node: ControlNode): boolean {
+  const snap = browserQueryElements({
+    selector: `${LINUXDO_USERNAME_SELECTOR}, ${LINUXDO_PASSWORD_SELECTOR}`,
+    max: 1,
+  }, node);
+  return snap.length > 0;
+}
+
+function hasLinuxDoAuthorizationButton(node: ControlNode): boolean {
+  const snap = browserQueryElements({
+    selector: LINUXDO_AUTHORIZATION_SELECTOR,
+    pattern: LINUXDO_AUTHORIZATION_PATTERN,
+    visibleOnly: true,
+    enabledOnly: true,
+    max: 1,
+  }, node);
+  return snap.length > 0;
+}
+
+function checkLinuxDoSessionError(
+  node: ControlNode,
+  state: Pick<LinuxDoObservation, 'url' | 'pendingUrl' | 'lastNavigationError'>,
+): void {
+  if (state.pendingUrl !== '' || state.lastNavigationError !== '' || !isLinuxDoURL(state.url)) return;
+  const snap = browserQueryElements({
+    selector: LINUXDO_LOGGED_OUT_SELECTOR,
+    visibleOnly: true,
+    max: 1,
+  }, node);
+  if (snap.length > 0) {
+    throw new Error('LinuxDo 登录会话已失效（You were logged out.）');
+  }
+}
+
+function classifyLinuxDoPage(
+  node: ControlNode,
+  state: Omit<LinuxDoObservation, 'page'>,
+  targetUrl: string,
+  preferLoginForm = false,
+): LinuxDoObservation {
+  const ready = state.lastNavigationError === '' && ['interactive', 'complete'].includes(state.readyState.toLowerCase());
+  if (state.pendingUrl !== '' || !ready) return { ...state, page: 'unknown' };
+  if (targetUrl && state.url === targetUrl && state.text.trim() !== '' && !isLinuxDoURL(state.url)) {
+    return { ...state, page: 'authenticated' };
+  }
+  if (state.url === LINUXDO_LOGIN_URL && state.text.trim() !== '') {
+    if (hasLinuxDoHcaptchaModal(node) || isLinuxDoCaptchaPage(node, state)) {
+      return { ...state, page: 'captcha' };
+    }
+    if (hasLinuxDoLoginForm(node) || preferLoginForm) {
+      return { ...state, page: 'login' };
+    }
+    return { ...state, page: 'login' };
+  }
+  if (!isLinuxDoURL(state.url)) {
+    return { ...state, page: 'unknown' };
+  }
+  checkLinuxDoSessionError(node, state);
+  if (isLinuxDoCaptchaPage(node, state)) return { ...state, page: 'captcha' };
+  if (hasLinuxDoLoginForm(node)) return { ...state, page: 'login' };
+  if (isLinuxDoLoginURL(state.url) && !hasLinuxDoLoginFormElement(node)) return { ...state, page: 'login_pending' };
+  if (hasLinuxDoAuthorizationButton(node)) return { ...state, page: 'authorization' };
+  if (state.url !== LINUXDO_LOGIN_URL && !state.url.endsWith('/login') && state.text.trim() !== '') {
+    return { ...state, page: 'authenticated' };
+  }
+  return { ...state, page: 'unknown' };
+}
+
+function waitLinuxDoObservation(
+  node: ControlNode,
+  targetUrl: string,
+  timeoutMs: number,
+  preferLoginForm = false,
+): LinuxDoObservation {
+  return waitUntil(timeoutMs, LINUXDO_LOGIN_POLL_MS, () => {
+    const state = browserStateSnapshot();
+    const obs = classifyLinuxDoPage(node, state, targetUrl, preferLoginForm);
+    return obs.page === 'unknown' || obs.page === 'login_pending' ? undefined : obs;
+  }, { errorMessage: '等待 LinuxDo 登录页面状态超时' });
+}
+
+function fillCheckedLinuxDoField(node: ControlNode, selector: string, value: string): void {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const fillResult = browserFill(selector, value, node) as Record<string, unknown> | null;
+      const elem = browserGetElement(selector, node) as Record<string, unknown> | null;
+      const fillLength = Number(fillResult?.valueLength ?? 0);
+      const elementLength = Number(elem?.valueLength ?? 0);
+      appendLog(
+        'info',
+        `LinuxDo 填写 ${selector} 第${attempt}次：fill长度=${fillLength}，element长度=${elementLength}/${value.length}`,
+      );
+      if (elementLength === value.length || fillLength === value.length) return;
+      pressKey('Escape', node);
+      runtimeSleep(300);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      appendLog('warn', `LinuxDo 填写 ${selector} 第${attempt}次失败：${message}`);
+      if (!message.toLowerCase().includes('did not receive focus') || attempt >= 3) throw err;
+      pressKey('Escape', node);
+      runtimeSleep(1500);
+    }
+  }
+  throw new Error(`LinuxDo 输入框填写校验失败: ${selector}`);
+}
+
+function fillLinuxDoCredentials(node: ControlNode, username: string, password: string): void {
+  appendLog('info', 'LinuxDo 开始填写账号。');
+  fillCheckedLinuxDoField(node, LINUXDO_USERNAME_SELECTOR, username);
+  appendLog('info', 'LinuxDo 账号已填写，开始填写密码。');
+  fillCheckedLinuxDoField(node, LINUXDO_PASSWORD_SELECTOR, password);
+  appendLog('info', 'LinuxDo 密码已填写，开始校验。');
+  const userElem = browserGetElement(LINUXDO_USERNAME_SELECTOR, node) as Record<string, unknown> | null;
+  const passElem = browserGetElement(LINUXDO_PASSWORD_SELECTOR, node) as Record<string, unknown> | null;
+  const userName = text(userElem?.value);
+  const userLength = Number(userElem?.valueLength ?? 0);
+  const passLength = Number(passElem?.valueLength ?? 0);
+  appendLog(
+    'info',
+    `LinuxDo 凭据校验：账号长度=${userLength}/${username.length}，密码长度=${passLength}/${password.length}`,
+  );
+  if (userName !== username || userLength !== username.length || passLength !== password.length) {
+    throw new Error('LinuxDo 账号密码输入校验失败');
+  }
+}
+
+function solveLinuxDoTurnstileIfPresent(node: ControlNode): boolean {
+  const turnstileElements = browserQueryElements({
+    selector: 'iframe[src*="challenges.cloudflare.com"], input[name="cf-turnstile-response"], .cf-turnstile',
+    visibleOnly: true,
+    max: 1,
+  }, node);
+  if (turnstileElements.length === 0) return false;
+  const result = browserSolveTurnstile({
+    mode: 'existing_page',
+    allowNotPresent: true,
+    clickMethod: 'native',
+  }, node) as Record<string, unknown> | null;
+  const phase = text(result?.phase);
+  if (phase === 'token_ready' || phase === 'page_ready') {
+    appendLog('info', 'LinuxDo Turnstile 验证已通过。');
+    return true;
+  }
+  if (phase === 'not_present') return false;
+  const message = text(result?.message) || (phase ? `turnstile phase=${phase}` : 'turnstile verification failed');
+  throw new Error(message);
+}
+
+function waitLinuxDoContinue(req: NodeRequest, node: ControlNode, message: string): void {
+  const mod = moduleSettings(req);
+  if (linuxDoLoginMethod(mod) === LINUXDO_LOGIN_MANUAL) {
+    appendLog('warn', `${message}；处理完成后点击提交。`);
+    const raw = am.runtime.waitSignal({}) as Record<string, unknown> | null;
+    const signal = text(raw?.signal);
+    if (signal && signal !== RUNTIME_SIGNAL_CONTINUE && signal !== 'default') {
+      throw new Error(`收到意外信号: ${signal}`);
+    }
+    return;
+  }
+  throw new Error(`${message}（当前 LinuxDo 登录方式为账号密码登录）`);
+}
+
+export function executeHcaptchaDatasetLinuxDoLogin(req: NodeRequest): NodeOutcome {
+  let node: ControlNode | null = null;
+  let captureId = '';
+  let handedOff = false;
+  try {
+    const config = moduleSettings(req);
+    const method = linuxDoLoginMethod(config);
+    if (method === LINUXDO_LOGIN_DISABLED) {
+      return { status: 'complete', resultCode: 'success', resultMessage: 'LinuxDo 登录已关闭。' };
+    }
+    const targetUrl = text(config[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]);
+    if (!/^https?:\/\//i.test(targetUrl)) throw new Error('hcaptcha 数据集采集目标页面 URL 无效');
+    node = getStoredBrowserNode();
+    const startedAt = runtimeNow().unixMs;
+    const deadline = startedAt + LINUXDO_LOGIN_TIMEOUT_MS;
+    const remaining = () => Math.max(1, deadline - runtimeNow().unixMs);
+
+    const capture = browserNetworkCaptureStart({ rules: HCAPTCHA_CAPTURE_RULES, maxResources: 4096, maxTotalBytes: 256 << 20 }, node) as { captureId?: string };
+    captureId = text(capture?.captureId);
+    if (!captureId) throw new Error('networkCapture.start 未返回 captureId');
+    setStateString(STATE_HCAPTCHA_CAPTURE_ID, captureId);
+
+    appendLog('info', `打开 Linux.do 登录页: ${LINUXDO_LOGIN_URL}`);
+    browserOpenURL(LINUXDO_LOGIN_URL, node);
+
+    let loginAttempted = false;
+    for (;;) {
+      let observation: LinuxDoObservation;
+      try {
+        observation = waitLinuxDoObservation(
+          node,
+          targetUrl,
+          Math.min(30_000, remaining()),
+          method === LINUXDO_LOGIN_PASSWORD,
+        );
+      } catch (err) {
+        throw err;
+      }
+      if (observation.page === 'authenticated') {
+        throw new Error('LinuxDo 登录后未出现 hCAPTCHA 题目');
+      }
+      if (observation.page === 'login_pending') {
+        appendLog('info', 'LinuxDo 登录页未渲染登录框，刷新一次。');
+        browserOpenURL(observation.url || LINUXDO_LOGIN_URL, node);
+        solveLinuxDoTurnstileIfPresent(node);
+        continue;
+      }
+      if (method === LINUXDO_LOGIN_PASSWORD && !loginAttempted &&
+        (observation.page === 'login' || (observation.page === 'captcha' && hasLinuxDoLoginForm(node)))) {
+        const { username, password } = linuxDoPasswordCredentials(config);
+        appendLog('info', 'LinuxDo 未登录，开始使用账号密码登录。');
+        fillLinuxDoCredentials(node, username, password);
+        loginAttempted = true;
+        const clickResult = browserClick({ selector: '#login-button', method: 'native' }, node) as Record<string, unknown> | null;
+        appendLog('info', `LinuxDo 登录按钮已点击：${text(clickResult?.url) || '返回页面状态'}。`);
+        try {
+          solveLinuxDoTurnstileIfPresent(node);
+        } catch (err) {
+          appendLog('warn', `LinuxDo Turnstile 处理异常：${err instanceof Error ? err.message : String(err)}`);
+        }
+        waitForLinuxDoChallengeWake(node, remaining());
+        appendLog('info', `LinuxDo 登录已唤醒 hCAPTCHA 题目，交接网络捕获: ${captureId}。`);
+        handedOff = true;
+        return { status: 'complete', resultCode: 'success', resultMessage: 'LinuxDo 登录已唤醒 hCAPTCHA 题目。' };
+      }
+      if (method === LINUXDO_LOGIN_MANUAL && observation.page === 'login') {
+        waitLinuxDoContinue(req, node, 'LinuxDo 需要手动登录');
+        continue;
+      }
+      if (observation.page === 'captcha') {
+        waitForLinuxDoChallengeWake(node, remaining());
+        appendLog('info', `LinuxDo 登录已唤醒 hCAPTCHA 题目，交接网络捕获: ${captureId}。`);
+        handedOff = true;
+        return { status: 'complete', resultCode: 'success', resultMessage: 'LinuxDo 登录已唤醒 hCAPTCHA 题目。' };
+      }
+      if (observation.page === 'authorization') {
+        browserClick({
+          selector: LINUXDO_AUTHORIZATION_SELECTOR,
+          pattern: LINUXDO_AUTHORIZATION_PATTERN,
+          method: 'dom',
+        }, node);
+        solveLinuxDoTurnstileIfPresent(node);
+        continue;
+      }
+      if (runtimeNow().unixMs >= deadline) {
+        throw new Error('LinuxDo 登录超时');
+      }
+      runtimeSleep(LINUXDO_LOGIN_POLL_MS);
+    }
+  } catch (err) {
+    if (node && captureId && !handedOff) {
+      try {
+        browserNetworkCaptureRelease(captureId, node);
+      } catch (releaseErr) {
+        appendLog('warn', `释放 LinuxDo 网络捕获失败：${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`);
+      }
+      try {
+        setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
+      } catch (stateErr) {
+        appendLog('warn', `清理 LinuxDo 捕获状态失败：${stateErr instanceof Error ? stateErr.message : String(stateErr)}`);
+      }
+    }
+    return failedOutcome(err);
+  }
+}
 
 type FrameInfo = {
   readable?: boolean;
@@ -939,17 +1388,22 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
     const node = getStoredBrowserNode();
     const remaining = () => Math.max(1, deadline - runtimeNow().unixMs);
 
-    // 1) start generic network capture BEFORE opening the page so initial hsw.js is captured too
-    const capture = browserNetworkCaptureStart({ rules: HCAPTCHA_CAPTURE_RULES, maxResources: 4096, maxTotalBytes: 256 << 20 }, node) as { captureId?: string };
-    const captureId = text(capture?.captureId);
-    if (!captureId) throw new Error('networkCapture.start 未返回 captureId');
+    const handoffCaptureId = getStateString(STATE_HCAPTCHA_CAPTURE_ID).trim();
+    const captureId = handoffCaptureId || (() => {
+      const capture = browserNetworkCaptureStart({ rules: HCAPTCHA_CAPTURE_RULES, maxResources: 4096, maxTotalBytes: 256 << 20 }, node) as { captureId?: string };
+      const started = text(capture?.captureId);
+      if (!started) throw new Error('networkCapture.start 未返回 captureId');
+      return started;
+    })();
 
     try {
-      // 2) open the page exactly once
-      browserOpenURL(pageUrl, node);
-
-      // 3) click the hcaptcha checkbox to reveal the challenge iframe (existing frame path)
-      clickFrameWhenReady(node, '#checkbox', Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining()));
+      if (handoffCaptureId) {
+        appendLog('info', `接管 LinuxDo 已唤醒的 hCAPTCHA 题目与网络捕获: ${handoffCaptureId}。`);
+      } else {
+        // LinuxDo 登录关闭时仍支持直接采集：先捕获，再开页并点击复选框。
+        browserOpenURL(pageUrl, node);
+        clickFrameWhenReady(node, '#checkbox', Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining()));
+      }
 
       let written = 0;
       let previousPrompt = '';
@@ -1105,7 +1559,13 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
       if (written < loops) return failedOutcome(new Error('已保存 ' + written + ' 条样本，未达到目标 ' + loops + ' 条'));
       return { status: 'complete', resultCode: 'success', resultMessage: '已写入 ' + written + ' 个 hcaptcha 数据集样本。' };
     } finally {
-      browserNetworkCaptureRelease(captureId, node);
+      try {
+        browserNetworkCaptureRelease(captureId, node);
+      } finally {
+        if (handoffCaptureId && getStateString(STATE_HCAPTCHA_CAPTURE_ID).trim() === handoffCaptureId) {
+          setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
+        }
+      }
     }
   } catch (err) {
     return failedOutcome(err);

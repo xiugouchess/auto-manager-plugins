@@ -515,6 +515,10 @@ export function browserGetHcaptchaToken(node?: ControlNode): Record<string, unkn
   return am.browser.getHcaptchaToken(nodePayload(node)) as unknown as Record<string, unknown>;
 }
 
+export function browserHcaptchaStatus(node?: ControlNode): Record<string, unknown> {
+  return am.browser.hcaptchaStatus(nodePayload(node)) as unknown as Record<string, unknown>;
+}
+
 export function browserCaptureHcaptchaChallenge(node?: ControlNode): Record<string, unknown> {
   return am.browser.captureHcaptchaChallenge(nodePayload(node)) as unknown as Record<string, unknown>;
 }

@@ -15,6 +15,7 @@ import {
   HANDLER_RESIN_IPINFO_INIT,
   HANDLER_RESIN_IPINFO_RUN,
   HANDLER_HCAPTCHA_DATASET_INIT,
+  HANDLER_HCAPTCHA_DATASET_LOGIN,
   HANDLER_HCAPTCHA_DATASET_RUN,
   HANDLER_HCAPTCHA_DATASET_COMPLETE,
   HANDLER_RESOURCE_PROBE,
@@ -35,7 +36,11 @@ import { generalAutomationNodeDefinitions } from './nodes_def.ts';
 import { allWorkflowRegistrations } from './workflows.ts';
 import { executeCompleteNode, initializeBrowserRuntime } from './runtime.ts';
 import { executeResinIPInfoCollection, executeResinIPInfoInitialize } from './resin_ipinfo.ts';
-import { executeHcaptchaDatasetCollection, executeHcaptchaDatasetInitialize } from './hcaptcha_dataset.ts';
+import {
+  executeHcaptchaDatasetCollection,
+  executeHcaptchaDatasetInitialize,
+  executeHcaptchaDatasetLinuxDoLogin,
+} from './hcaptcha_dataset.ts';
 import { executeBrowserProbeOpen, executeResourceProbe } from './browser_probe.ts';
 import {
   executeRecaptchaInspect,
@@ -61,6 +66,7 @@ const HANDLERS: Record<string, NodeHandler> = {
   [HANDLER_RESIN_IPINFO_RUN]: executeResinIPInfoCollection,
   [HANDLER_RESIN_IPINFO_COMPLETE]: executeCompleteNode,
   [HANDLER_HCAPTCHA_DATASET_INIT]: executeHcaptchaDatasetInitialize,
+  [HANDLER_HCAPTCHA_DATASET_LOGIN]: executeHcaptchaDatasetLinuxDoLogin,
   [HANDLER_HCAPTCHA_DATASET_RUN]: executeHcaptchaDatasetCollection,
   [HANDLER_HCAPTCHA_DATASET_COMPLETE]: executeCompleteNode,
   [HANDLER_BROWSER_PROBE_INIT]: (req) => initializeBrowserRuntime(req, false),

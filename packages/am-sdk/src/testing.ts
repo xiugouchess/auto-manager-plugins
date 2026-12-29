@@ -98,6 +98,7 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'reloadRecaptchaGrid',
     'solveRecaptchaV2',
     'getHcaptchaToken',
+    'hcaptchaStatus',
     'captureHcaptchaChallenge',
     'refreshHcaptchaChallenge',
     'solveHcaptcha',

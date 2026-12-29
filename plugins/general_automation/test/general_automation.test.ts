@@ -27,6 +27,14 @@ import {
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
   MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
+  LINUXDO_LOGIN_PASSWORD,
+  HANDLER_HCAPTCHA_DATASET_LOGIN,
+  HANDLER_HCAPTCHA_DATASET_COMPLETE,
+  NODE_HCAPTCHA_DATASET_LOGIN,
+  NODE_HCAPTCHA_DATASET_COMPLETE,
   RECAPTCHA_QUEUE_COMMAND_COUNT,
   RESIN_IPINFO_RANGE_ALL,
   WORKFLOW_BROWSER_PROBE,
@@ -40,6 +48,7 @@ import {
   parseExampleDomObservation,
   buildSampleFiles,
   executeHcaptchaDatasetCollection,
+  executeHcaptchaDatasetLinuxDoLogin,
   generalAutomationPlugin,
   isTurnstileDiagnosticPageURL,
   normalizeResinIPInfoSources,
@@ -114,6 +123,462 @@ const PNG_1X1_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAIAAADZSiLoAAAADklEQVR42mP4DwMMWFgAk5ga5mMSp/oAAAAASUVORK5CYII=';
 
 describe('general_automation manifest, describe & config', () => {
+  it('logs in directly at linux.do/login with copied credentials flow and stops before collection', async () => {
+    const events: string[] = [];
+    let state: Record<string, unknown> = {
+      url: 'https://linux.do/login',
+      title: 'LinuxDo',
+      text: 'Log in',
+      readyState: 'complete',
+      loading: false,
+      pendingUrl: '',
+      lastNavigationError: '',
+    };
+    let filledUser = '';
+    let filledPass = '';
+    let solvedTurnstile = 0;
+    let solvedHcaptcha = 0;
+    let loginClicked = 0;
+    let openedUrl = '';
+    let nowMs = 1_700_000_000_000;
+    let modalVisible = false;
+    let captureStarted = 0;
+    let captureReleased = 0;
+    const runtimeState = new Map<string, string>();
+
+    const req = {
+      task: {
+        id: 't-hc-login',
+        config: {
+          runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+          module: {
+            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hcaptcha',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-login',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: 'E:/Developer/code/hcaptcha-solver/do',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: 'linux-user',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: 'linux-pass',
+          },
+        },
+      },
+      nodeId: 'hcaptcha-dataset-login',
+      handler: HANDLER_HCAPTCHA_DATASET_LOGIN,
+    };
+
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = String((p as { key?: string }).key ?? '');
+          if (key === 'general_automation.runtime.browser_node') {
+            return { exists: true, value: JSON.stringify({ id: 'bn-login-1' }) };
+          }
+          return runtimeState.has(key)
+            ? { exists: true, value: runtimeState.get(key)! }
+            : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (p) => {
+          const params = p as { key?: string; value?: string };
+          runtimeState.set(String(params.key ?? ''), String(params.value ?? ''));
+          return {};
+        },
+        'browser.networkCapture.start': () => {
+          captureStarted += 1;
+          return { captureId: 'cap-login' };
+        },
+        'browser.networkCapture.release': () => {
+          captureReleased += 1;
+          return { released: true };
+        },
+        'runtime.log': () => ({}),
+        'runtime.now': () => ({ unixMs: nowMs }),
+        'runtime.sleep': (p) => {
+          nowMs += Math.max(1, Number((p as { ms?: number }).ms ?? 0));
+          return { sleptMs: 0 };
+        },
+        'browser.openURL': (p) => {
+          openedUrl = String((p as { url?: string }).url ?? '');
+          events.push(`open:${openedUrl}`);
+          state = { ...state, url: openedUrl, readyState: 'complete', text: 'Log in' };
+          return { result: { url: openedUrl } };
+        },
+        'browser.getState': () => state,
+        'browser.queryElements': (p) => {
+          const query = (p as { query?: { selector?: string; selectors?: string[] } }).query ?? {};
+          const selectors = [...(query.selectors ?? []), ...(query.selector ? [query.selector] : [])];
+          const selector = selectors.join(',');
+          if (selectors.some((item) => item.includes('#discourse-modal-title'))) {
+            return modalVisible ? [{ tag: 'button', selector: '.d-modal .modal-close' }] : [];
+          }
+          if (selector.includes('challenges.cloudflare.com')) {
+            return [{ tag: 'iframe', selector: 'iframe[src*="challenges.cloudflare.com"]' }];
+          }
+          if (selector.includes('#login-account-name')) {
+            if (state.url === 'https://linux.do/') return [];
+            return [{ tag: 'input', selector: '#login-account-name' }, { tag: 'input', selector: '#login-account-password' }];
+          }
+          return [];
+        },
+        'browser.locateElement': (p) => {
+          const query = (p as { query?: { selector?: string; pattern?: string } }).query ?? {};
+          return { found: true, clickable: true, x: 10, y: 20, width: 120, height: 30, selector: query.selector };
+        },
+        'browser.fill': (p) => {
+          const outer = p as Record<string, unknown>;
+          const params = (outer.request ?? outer) as { selector?: string; value?: string };
+          if (params.selector === '#login-account-name') filledUser = String(params.value ?? '');
+          if (params.selector === '#login-account-password') filledPass = String(params.value ?? '');
+          return { value: params.value ?? '', valueLength: String(params.value ?? '').length };
+        },
+        'browser.getElement': (p) => {
+          const outer = p as { selector?: string; request?: { selector?: string } };
+          const selector = String(outer.request?.selector ?? outer.selector ?? '');
+          return selector === '#login-account-name'
+            ? { value: filledUser, valueLength: filledUser.length }
+            : { value: '', valueLength: filledPass.length };
+        },
+        'browser.executeAction': (p) => {
+          const commandType = String((p as { commandType?: string }).commandType ?? '');
+          if (commandType === 'click_hcaptcha_checkbox') {
+            events.push('checkbox-clicked');
+            modalVisible = true;
+            return { result: {} };
+          }
+          return { result: {} };
+        },
+        'browser.frames.inspect': () => ({
+          frames: modalVisible ? [{
+            readable: true,
+            targetFound: true,
+            targetSelector: '.challenge-view',
+            matchedSelectors: ['.challenge-view', '.prompt-text'],
+            text: 'Pick the animal that can fly Skip EN',
+            url: 'https://newassets.hcaptcha.com/frame=challenge',
+            targetId: 'frame-challenge',
+            viewportWidth: 400,
+            viewportHeight: 600,
+          }] : [],
+        }),
+        'browser.click': (p) => {
+          const outer = p as Record<string, unknown>;
+          const request = (outer.request ?? outer) as { selector?: string; pattern?: string };
+          events.push('click:' + JSON.stringify(request));
+          if (request.selector === '#checkbox') {
+            events.push('checkbox-clicked');
+            state = { ...state, url: 'https://example.test/hcaptcha', text: 'Challenge page', readyState: 'complete' };
+            return { clicked: true, url: String(state.url) };
+          }
+          if (request.selector === '.d-modal .modal-close') {
+            events.push('modal-closed');
+            modalVisible = false;
+            return { clicked: true, url: String(state.url) };
+          }
+          if (request.selector === '.d-modal__footer button') {
+            events.push('modal-confirm');
+            modalVisible = false;
+            return { clicked: true, url: String(state.url) };
+          }
+          if (request.selector === '#login-button' || String(request.pattern ?? '').length > 0) {
+            loginClicked += 1;
+            events.push('submit');
+            modalVisible = true;
+            state = { ...state, url: 'https://linux.do/login', text: 'Human Verification', readyState: 'complete' };
+          }
+          return { clicked: true, url: String(state.url) };
+        },
+        'browser.hcaptchaStatus': () => {
+          events.push('token-check');
+          return { present: true, checked: false, token: '', challengeVisible: modalVisible, status: modalVisible ? 'loading' : 'pending_click' };
+        },
+        'browser.solveTurnstile': () => {
+          solvedTurnstile += 1;
+          return { phase: 'not_present' };
+        },
+        'browser.solveHcaptcha': () => {
+          solvedHcaptcha += 1;
+          return { phase: 'passed' };
+        },
+      },
+      () => {
+        const out = executeHcaptchaDatasetLinuxDoLogin(req);
+        assert.equal(out.status, 'complete', `${out.resultMessage}; events=${events.slice(-40).join(',')}; nowMs=${nowMs}`);
+        assert.equal(out.resultCode, 'success');
+      },
+    );
+
+    assert.equal(openedUrl, 'https://linux.do/login');
+    assert.equal(filledUser, 'linux-user', `events=${events.slice(-40).join(',')}; nowMs=${nowMs}`);
+    assert.equal(filledPass, 'linux-pass');
+    assert.equal(loginClicked, 1, `events=${events.slice(-20).join(',')}`);
+    assert.equal(solvedTurnstile, 1);
+    assert.equal(solvedHcaptcha, 0, `events=${events.slice(-30).join(',')}`);
+    assert.equal(captureStarted, 1);
+    assert.equal(captureReleased, 0);
+    assert.equal(runtimeState.get('general_automation.runtime.hcaptcha_capture_id'), 'cap-login');
+    assert.ok(!events.includes('modal-confirm'));
+    assert.ok(events.includes('open:https://linux.do/login'));
+  });
+
+  it('releases capture and clears runtime state when Linux.do wake fails before handoff', async () => {
+    let captureStarted = 0;
+    const releasedIds: string[] = [];
+    const runtimeState = new Map<string, string>();
+    const req = {
+      task: {
+        id: 't-hc-login-fail',
+        config: {
+          runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+          module: {
+            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hcaptcha',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-login',
+            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-login-fail',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: 'linux-user',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: 'linux-pass',
+          },
+        },
+      },
+      nodeId: NODE_HCAPTCHA_DATASET_LOGIN,
+      handler: HANDLER_HCAPTCHA_DATASET_LOGIN,
+    };
+
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = String((p as { key?: string }).key ?? '');
+          if (key === 'general_automation.runtime.browser_node') {
+            return { exists: true, value: JSON.stringify({ id: 'bn-login-fail' }) };
+          }
+          return runtimeState.has(key)
+            ? { exists: true, value: runtimeState.get(key)! }
+            : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (p) => {
+          const params = p as { key?: string; value?: string };
+          runtimeState.set(String(params.key ?? ''), String(params.value ?? ''));
+          return {};
+        },
+        'runtime.log': () => ({}),
+        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
+        'browser.networkCapture.start': () => {
+          captureStarted += 1;
+          return { captureId: 'cap-login-fail' };
+        },
+        'browser.networkCapture.release': (p) => {
+          releasedIds.push(String((p as { captureId?: string }).captureId ?? ''));
+          return { released: true };
+        },
+        'browser.openURL': () => ({ result: { url: 'https://linux.do/' } }),
+        'browser.getState': () => ({
+          url: 'https://linux.do/',
+          title: 'LINUX DO',
+          text: 'Home feed',
+          readyState: 'complete',
+          loading: false,
+          pendingUrl: '',
+          lastNavigationError: '',
+        }),
+        'browser.hcaptchaStatus': () => ({
+          url: 'https://linux.do/',
+          present: false,
+          checked: false,
+          token: '',
+          challengeVisible: false,
+          status: 'not_present',
+        }),
+        'browser.queryElements': () => [],
+      },
+      () => {
+        const out = executeHcaptchaDatasetLinuxDoLogin(req);
+        assert.equal(out.status, 'failed');
+        assert.equal(out.resultCode, 'failure');
+        assert.match(String(out.resultMessage ?? ''), /未出现 hCAPTCHA 题目/);
+      },
+    );
+
+    assert.equal(captureStarted, 1);
+    assert.deepEqual(releasedIds, ['cap-login-fail']);
+    assert.equal(runtimeState.get('general_automation.runtime.hcaptcha_capture_id'), '');
+  });
+
+  it('reuses handed-off challenge and network capture without reopening page or clicking checkbox, and releases capture on success and failure', async () => {
+    const runHandoff = async (mode: 'success' | 'failure') => {
+      const handoffCaptureId = mode === 'success' ? 'cap-handoff-ok' : 'cap-handoff-fail';
+      const runtimeState = new Map<string, string>([
+        ['general_automation.runtime.hcaptcha_capture_id', handoffCaptureId],
+      ]);
+      const payload = {
+        request_type: mode === 'success' ? 'image_drag_drop' : 'unsupported_type',
+        requester_question: { en: 'Drag the shape to the matching slot' },
+        requester_question_example: null,
+        request_config: { version: 0 },
+        tasklist: [{
+          datapoint_uri: 'https://imgs.test/handoff/bg.jpg',
+          task_key: 'tk-handoff-1',
+          entities: [
+            { entity_id: 'eh1', entity_uri: 'https://imgs.test/handoff/e1.png', coords: [1, 2], size: [3, 4] },
+          ],
+        }],
+      };
+      const blobs: Record<string, Buffer> = {
+        'payload-h': Buffer.from(JSON.stringify(payload), 'utf8'),
+        'bg-h': Buffer.from('JPEG-HANDOFF', 'utf8'),
+        'e1-h': Buffer.from('PNG-HANDOFF', 'utf8'),
+      };
+      let captureStarted = 0;
+      let opens = 0;
+      let frameClicks = 0;
+      const releasedIds: string[] = [];
+      const written: string[] = [];
+      let nowMs = 50_000;
+
+      const req = {
+        task: {
+          id: `t-hc-handoff-${mode}`,
+          config: {
+            runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+            module: {
+              [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/demo',
+              [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-handoff',
+              [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-handoff/',
+              [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
+              [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
+              [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: [],
+            },
+          },
+        },
+        nodeId: 'hcaptcha-dataset-collection-run',
+        handler: 'general_automation.hcaptcha_dataset.run',
+      };
+
+      const out = await withMockAm(
+        {
+          'runtime.stateGet': (p) => {
+            const key = String((p as { key?: string }).key ?? '');
+            if (key === 'general_automation.runtime.browser_node') {
+              return { exists: true, value: JSON.stringify({ id: 'bn-handoff' }) };
+            }
+            return runtimeState.has(key)
+              ? { exists: true, value: runtimeState.get(key)! }
+              : { exists: false, value: '' };
+          },
+          'runtime.stateSet': (p) => {
+            const params = p as { key?: string; value?: string };
+            runtimeState.set(String(params.key ?? ''), String(params.value ?? ''));
+            return {};
+          },
+          'runtime.log': () => ({}),
+          'runtime.now': () => ({ unixMs: nowMs }),
+          'runtime.sleep': (p) => {
+            nowMs += Number((p as { ms?: number }).ms ?? 0);
+            return { sleptMs: 0 };
+          },
+          'crypto.hash': (p) => ({
+            digest: crypto.createHash('sha256').update(Buffer.from(String((p as { dataBase64?: string }).dataBase64 ?? ''), 'base64')).digest('hex'),
+          }),
+          'browser.networkCapture.start': () => {
+            captureStarted += 1;
+            return { captureId: 'cap-should-not-start' };
+          },
+          'browser.networkCapture.list': (p) => {
+            assert.equal((p as { request?: { captureId?: string } }).request?.captureId, handoffCaptureId);
+            return {
+              captureId: handoffCaptureId,
+              active: true,
+              resources: [
+                { resourceId: 'payload-h', requestId: 'req-p', contextId: 'tab-1', url: 'https://api.hcaptcha.com/getcaptcha/handoff', method: 'POST', status: 200, completed: true, mimeType: 'application/json', bytes: blobs['payload-h'].length },
+                { resourceId: 'bg-h', requestId: 'req-bg', contextId: 'tab-1', url: 'https://imgs.test/handoff/bg.jpg', method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['bg-h'].length },
+                { resourceId: 'e1-h', requestId: 'req-e1', contextId: 'tab-1', url: 'https://imgs.test/handoff/e1.png', method: 'GET', status: 200, completed: true, mimeType: 'image/png', bytes: blobs['e1-h'].length },
+              ],
+            };
+          },
+          'browser.networkCapture.readChunk': (p) => {
+            const req2 = (p as { request?: { captureId?: string; resourceId?: string; offset?: number } }).request ?? {};
+            assert.equal(req2.captureId, handoffCaptureId);
+            const id = String(req2.resourceId ?? '');
+            const bytes = blobs[id] ?? Buffer.alloc(0);
+            const offset = Number(req2.offset ?? 0);
+            const slice = bytes.subarray(offset, offset + 32768);
+            return { captureId: handoffCaptureId, resourceId: id, offset, nextOffset: offset + slice.length, totalBytes: bytes.length, done: offset + slice.length >= bytes.length, data: slice.toString('base64') };
+          },
+          'browser.networkCapture.release': (p) => {
+            releasedIds.push(String((p as { captureId?: string }).captureId ?? ''));
+            return { released: true };
+          },
+          'browser.openURL': () => {
+            opens += 1;
+            return { result: { url: 'https://example.test/demo' } };
+          },
+          'browser.frames.inspect': () => ({
+            frames: [{
+              readable: true,
+              targetFound: true,
+              targetSelector: '.challenge-view',
+              matchedSelectors: ['.challenge-view', '.prompt-text'],
+              text: 'Drag the shape to the matching slot Skip EN',
+              url: 'https://newassets.hcaptcha.com/frame=challenge',
+              targetId: 'frame-handoff',
+              viewportWidth: 400,
+              viewportHeight: 600,
+            }],
+          }),
+          'browser.frames.click': () => {
+            frameClicks += 1;
+            return { clicked: true, targetFound: true };
+          },
+          'browser.frames.query': () => ({
+            targetId: 'frame-handoff',
+            found: true,
+            url: 'https://newassets.hcaptcha.com/frame=challenge',
+            baseUri: 'https://newassets.hcaptcha.com/frame=challenge',
+            rect: { x: 0, y: 0, width: 400, height: 600 },
+            text: 'Drag the shape to the matching slot',
+            selectorCounts: { '.prompt-text': 1, '.task-image': 1, canvas: 0 },
+            selectorTexts: { '.prompt-text': 'Drag the shape to the matching slot' },
+            media: [],
+            resourceUrls: [],
+          }),
+          'browser.frames.screenshot': () => ({
+            targetId: 'frame-handoff',
+            format: 'png',
+            data: PNG_1X1_BASE64,
+            width: 3,
+            height: 3,
+            bytes: Buffer.from(PNG_1X1_BASE64, 'base64').length,
+          }),
+          'fs.writeFile': (p) => {
+            const fp = String((p as { path?: string }).path ?? '');
+            written.push(fp);
+            return { path: fp, bytesWritten: 1, sha256: 'ok' };
+          },
+        },
+        () => executeHcaptchaDatasetCollection(req),
+      );
+      return { out, captureStarted, opens, frameClicks, releasedIds, written, runtimeState };
+    };
+
+    const ok = await runHandoff('success');
+    assert.equal(ok.out.status, 'complete', ok.out.resultMessage);
+    assert.equal(ok.captureStarted, 0);
+    assert.equal(ok.opens, 0);
+    assert.equal(ok.frameClicks, 0);
+    assert.deepEqual(ok.releasedIds, ['cap-handoff-ok']);
+    assert.equal(ok.runtimeState.get('general_automation.runtime.hcaptcha_capture_id'), '');
+    assert.ok(ok.written.some((p) => p.endsWith('/question.png')));
+    assert.ok(ok.written.some((p) => p.endsWith('/captcha.json')));
+    assert.ok(ok.written.some((p) => p.endsWith('/meta.json')));
+    assert.ok(ok.written.some((p) => p.endsWith('/background.jpg')));
+    assert.ok(ok.written.some((p) => p.endsWith('/entities/00.png')));
+
+    const fail = await runHandoff('failure');
+    assert.equal(fail.out.status, 'failed');
+    assert.match(String(fail.out.resultMessage ?? ''), /unsupported hcaptcha request_type/);
+    assert.equal(fail.captureStarted, 0);
+    assert.equal(fail.opens, 0);
+    assert.equal(fail.frameClicks, 0);
+    assert.deepEqual(fail.releasedIds, ['cap-handoff-fail']);
+    assert.equal(fail.runtimeState.get('general_automation.runtime.hcaptcha_capture_id'), '');
+  });
+
   it('exposes manifest with audience=all, js runtime and clean description', () => {
     const manifestPath = path.resolve(import.meta.dirname, '../manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
@@ -134,7 +599,7 @@ describe('general_automation manifest, describe & config', () => {
     assert.ok(manifest.capabilities.includes('protocol'));
   });
 
-  it('describes 2 modules, 12 workflows, and 19 nodes', () => {
+  it('describes 2 modules, 12 workflows, and 20 nodes', () => {
     const desc = generalAutomationPlugin.describe();
     assert.equal(desc.modules?.length, 2);
     assert.deepEqual(
@@ -144,7 +609,11 @@ describe('general_automation manifest, describe & config', () => {
     assert.equal(desc.workflows?.length, 12);
     assert.deepEqual(desc.workflows?.map((workflow) => workflow.moduleId), [MODULE_GENERAL_AUTOMATION, MODULE_GENERAL_AUTOMATION, ...Array(10).fill(MODULE_BROWSER_PROBE)]);
     assert.equal(desc.workflows?.find((workflow) => workflow.id === WORKFLOW_HCAPTCHA_DATASET_COLLECTION)?.adminOnly, true);
-    assert.equal(desc.nodes?.length, 19);
+    assert.equal(desc.nodes?.length, 20);
+    assert.equal(
+      desc.nodes?.find((node) => node.id === NODE_HCAPTCHA_DATASET_LOGIN)?.name,
+      '唤醒 Linux.do 题目',
+    );
 
     const resinWf = desc.modules?.[0].workflows?.[0] as {
       id?: string;
@@ -166,6 +635,9 @@ describe('general_automation manifest, describe & config', () => {
           [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: '3',
           [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: '90',
           [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: ['image_label_binary', ' image_drag_drop '],
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: ' password ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: ' linux-user ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: ' linux-pass ',
         },
       },
     }) as { config: TaskConfig };
@@ -175,6 +647,9 @@ describe('general_automation manifest, describe & config', () => {
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 3);
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 90);
     assert.deepEqual(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES], ['image_drag_drop', 'image_label_binary']);
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD], 'password');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME], 'linux-user');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD], 'linux-pass');
     assert.deepEqual(generalAutomationPlugin.runtimeRequirements!({ moduleId: MODULE_GENERAL_AUTOMATION, config: normalized.config }), { requirements: { browser: true, proxy: true }, handled: true });
     assert.deepEqual(normalizeRequesterExamples(null), []);
     assert.deepEqual(normalizeRequesterExamples('https://imgs.test/example.png'), ['https://imgs.test/example.png']);
@@ -1375,6 +1850,59 @@ describe('recaptcha_queue via controlNodes.recognizeRecaptchaGridBatch & diagnos
         assert.match(String(out.resultMessage ?? ''), /browser release boom/);
       },
     );
+  });
+
+  it('releases lingering hcaptcha network capture in executeCompleteNode before releasing browser node', async () => {
+    const order: string[] = [];
+    const state = new Map<string, string>([
+      ['general_automation.runtime.browser_node', JSON.stringify({ id: 'bn-hc-complete' })],
+      ['general_automation.runtime.hcaptcha_capture_id', 'cap-leftover'],
+    ]);
+    await withMockAm(
+      {
+        'runtime.stateGet': (p) => {
+          const key = String((p as { key?: string }).key ?? '');
+          return state.has(key) ? { exists: true, value: state.get(key)! } : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (p) => {
+          const { key, value } = p as { key: string; value: string };
+          state.set(key, value);
+          return {};
+        },
+        'browser.networkCapture.release': (p) => {
+          order.push(`capture.release:${String((p as { captureId?: string }).captureId ?? '')}`);
+          return { released: true };
+        },
+        'controlNodes.releaseBrowser': () => {
+          order.push('browser.release');
+          return {};
+        },
+        'runtime.log': () => ({}),
+      },
+      () => {
+        const out = generalAutomationPlugin.executeNode!({
+          task: {
+            id: 't-hc-complete',
+            moduleId: MODULE_GENERAL_AUTOMATION,
+            nodes: [
+              { id: NODE_HCAPTCHA_DATASET_LOGIN, order: 1, status: 'complete', resultCode: 'success' },
+              { id: 'hcaptcha-dataset-collection-run', order: 2, status: 'failed', resultCode: 'failure', resultMessage: 'bad config' },
+              { id: NODE_HCAPTCHA_DATASET_COMPLETE, order: 3, status: 'pending' },
+            ],
+          },
+          nodeId: NODE_HCAPTCHA_DATASET_COMPLETE,
+          handler: HANDLER_HCAPTCHA_DATASET_COMPLETE,
+          workerId: 'w-hc-complete',
+          executionId: 't-hc-complete',
+          parentTaskId: 't-hc-complete',
+        });
+        assert.equal(out.status, 'complete');
+        assert.equal(out.resultCode, 'failure');
+        assert.equal(out.resultMessage, 'bad config');
+      },
+    );
+    assert.deepEqual(order, ['capture.release:cap-leftover', 'browser.release']);
+    assert.equal(state.get('general_automation.runtime.hcaptcha_capture_id'), '');
   });
 
   it('normalizes browserProbeFailOnOpen and fails immediately after opening URL when enabled', async () => {

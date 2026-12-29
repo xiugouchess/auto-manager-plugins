@@ -1,6 +1,7 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
 import {
   browserGetEnvironmentDiagnostics,
+  browserNetworkCaptureRelease,
   buildProxyRequest,
   controlNodesFinalizeProtocol,
   controlNodesInitBrowser,
@@ -27,6 +28,7 @@ export const STATE_PROXY_BINDING = 'general_automation.runtime.proxy_binding';
 export const STATE_PERSISTENCE_MODE = 'general_automation.runtime.persistence_mode';
 export const STATE_PROTOCOL_SESSION_KEY = 'general_automation.runtime.protocol_session_key';
 export const STATE_PROTOCOL_SNAPSHOT = 'general_automation.runtime.protocol_snapshot';
+export const STATE_HCAPTCHA_CAPTURE_ID = 'general_automation.runtime.hcaptcha_capture_id';
 
 export interface ProxyBinding {
   enabled?: boolean;
@@ -80,6 +82,7 @@ export function clearRuntimeState(): void {
   setStateString(STATE_PERSISTENCE_MODE, '');
   setStateString(STATE_PROTOCOL_SESSION_KEY, '');
   setStateString(STATE_PROTOCOL_SNAPSHOT, '');
+  setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
 }
 
 export function appendLog(level: 'info' | 'warn' | 'error', message: string): void {
@@ -289,6 +292,16 @@ export function executeCompleteNode(req: NodeRequest): NodeOutcome {
   try {
     const node = getOptionalBrowserNode();
     if (node) {
+      const captureId = getStateString(STATE_HCAPTCHA_CAPTURE_ID).trim();
+      if (captureId) {
+        try {
+          browserNetworkCaptureRelease(captureId, node);
+        } catch (err) {
+          cleanupErrors.push(err instanceof Error ? err.message : String(err));
+        } finally {
+          setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
+        }
+      }
       const mode = getStateString(STATE_PERSISTENCE_MODE).trim();
       const protocolKey = getStateString(STATE_PROTOCOL_SESSION_KEY).trim();
       if (protocolKey && mode && mode !== 'temporary') {

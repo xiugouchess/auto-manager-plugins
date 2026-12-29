@@ -14,6 +14,7 @@ import {
   settingsSection,
   type TaskConfig,
   type TaskSettingSection,
+  type TaskVisibility,
 } from '@am/compat';
 import {
   BROWSER_PROBE_DEFAULT_WAIT_SECONDS,
@@ -38,6 +39,12 @@ import {
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
   MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
+  MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
+  LINUXDO_LOGIN_DISABLED,
+  LINUXDO_LOGIN_PASSWORD,
+  LINUXDO_LOGIN_MANUAL,
   HCAPTCHA_DATASET_DEFAULT_LOOPS,
   HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
   MODULE_SETTING_TURNSTILE_CLICK_METHOD,
@@ -70,6 +77,10 @@ import {
 } from './workflows.ts';
 
 const HCAPTCHA_DATASET_TYPES = ['image_drag_drop', 'image_label_area_select', 'image_label_binary'] as const;
+
+function visibilityIn(key: string, ...values: string[]): TaskVisibility {
+  return { all: [{ key, op: VISIBILITY_OP.IN, values }] };
+}
 
 export function diagnosticProxySettingsSchema(): TaskSettingSection[] {
   return [
@@ -139,6 +150,35 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
           { value: 'image_label_area_select', label: 'image_label_area_select' },
           { value: 'image_label_binary', label: 'image_label_binary' },
         ] }),
+        settingsField({
+          key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`,
+          label: 'Linux.do 登录方式',
+          flowLabel: 'Linux.do 登录方式',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'small',
+          width: 'small',
+          options: [
+            { value: LINUXDO_LOGIN_DISABLED, label: '关闭' },
+            { value: LINUXDO_LOGIN_PASSWORD, label: '账号密码登录' },
+            { value: LINUXDO_LOGIN_MANUAL, label: '手动登录' },
+          ],
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME}`,
+          label: 'Linux.do 账号',
+          flowLabel: 'Linux.do 账号',
+          controlType: SETTING_CONTROL.INPUT,
+          width: 'medium',
+          visibility: visibilityIn(`module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, LINUXDO_LOGIN_PASSWORD),
+        }),
+        settingsField({
+          key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD}`,
+          label: 'Linux.do 密码',
+          flowLabel: 'Linux.do 密码',
+          controlType: SETTING_CONTROL.SECRET,
+          width: 'medium',
+          visibility: visibilityIn(`module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, LINUXDO_LOGIN_PASSWORD),
+        }),
       ],
     }),
   ];
@@ -414,6 +454,9 @@ export function generalAutomationDefaultConfig(moduleId: string): TaskConfig {
           [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: HCAPTCHA_DATASET_DEFAULT_LOOPS,
           [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
           [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: [],
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_DISABLED,
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: '',
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: '',
         };
   return {
     runtime: {
@@ -599,6 +642,15 @@ export function generalAutomationNormalizeConfig(
         [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_LOOPS),
         [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS),
         [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: normalizeHcaptchaRequestTypes(mod[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]),
+        [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: normalizeLinuxDoLoginMethod(
+          mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD],
+        ),
+        [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: String(
+          mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME] ?? '',
+        ).trim(),
+        [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: normalizeRawText(
+          mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD],
+        ),
       },
     };
   }
@@ -643,6 +695,14 @@ export function generalAutomationSettingConfigValues(
   }
   const text = String(val).trim();
   return { values: text ? [text] : [], handled: true };
+}
+
+function normalizeLinuxDoLoginMethod(input: unknown): string {
+  const value = String(input ?? '').trim().toLowerCase();
+  if (value === LINUXDO_LOGIN_PASSWORD || value === LINUXDO_LOGIN_MANUAL) {
+    return value;
+  }
+  return LINUXDO_LOGIN_DISABLED;
 }
 
 export function generalAutomationRuntimeRequirements(
@@ -718,6 +778,7 @@ export function validateConfig(rawConfig: unknown): void {
 }
 export const ALL_GENERAL_AUTOMATION_WORKFLOWS = [
   WORKFLOW_RESIN_IPINFO_COLLECTION,
+  WORKFLOW_HCAPTCHA_DATASET_COLLECTION,
   WORKFLOW_BROWSER_PROBE,
   WORKFLOW_CONTROL_NODE_PROBE,
   WORKFLOW_GPU_CONTROL_NODE_PROBE,
