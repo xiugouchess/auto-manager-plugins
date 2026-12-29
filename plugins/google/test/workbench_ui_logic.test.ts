@@ -220,12 +220,23 @@ test('familyStatusLabel and familyStatusBadgeClass cover unjoined', () => {
 
 test('viewData validates family responses strictly including displayStatus and R7-04 status', () => {
   const valid = parseFamilyGroupsListResponse({
-    items: [sampleFamilyGroup({ members: [sampleFamilyMember({ status: 'staged', displayStatus: 'failed' })] })],
+    items: [sampleFamilyGroup({ proxyRegion: 'JP', proxyRegionLabel: '日本', members: [sampleFamilyMember({ status: 'staged', displayStatus: 'failed' })] })],
     busyAccounts: ['manager@gmail.com'],
-    autoMemberProxy: { mode: 'manual', resinResidentialOnly: false, manualProxy: 'http://127.0.0.1:8080' },
+    joinSettings: {
+      autoProxy: { mode: 'manual', resinResidentialOnly: false, manualProxy: 'http://127.0.0.1:8080' },
+      regionMismatchMode: 'delete_payments',
+      regionChangeProxy: { mode: 'resin', resinResidentialOnly: true, manualProxy: '' },
+      precheckAntigravity: true,
+    },
   });
   assert.equal(valid.items.length, 1);
+  assert.equal(valid.items[0].proxyRegion, 'JP');
+  assert.equal(valid.items[0].proxyRegionLabel, '日本');
   assert.equal(valid.items[0].members[0].displayStatus, 'failed');
+  assert.equal(valid.joinSettings?.autoProxy.mode, 'manual');
+  assert.equal(valid.joinSettings?.regionMismatchMode, 'delete_payments');
+  assert.equal(valid.joinSettings?.regionChangeProxy.mode, 'resin');
+  assert.equal(valid.joinSettings?.precheckAntigravity, true);
 
   assert.deepEqual(parseFamilyGroupsListResponse({ items: [] }).items, []);
 

@@ -1220,6 +1220,7 @@ export interface GoogleFamilyStateOptions {
   recordJoinNow?: boolean;
   recordJoinNowIfMissing?: boolean;
   cooldownDetected?: boolean;
+  cooldownChecked?: boolean;
   fallbackExitGroup?: string;
 }
 
@@ -1342,6 +1343,8 @@ export function computeNextGoogleFamilyPluginValues(
         } else {
           joinedAt = formatTimestampYMDHM(nowDate.getTime());
         }
+      } else if (opts.cooldownChecked) {
+        joinedAt = '';
       } else {
         joinedAt = prevJoinedAt;
       }

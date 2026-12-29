@@ -254,6 +254,7 @@ function inspectAndSaveGoogleFamilyByProtocol(
         plan: detectedFamilyPlan,
         recordJoinNowIfMissing: true,
         cooldownDetected,
+        cooldownChecked: opts.cooldown,
       });
     } catch (saveErr) {
       appendLog('warn', `写入 Google 家庭信息失败: ${errorMessage(saveErr)}`);

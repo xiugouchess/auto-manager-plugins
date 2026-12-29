@@ -5,12 +5,15 @@ import { ModalTitleBar } from '../modalTitleBar';
 import { notify } from '../notifications';
 import { ThemedSelect } from '../themedSelect';
 import { googleAction, ModuleActionError } from './api';
+import { bridge } from './bridge';
 import type { IntakeProxy, IntakeSiteAccount } from './intakePage';
 import { useOpenTaskLog } from './taskLogModal';
 import {
   antigravityStatusBadgeClass,
   antigravityStatusLabel,
-  AUTO_MEMBER_PROXY_MODE_OPTIONS,
+  FAILURE_MODE_OPTIONS,
+  FAMILY_MODES,
+  FAMILY_PROXY_SOURCE_OPTIONS,
   familyPlanBadgeClass,
   familyPlanLabel,
   familyStatusBadgeClass,
@@ -19,20 +22,24 @@ import {
   memberStatusLabel,
   PROXY_MODE_OPTIONS,
   redactProxyLineForDisplay,
-  type FamilyAutoMemberProxyConfig,
-  type FamilyAutoMemberProxyMode,
+  REGION_CHANGE_PROXY_SOURCE_OPTIONS,
+  REGION_MISMATCH_MODE_OPTIONS,
   type FamilyCountryOption,
   type FamilyGroupDoc,
+  type FamilyJoinSettingsConfig,
   type FamilyMemberDoc,
+  type FamilyMode,
+  type FamilyProxySourceMode,
+  type FamilyRegionMismatchMode,
 } from './types';
 import {
   parseCheckAntigravityResponse,
   parseConfirmInviteResponse,
   parseDeleteBooleanResponse,
   parseDissolveFamilyResponse,
-  parseFamilyAutoMemberProxySaveResponse,
   parseFamilyGroupResponse,
   parseFamilyGroupsListResponse,
+  parseFamilyJoinSettingsSaveResponse,
   parseFamilyMemberResponse,
   parseIntakeAssignmentsListResponse,
   parseProtocolInviteResponse,
@@ -75,6 +82,7 @@ type ConfirmInviteResponse = {
   joined?: boolean;
   acceptedViaProtocol?: boolean;
   usedAutoProxy?: boolean;
+  regionChangeTriggered?: boolean;
   taskId?: string;
   sessionId?: string;
 };
@@ -112,13 +120,17 @@ function effectiveFamilyRegion(group?: FamilyGroupDoc | null): { code: string; l
   if (!group) {
     return null;
   }
-  if (hasValidPlayRegion(group)) {
-    const code = (group.playRegion || '').trim();
-    return { code, label: group.playRegionLabel || code };
-  }
   const manual = (group.region || '').trim();
   if (manual) {
     return { code: manual, label: group.regionLabel || manual };
+  }
+  const proxyRegion = (group.proxyRegion || '').trim();
+  if (proxyRegion) {
+    return { code: proxyRegion, label: group.proxyRegionLabel || proxyRegion };
+  }
+  if (hasValidPlayRegion(group)) {
+    const code = (group.playRegion || '').trim();
+    return { code, label: group.playRegionLabel || code };
   }
   return null;
 }
@@ -174,7 +186,7 @@ export function GoogleFamilyPage() {
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorError, setEditorError] = useState('');
-  const [autoProxySaving, setAutoProxySaving] = useState(false);
+  const [joinSettingsSaving, setJoinSettingsSaving] = useState(false);
   const [deleteSaving, setDeleteSaving] = useState(false);
   const [dissolveSaving, setDissolveSaving] = useState(false);
   const [stagingGroupIds, setStagingGroupIds] = useState<Record<string, boolean>>({});
@@ -190,7 +202,7 @@ export function GoogleFamilyPage() {
   const [groupName, setGroupName] = useState('');
   const [editStatus, setEditStatus] = useState('pending');
   const [groupRegion, setGroupRegion] = useState('');
-  const [editorManagerPlayRegionLabel, setEditorManagerPlayRegionLabel] = useState('');
+  const [editorProxyRegionLabel, setEditorProxyRegionLabel] = useState('');
   const [countryOptions, setCountryOptions] = useState<FamilyCountryOption[]>([]);
   const [rawCreds, setRawCreds] = useState('');
   const [createMembersText, setCreateMembersText] = useState('');
@@ -202,15 +214,35 @@ export function GoogleFamilyPage() {
   const [deleteTarget, setDeleteTarget] = useState<GroupModalTarget | null>(null);
   const [dissolveTarget, setDissolveTarget] = useState<GroupModalTarget | null>(null);
 
-  const [autoMemberProxy, setAutoMemberProxy] = useState<FamilyAutoMemberProxyConfig>({
-    mode: 'off',
-    resinResidentialOnly: false,
-    manualProxy: '',
+  const [joinSettings, setJoinSettings] = useState<FamilyJoinSettingsConfig>({
+    autoProxy: { mode: 'off', resinResidentialOnly: false, manualProxy: '' },
+    regionMismatchMode: 'off',
+    regionChangeProxy: { mode: 'off', resinResidentialOnly: false, manualProxy: '' },
+    precheckAntigravity: false,
   });
-  const [autoProxyOpen, setAutoProxyOpen] = useState(false);
-  const [autoProxyMode, setAutoProxyMode] = useState<FamilyAutoMemberProxyMode>('off');
+  const [joinSettingsOpen, setJoinSettingsOpen] = useState(false);
+  const [autoProxyMode, setAutoProxyMode] = useState<FamilyProxySourceMode>('off');
   const [autoProxyResidentialOnly, setAutoProxyResidentialOnly] = useState(false);
   const [autoProxyManualLine, setAutoProxyManualLine] = useState('');
+  const [regionMismatchMode, setRegionMismatchMode] = useState<FamilyRegionMismatchMode>('off');
+  const [regionChangeProxyMode, setRegionChangeProxyMode] = useState<FamilyProxySourceMode>('off');
+  const [regionChangeProxyResidentialOnly, setRegionChangeProxyResidentialOnly] = useState(false);
+  const [regionChangeProxyManualLine, setRegionChangeProxyManualLine] = useState('');
+  const [precheckAntigravity, setPrecheckAntigravity] = useState(false);
+
+  const [batchJobOpen, setBatchJobOpen] = useState(false);
+  const [batchJobBusy, setBatchJobBusy] = useState(false);
+  const [batchJobError, setBatchJobError] = useState('');
+  const [batchFamilyMode, setBatchFamilyMode] = useState<FamilyMode>('full');
+  const [batchManagerLine, setBatchManagerLine] = useState('');
+  const [batchMembersText, setBatchMembersText] = useState('');
+  const [batchFailureMode, setBatchFailureMode] = useState('off');
+  const [batchPaymentCard, setBatchPaymentCard] = useState('');
+  const [batchProxyMode, setBatchProxyMode] = useState('none');
+  const [batchProxyLine, setBatchProxyLine] = useState('');
+  const [batchResinCountry, setBatchResinCountry] = useState('');
+  const [batchResinRegion, setBatchResinRegion] = useState('');
+  const [batchResinCity, setBatchResinCity] = useState('');
   const [autoPayAssignments, setAutoPayAssignments] = useState<AutoPayAssignment[]>([]);
   const [autoPaySites, setAutoPaySites] = useState<IntakeSiteAccount[]>([]);
   const [autoPayProxies, setAutoPayProxies] = useState<IntakeProxy[]>([]);
@@ -270,8 +302,8 @@ export function GoogleFamilyPage() {
 
       setGroups(items);
       setServerBusyAccounts(payload.busyAccounts || []);
-      if (payload.autoMemberProxy) {
-        setAutoMemberProxy(payload.autoMemberProxy);
+      if (payload.joinSettings) {
+        setJoinSettings(payload.joinSettings);
       }
       if (Array.isArray(payload.countryOptions) && payload.countryOptions.length > 0) {
         setCountryOptions(payload.countryOptions);
@@ -801,73 +833,175 @@ export function GoogleFamilyPage() {
     setRejectedByGroup((prev) => ({ ...prev, [groupId]: next }));
   };
 
-  const openAutoProxyModal = () => {
+  const openJoinSettingsModal = () => {
     autoProxySessionRef.current += 1;
-    setAutoProxyMode(autoMemberProxy.mode || 'off');
-    setAutoProxyResidentialOnly(Boolean(autoMemberProxy.resinResidentialOnly));
-    setAutoProxyManualLine(autoMemberProxy.manualProxy || '');
-    setAutoProxyOpen(true);
+    setAutoProxyMode(joinSettings.autoProxy.mode || 'off');
+    setAutoProxyResidentialOnly(Boolean(joinSettings.autoProxy.resinResidentialOnly));
+    setAutoProxyManualLine(joinSettings.autoProxy.manualProxy || '');
+    setRegionMismatchMode(joinSettings.regionMismatchMode || 'off');
+    setRegionChangeProxyMode(joinSettings.regionChangeProxy.mode || 'off');
+    setRegionChangeProxyResidentialOnly(Boolean(joinSettings.regionChangeProxy.resinResidentialOnly));
+    setRegionChangeProxyManualLine(joinSettings.regionChangeProxy.manualProxy || '');
+    setPrecheckAntigravity(Boolean(joinSettings.precheckAntigravity));
+    setJoinSettingsOpen(true);
   };
 
-  const handleSaveAutoMemberProxy = async (event: FormEvent) => {
+  const handleSaveJoinSettings = async (event: FormEvent) => {
     event.preventDefault();
-    if (autoProxySaving) {
+    if (joinSettingsSaving) {
       return;
     }
-    const effectiveMode: FamilyAutoMemberProxyMode =
+    const effectiveAutoMode: FamilyProxySourceMode =
       autoProxyMode === 'resin' ? (canUseResin ? 'resin' : 'off') : autoProxyMode === 'manual' ? 'manual' : 'off';
-    if (isAdmin && effectiveMode === 'manual' && !autoProxyManualLine.trim()) {
-      notify.error('手动填写模式下请输入代理地址');
+    const effectiveRegionProxyMode: FamilyProxySourceMode =
+      regionChangeProxyMode === 'resin'
+        ? canUseResin
+          ? 'resin'
+          : 'off'
+        : regionChangeProxyMode === 'manual'
+          ? 'manual'
+          : 'off';
+    if (effectiveAutoMode === 'manual' && !autoProxyManualLine.trim()) {
+      notify.error('自动子号代理为手动填写时请输入代理地址');
+      return;
+    }
+    if (regionMismatchMode !== 'off' && effectiveRegionProxyMode === 'manual' && !regionChangeProxyManualLine.trim()) {
+      notify.error('地区代理为手动填写时请输入代理地址');
       return;
     }
     const session = autoProxySessionRef.current;
-    setAutoProxySaving(true);
+    setJoinSettingsSaving(true);
     try {
-      const raw = await googleAction<unknown>('family-groups/auto-member-proxy/save', {
-        mode: effectiveMode,
-        resinResidentialOnly: canUseResin && effectiveMode === 'resin' ? autoProxyResidentialOnly : false,
-        manualProxy: effectiveMode === 'manual' ? autoProxyManualLine.trim() : '',
+      const raw = await googleAction<unknown>('family-groups/join-settings/save', {
+        autoProxy: {
+          mode: effectiveAutoMode,
+          resinResidentialOnly: canUseResin && effectiveAutoMode === 'resin' ? autoProxyResidentialOnly : false,
+          manualProxy: effectiveAutoMode === 'manual' ? autoProxyManualLine.trim() : '',
+        },
+        regionMismatchMode,
+        regionChangeProxy: {
+          mode: regionMismatchMode !== 'off' ? effectiveRegionProxyMode : 'off',
+          resinResidentialOnly:
+            regionMismatchMode !== 'off' && canUseResin && effectiveRegionProxyMode === 'resin'
+              ? regionChangeProxyResidentialOnly
+              : false,
+          manualProxy:
+            regionMismatchMode !== 'off' && effectiveRegionProxyMode === 'manual'
+              ? regionChangeProxyManualLine.trim()
+              : '',
+        },
+        precheckAntigravity,
       });
-      const res = parseFamilyAutoMemberProxySaveResponse(raw);
+      const res = parseFamilyJoinSettingsSaveResponse(raw);
       if (!mountedRef.current) {
         return;
       }
-      setAutoMemberProxy(res.config);
+      setJoinSettings(res.config);
       if (autoProxySessionRef.current === session) {
-        setAutoProxyOpen(false);
+        setJoinSettingsOpen(false);
       }
-      notify.success('自动子号代理设置已保存');
+      notify.success('家庭加入设置已保存');
     } catch (err) {
       if (!mountedRef.current) {
         return;
       }
-      notify.error((err as Error).message || '保存自动子号代理设置失败');
+      notify.error((err as Error).message || '保存家庭加入设置失败');
     } finally {
       if (mountedRef.current) {
-        setAutoProxySaving(false);
+        setJoinSettingsSaving(false);
       }
     }
   };
 
-  const autoProxyButtonLabel =
-    canUseResin && autoMemberProxy.mode === 'resin'
-      ? autoMemberProxy.resinResidentialOnly
-        ? '自动子号代理 · Resin 家宽'
-        : '自动子号代理 · Resin'
-      : autoMemberProxy.mode === 'manual'
-        ? '自动子号代理 · 手动'
-        : '自动子号代理';
+  const joinSettingsHasActive =
+    (joinSettings.autoProxy.mode === 'resin' && canUseResin) ||
+    joinSettings.autoProxy.mode === 'manual' ||
+    joinSettings.regionMismatchMode !== 'off' ||
+    joinSettings.precheckAntigravity;
+
+  const joinSettingsButtonLabel = (() => {
+    const tags: string[] = [];
+    if (canUseResin && joinSettings.autoProxy.mode === 'resin') {
+      tags.push(joinSettings.autoProxy.resinResidentialOnly ? 'Resin 家宽' : 'Resin');
+    } else if (joinSettings.autoProxy.mode === 'manual') {
+      tags.push('手动代理');
+    }
+    if (joinSettings.regionMismatchMode !== 'off') {
+      tags.push('自动改区');
+    }
+    if (joinSettings.precheckAntigravity) {
+      tags.push('反重力预检');
+    }
+    return tags.length > 0 ? `加入设置 · ${tags.join('/')}` : '加入设置';
+  })();
+
+  const batchProxyModeOptions = isAdmin
+    ? PROXY_MODE_OPTIONS
+    : PROXY_MODE_OPTIONS.filter((option) => option.value === 'none' || option.value === 'manual' || (canUseResin && option.value === 'resin'));
+  const effectiveBatchProxyMode = batchProxyMode === 'resin' && !canUseResin ? 'none' : (batchProxyMode || 'none');
+
+  const openBatchJobModal = () => {
+    setBatchJobError('');
+    setBatchJobOpen(true);
+  };
+
+  const handleSubmitBatchJob = async (event: FormEvent) => {
+    event.preventDefault();
+    if (batchJobBusy) {
+      return;
+    }
+    setBatchJobBusy(true);
+    setBatchJobError('');
+    try {
+      await googleAction('jobs/submit', {
+        mode: 'family',
+        familyMode: batchFamilyMode,
+        managerLine: batchManagerLine,
+        membersText: batchMembersText,
+        familyJoinFailureMode: batchFailureMode,
+        familyPaymentCard: batchPaymentCard,
+        proxyMode: effectiveBatchProxyMode,
+        proxyLinesText: effectiveBatchProxyMode === 'manual' ? batchProxyLine : '',
+        resinCountry: batchResinCountry,
+        resinRegion: batchResinRegion,
+        resinCity: batchResinCity,
+      });
+    } catch (err) {
+      if (!mountedRef.current) {
+        return;
+      }
+      const msg = (err as Error).message || '提交失败';
+      setBatchJobError(msg);
+      setBatchJobBusy(false);
+      notify.error(msg);
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    setBatchManagerLine('');
+    setBatchMembersText('');
+    setBatchJobOpen(false);
+    setBatchJobBusy(false);
+    notify.success('已在「谷歌工作台」分组创建并启动家庭组批量任务');
+    void refresh();
+    try {
+      await bridge.refreshAccountPool();
+    } catch {
+      // ignore non-fatal pool refresh error
+    }
+  };
 
   const regionSelectOptions = useMemo(
     () => [
       {
         value: '',
-        label: editorManagerPlayRegionLabel ? `跟随母号地区（${editorManagerPlayRegionLabel}）` : '无地区（未设置）',
-        searchText: '无地区 未设置 自动 跟随 母号 play default none clear',
+        label: editorProxyRegionLabel ? `自动（当前代理国家：${editorProxyRegionLabel}）` : '自动（建组/刷新时按代理国家识别）',
+        searchText: '无地区 未设置 自动 跟随 代理 国家 default none clear',
       },
       ...countryOptions,
     ],
-    [countryOptions, editorManagerPlayRegionLabel],
+    [countryOptions, editorProxyRegionLabel],
   );
 
   const openEditor = async (target: FamilyEditorTarget) => {
@@ -876,7 +1010,7 @@ export function GoogleFamilyPage() {
     setGroupName('');
     setEditStatus('pending');
     setGroupRegion('');
-    setEditorManagerPlayRegionLabel('');
+    setEditorProxyRegionLabel('');
     setRawCreds('');
     setCreateMembersText('');
     setMemberProxyText('');
@@ -929,7 +1063,7 @@ export function GoogleFamilyPage() {
         setGroupName(g.name || '');
         setEditStatus(g.status === 'created' ? 'created' : 'pending');
         setGroupRegion(g.region || '');
-        setEditorManagerPlayRegionLabel(hasValidPlayRegion(g) ? g.playRegionLabel || g.playRegion || '' : '');
+        setEditorProxyRegionLabel(g.proxyRegionLabel || g.proxyRegion || '');
         const parts = [g.managerEmail, g.managerPassword, g.managerRecovery, g.managerTwoFactor].filter(Boolean);
         setRawCreds(parts.join('----'));
         setCardLine(g.cardLine || '');
@@ -1231,7 +1365,11 @@ export function GoogleFamilyPage() {
       return;
     }
     if (res.taskId) {
-      notify.success(`已在「谷歌工作台」启动子号 ${email} 的确认邀请任务`);
+      notify.success(
+        res.regionChangeTriggered
+          ? `子号 ${email} Play 地区与家庭组不符，已在「谷歌工作台」启动自动改区加入任务`
+          : `已在「谷歌工作台」启动子号 ${email} 的确认邀请任务`,
+      );
       void openTaskLog(res.taskId, 0);
     }
   };
@@ -1481,11 +1619,16 @@ export function GoogleFamilyPage() {
       <section className="card inbox-shell-card">
         <div className="google-family-layout">
           <aside className="inbox-account-panel google-family-sidebar">
-            <div className="inbox-panel-head">
+            <div className="inbox-panel-head" style={{ gap: 6 }}>
               <strong>家庭组列表</strong>
-              <button type="button" className="pill-btn brand-pill-btn" onClick={() => void openEditor({ kind: 'create' })}>
-                + 新建家庭组
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <button type="button" className="pill-btn" onClick={openBatchJobModal}>
+                  批量作业
+                </button>
+                <button type="button" className="pill-btn brand-pill-btn" onClick={() => void openEditor({ kind: 'create' })}>
+                  + 新建家庭组
+                </button>
+              </div>
             </div>
 
             <label className="search-pill inbox-search" htmlFor="google-family-search">
@@ -1707,11 +1850,11 @@ export function GoogleFamilyPage() {
                       </button>
                       <button
                         type="button"
-                        className={autoMemberProxy.mode !== 'off' ? 'pill-btn brand-pill-btn' : 'pill-btn'}
-                        onClick={openAutoProxyModal}
-                        title={canUseResin ? '子号接受邀请时先使用子号代理，无代理或加入失败时自动尝试此代理（Resin 自动跟随家庭组地区）' : '子号接受邀请时先使用子号代理，无代理或加入失败时自动尝试此代理'}
+                        className={joinSettingsHasActive ? 'pill-btn brand-pill-btn' : 'pill-btn'}
+                        onClick={openJoinSettingsModal}
+                        title="配置子号加入失败处理（自动子号代理、地区不符自动改地区与地区代理）及发邀前预检探测"
                       >
-                        {autoProxyButtonLabel}
+                        {joinSettingsButtonLabel}
                       </button>
                       <button
                         type="button"
@@ -2413,13 +2556,13 @@ export function GoogleFamilyPage() {
                   />
                 </label>
                 <label className="task-form-field">
-                  <span>地区设置（母号无地区时生效，可选）</span>
+                  <span>家庭组地区（可选，手动选择优先于代理国家）</span>
                   <ThemedSelect
                     value={groupRegion}
                     options={regionSelectOptions}
                     onChange={setGroupRegion}
                     searchable
-                    placeholder={editorManagerPlayRegionLabel ? `跟随母号地区（${editorManagerPlayRegionLabel}）` : '无地区（未设置）'}
+                    placeholder={editorProxyRegionLabel ? `自动（当前代理国家：${editorProxyRegionLabel}）` : '自动（建组/刷新时按代理国家识别）'}
                     searchPlaceholder="搜索国家"
                   />
                 </label>
@@ -2657,13 +2800,13 @@ export function GoogleFamilyPage() {
         </div>
       ) : null}
 
-      {autoProxyOpen ? (
+      {joinSettingsOpen ? (
         <div
           className="modal-backdrop"
           role="presentation"
           onMouseDown={() => {
-            if (!autoProxySaving) {
-              setAutoProxyOpen(false);
+            if (!joinSettingsSaving) {
+              setJoinSettingsOpen(false);
             }
           }}
         >
@@ -2672,59 +2815,262 @@ export function GoogleFamilyPage() {
             role="dialog"
             aria-modal="true"
             onMouseDown={(event) => event.stopPropagation()}
-            onSubmit={(event) => void handleSaveAutoMemberProxy(event)}
+            onSubmit={(event) => void handleSaveJoinSettings(event)}
           >
             <ModalTitleBar
-              title="自动子号代理设置"
-              disabled={autoProxySaving}
+              title="加入设置"
+              disabled={joinSettingsSaving}
               onClose={() => {
-                if (!autoProxySaving) {
-                  setAutoProxyOpen(false);
+                if (!joinSettingsSaving) {
+                  setJoinSettingsOpen(false);
                 }
               }}
             />
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>失败处理 · 自动子号代理设置</div>
+                <label className="task-form-field">
+                  <span>自动代理来源</span>
+                  <ThemedSelect
+                    value={canUseResin ? autoProxyMode : autoProxyMode === 'resin' ? 'off' : autoProxyMode}
+                    options={canUseResin ? FAMILY_PROXY_SOURCE_OPTIONS : FAMILY_PROXY_SOURCE_OPTIONS.filter((option) => option.value !== 'resin')}
+                    onChange={(value) => setAutoProxyMode(value as FamilyProxySourceMode)}
+                  />
+                </label>
+                {canUseResin && autoProxyMode === 'resin' ? (
+                  <label className="task-checkbox-field" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={autoProxyResidentialOnly}
+                      onChange={(event) => setAutoProxyResidentialOnly(event.target.checked)}
+                    />
+                    <span>仅选择家宽出口</span>
+                  </label>
+                ) : null}
+                {autoProxyMode === 'manual' ? (
+                  <label className="task-form-field" style={{ marginTop: 8 }}>
+                    <span>代理地址</span>
+                    <input
+                      value={autoProxyManualLine}
+                      onChange={(event) => setAutoProxyManualLine(event.target.value)}
+                      placeholder="http://user:pass@host:port 或 socks5://host:port"
+                      autoComplete="off"
+                    />
+                  </label>
+                ) : null}
+                <p className="pool-muted" style={{ marginTop: 6, marginBottom: 0 }}>
+                  子号未配置代理时默认走此代理；若子号已配置其他国家代理且 Play 地区为空，可切换按家庭组国家代理加入。
+                </p>
+              </div>
+
+              <div style={{ borderTop: '1px solid rgba(148,163,184,0.22)', paddingTop: 12 }}>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>失败处理 · 地区不符自动改地区</div>
+                <label className="task-form-field">
+                  <span>地区不一致处理方式</span>
+                  <ThemedSelect
+                    value={regionMismatchMode}
+                    options={REGION_MISMATCH_MODE_OPTIONS}
+                    onChange={(value) => setRegionMismatchMode(value as FamilyRegionMismatchMode)}
+                  />
+                </label>
+                {regionMismatchMode !== 'off' ? (
+                  <>
+                    <label className="task-form-field" style={{ marginTop: 8 }}>
+                      <span>地区代理设置</span>
+                      <ThemedSelect
+                        value={canUseResin ? regionChangeProxyMode : regionChangeProxyMode === 'resin' ? 'off' : regionChangeProxyMode}
+                        options={
+                          canUseResin
+                            ? REGION_CHANGE_PROXY_SOURCE_OPTIONS
+                            : REGION_CHANGE_PROXY_SOURCE_OPTIONS.filter((option) => option.value !== 'resin')
+                        }
+                        onChange={(value) => setRegionChangeProxyMode(value as FamilyProxySourceMode)}
+                      />
+                    </label>
+                    {canUseResin && regionChangeProxyMode === 'resin' ? (
+                      <label className="task-checkbox-field" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={regionChangeProxyResidentialOnly}
+                          onChange={(event) => setRegionChangeProxyResidentialOnly(event.target.checked)}
+                        />
+                        <span>仅选择家宽出口</span>
+                      </label>
+                    ) : null}
+                    {regionChangeProxyMode === 'manual' ? (
+                      <label className="task-form-field" style={{ marginTop: 8 }}>
+                        <span>地区代理地址</span>
+                        <input
+                          value={regionChangeProxyManualLine}
+                          onChange={(event) => setRegionChangeProxyManualLine(event.target.value)}
+                          placeholder="http://user:pass@host:port 或 socks5://host:port"
+                          autoComplete="off"
+                        />
+                      </label>
+                    ) : null}
+                  </>
+                ) : null}
+                <p className="pool-muted" style={{ marginTop: 6, marginBottom: 0 }}>
+                  子号 Play 地区未知时会先本地探测；确认与家庭组地区不一致时，按此处设置与地区代理改区后重新加入。
+                </p>
+              </div>
+
+              <div style={{ borderTop: '1px solid rgba(148,163,184,0.22)', paddingTop: 12 }}>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>预检探测设置</div>
+                <label className="task-checkbox-field" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={precheckAntigravity}
+                    onChange={(event) => setPrecheckAntigravity(event.target.checked)}
+                  />
+                  <span>发出邀请前检查反重力状态</span>
+                </label>
+                <p className="pool-muted" style={{ marginTop: 6, marginBottom: 0 }}>
+                  开启后，真正发出家庭组邀请前会先查验待邀子号的反重力是否正常，异常或检测失败则拦截发邀。
+                </p>
+              </div>
+            </div>
+
+            <div className="modal-actions">
+              <button type="button" onClick={() => setJoinSettingsOpen(false)} disabled={joinSettingsSaving}>
+                取消
+              </button>
+              <button type="submit" className="modal-primary-btn" disabled={joinSettingsSaving}>
+                {joinSettingsSaving ? '保存中…' : '保存'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {batchJobOpen ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!batchJobBusy) {
+              setBatchJobOpen(false);
+            }
+          }}
+        >
+          <form
+            className="pool-modal"
+            role="dialog"
+            aria-modal="true"
+            onMouseDown={(event) => event.stopPropagation()}
+            onSubmit={(event) => void handleSubmitBatchJob(event)}
+          >
+            <ModalTitleBar
+              title="家庭组批量作业"
+              disabled={batchJobBusy}
+              onClose={() => {
+                if (!batchJobBusy) {
+                  setBatchJobOpen(false);
+                }
+              }}
+            />
+            {batchJobError ? (
+              <div role="alert" className="google-family-banner tone-error">
+                {batchJobError}
+              </div>
+            ) : null}
+            <div className="account-single-grid">
+              <label className="task-form-field">
+                <span>作业模式</span>
+                <ThemedSelect value={batchFamilyMode} options={FAMILY_MODES} onChange={(value) => setBatchFamilyMode(value as FamilyMode)} />
+              </label>
+              <label className="task-form-field">
+                <span>加入失败处理</span>
+                <ThemedSelect value={batchFailureMode} options={FAILURE_MODE_OPTIONS} onChange={setBatchFailureMode} />
+              </label>
+            </div>
             <label className="task-form-field">
-              <span>代理来源（选择非关闭即开启）</span>
-              <ThemedSelect
-                value={canUseResin ? autoProxyMode : autoProxyMode === 'resin' ? 'off' : autoProxyMode}
-                options={canUseResin ? AUTO_MEMBER_PROXY_MODE_OPTIONS : AUTO_MEMBER_PROXY_MODE_OPTIONS.filter((option) => option.value !== 'resin')}
-                onChange={(value) => setAutoProxyMode(value as FamilyAutoMemberProxyMode)}
+              <span>
+                {batchFamilyMode === 'member'
+                  ? '母号邮箱（仅子号接邀只需纯邮箱）'
+                  : '母号账号（支持纯邮箱复用账号池，或 邮箱----密码----辅助邮箱----2FA）'}
+              </span>
+              <input
+                value={batchManagerLine}
+                onChange={(event) => setBatchManagerLine(event.target.value)}
+                placeholder={
+                  batchFamilyMode === 'member'
+                    ? 'manager@gmail.com'
+                    : 'manager@gmail.com 或 manager@gmail.com----password----recovery@example.com----2FA'
+                }
+                autoComplete="off"
               />
             </label>
-            {canUseResin && autoProxyMode === 'resin' ? (
-              <label className="task-checkbox-field" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={autoProxyResidentialOnly}
-                  onChange={(event) => setAutoProxyResidentialOnly(event.target.checked)}
-                />
-                <span>仅选择家宽出口</span>
-              </label>
+            {batchFamilyMode !== 'delete' ? (
+              <>
+                <label className="task-form-field">
+                  <span>
+                    {batchFamilyMode === 'manager' || batchFamilyMode === 'remove'
+                      ? '子号列表（每行一条：只需纯邮箱，或完整凭据）'
+                      : '子号列表（每行一条：支持纯邮箱复用账号池，或 邮箱----密码----辅助邮箱----2FA）'}
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={batchMembersText}
+                    onChange={(event) => setBatchMembersText(event.target.value)}
+                    placeholder={'member1@gmail.com\nmember2@gmail.com----password----recovery@example.com----2FA'}
+                    autoComplete="off"
+                  />
+                </label>
+                <label className="task-form-field">
+                  <span>绑卡信息（可选）</span>
+                  <input
+                    type="password"
+                    value={batchPaymentCard}
+                    onChange={(event) => setBatchPaymentCard(event.target.value)}
+                    placeholder="卡号|月|年|CVC|邮编"
+                    autoComplete="off"
+                  />
+                </label>
+              </>
             ) : null}
-            {autoProxyMode === 'manual' ? (
+            <label className="task-form-field">
+              <span>代理模式</span>
+              <ThemedSelect value={effectiveBatchProxyMode} options={batchProxyModeOptions} onChange={setBatchProxyMode} />
+            </label>
+            {effectiveBatchProxyMode === 'none' && defaultOffHint ? (
+              <p className="pool-muted" role="status" style={{ marginTop: 0 }}>
+                {defaultOffHint}
+              </p>
+            ) : null}
+            {effectiveBatchProxyMode === 'manual' ? (
               <label className="task-form-field">
-                <span>代理地址</span>
+                <span>手动代理（单条代理）</span>
                 <input
-                  value={autoProxyManualLine}
-                  onChange={(event) => setAutoProxyManualLine(event.target.value)}
-                  placeholder="http://user:pass@host:port 或 socks5://host:port"
+                  value={batchProxyLine}
+                  onChange={(event) => setBatchProxyLine(event.target.value)}
+                  placeholder="http://user:pass@host:port 或 socks5://..."
                   autoComplete="off"
                 />
               </label>
             ) : null}
-            <p className="pool-muted" style={{ marginTop: 8, marginBottom: 0 }}>
-              {canUseResin && autoProxyMode === 'resin'
-                ? '开启后，子号接受邀请先使用子号代理；无代理或加入失败时，自动按当前家庭组地区获取 Resin 代理重试。'
-                : autoProxyMode === 'manual'
-                  ? '开启后，子号接受邀请先使用子号代理；无代理或加入失败时，自动使用此手动代理重试。'
-                  : '关闭时仅按子号/家庭组已配置代理执行确认邀请。'}
-            </p>
+            {canUseResin && effectiveBatchProxyMode === 'resin' ? (
+              <div className="account-single-grid">
+                <label className="task-form-field">
+                  <span>Resin 国家代码</span>
+                  <input value={batchResinCountry} onChange={(event) => setBatchResinCountry(event.target.value)} placeholder="US" autoComplete="off" />
+                </label>
+                <label className="task-form-field">
+                  <span>地区 ID / 城市 ID</span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input value={batchResinRegion} onChange={(event) => setBatchResinRegion(event.target.value)} placeholder="地区 ID（可选）" autoComplete="off" />
+                    <input value={batchResinCity} onChange={(event) => setBatchResinCity(event.target.value)} placeholder="城市 ID（可选）" autoComplete="off" />
+                  </div>
+                </label>
+              </div>
+            ) : null}
             <div className="modal-actions">
-              <button type="button" onClick={() => setAutoProxyOpen(false)} disabled={autoProxySaving}>
+              <button type="button" onClick={() => setBatchJobOpen(false)} disabled={batchJobBusy}>
                 取消
               </button>
-              <button type="submit" className="modal-primary-btn" disabled={autoProxySaving}>
-                {autoProxySaving ? '保存中…' : '保存'}
+              <button type="submit" className="modal-primary-btn" disabled={batchJobBusy}>
+                {batchJobBusy ? '提交中…' : '提交并启动任务'}
               </button>
             </div>
           </form>

@@ -8,8 +8,6 @@ import {
 } from '../contract.ts';
 import {
   findFamilyGroupByManagerEmail,
-  handleFamilyAutoMemberProxyGet,
-  handleFamilyAutoMemberProxySave,
   handleFamilyGroupCheckAntigravity,
   handleFamilyGroupConfirmInvite,
   handleFamilyGroupCreate,
@@ -30,11 +28,14 @@ import {
   handleFamilyGroupUpdateMemberStatus,
   handleFamilyGroupUpdateState,
   handleFamilyGroupsList,
+  handleFamilyJoinSettingsGet,
+  handleFamilyJoinSettingsSave,
   loadFamilyGroupDoc,
   mutateFamilyGroupDoc,
   recordRemovedMember,
   setManagerCookieExpired,
   taskMemberEmailsFromConfig,
+  tryRefreshAccountFamilyCooldown,
   tryRefreshFamilyGroupDoc,
 } from './families.ts';
 import {
@@ -127,10 +128,10 @@ export function dispatchWorkbenchAction(req: ActionRequest): unknown {
       return handleFamilyGroupDissolve(payload);
     case 'family-groups/queue-task':
       return handleFamilyGroupQueueTask(payload);
-    case 'family-groups/auto-member-proxy/get':
-      return handleFamilyAutoMemberProxyGet();
-    case 'family-groups/auto-member-proxy/save':
-      return handleFamilyAutoMemberProxySave(payload);
+    case 'family-groups/join-settings/get':
+      return handleFamilyJoinSettingsGet();
+    case 'family-groups/join-settings/save':
+      return handleFamilyJoinSettingsSave(payload);
 
     case 'teams/list':
       return handleTeamsList();
@@ -266,11 +267,28 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
     completedCleanly &&
     rt.executionRange === FAMILY_EXECUTION_RANGE_DELETE
   ) {
+    const affectedMembers: Array<{ email: string; proxyMode: string; proxyLine: string }> = [];
+    let groupProxyMode = '';
+    let groupProxyLine = '';
+    let mgrEmail = '';
     try {
       mutateFamilyGroupDoc(group.id, (doc) => {
+        mgrEmail = String(doc.managerEmail ?? '').trim().toLowerCase();
+        groupProxyMode = String(doc.proxyMode ?? '').trim();
+        groupProxyLine = String(doc.proxyLine ?? '').trim();
         for (const m of doc.members) {
-          if (m.isManager || m.email.trim().toLowerCase() === doc.managerEmail.trim().toLowerCase()) continue;
-          if (m.email.trim()) recordRemovedMember(doc, m.email.trim(), m.kind, '解散家庭组');
+          const email = m.email.trim().toLowerCase();
+          if (m.isManager || email === mgrEmail) continue;
+          if (email) {
+            recordRemovedMember(doc, email, m.kind, '解散家庭组');
+            if (String(m.kind ?? '').trim().toLowerCase() !== 'invitation') {
+              affectedMembers.push({
+                email,
+                proxyMode: String(m.proxyMode ?? '').trim() || groupProxyMode,
+                proxyLine: String(m.proxyLine ?? '').trim() || groupProxyLine,
+              });
+            }
+          }
         }
         doc.members = [];
         doc.status = 'pending';
@@ -282,6 +300,12 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
     } catch {
       // ignore
     }
+    if (mgrEmail) {
+      tryRefreshAccountFamilyCooldown(mgrEmail, groupProxyMode, groupProxyLine, mgrEmail);
+    }
+    for (const member of affectedMembers) {
+      tryRefreshAccountFamilyCooldown(member.email, member.proxyMode, member.proxyLine, mgrEmail);
+    }
     return;
   }
 
@@ -289,7 +313,10 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
     rt.workflow === WORKFLOW_FAMILY_PROTOCOL &&
     completedCleanly &&
     rt.executionRange === FAMILY_EXECUTION_RANGE_REMOVE;
-  const beforeRemoveSnapshot = new Map<string, { email: string; kind: string }>();
+  const beforeRemoveSnapshot = new Map<string, { email: string; kind: string; proxyMode: string; proxyLine: string }>();
+  let removeGroupManager = '';
+  let removeGroupProxyMode = '';
+  let removeGroupProxyLine = '';
   if (isRemoveTask) {
     const targetSet = new Set(
       taskMemberEmailsFromConfig(rawTask.config)
@@ -298,11 +325,19 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
     );
     try {
       const preDoc = loadFamilyGroupDoc(group.id);
+      removeGroupManager = String(preDoc.managerEmail ?? '').trim().toLowerCase();
+      removeGroupProxyMode = String(preDoc.proxyMode ?? '').trim();
+      removeGroupProxyLine = String(preDoc.proxyLine ?? '').trim();
       for (const m of preDoc.members) {
         const key = String(m.email ?? '').trim().toLowerCase();
         if (!key || !targetSet.has(key)) continue;
-        if (m.isManager || key === String(preDoc.managerEmail ?? '').trim().toLowerCase()) continue;
-        beforeRemoveSnapshot.set(key, { email: key, kind: String(m.kind ?? '').trim() || 'member' });
+        if (m.isManager || key === removeGroupManager) continue;
+        beforeRemoveSnapshot.set(key, {
+          email: key,
+          kind: String(m.kind ?? '').trim() || 'member',
+          proxyMode: String(m.proxyMode ?? '').trim() || removeGroupProxyMode,
+          proxyLine: String(m.proxyLine ?? '').trim() || removeGroupProxyLine,
+        });
       }
     } catch {
       // ignore snapshot failure
@@ -319,7 +354,7 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
           presentRemoteEmails.add(key);
         }
       }
-      const confirmedRemoved: Array<{ email: string; kind: string }> = [];
+      const confirmedRemoved: Array<{ email: string; kind: string; proxyMode: string; proxyLine: string }> = [];
       for (const [key, info] of beforeRemoveSnapshot.entries()) {
         if (!presentRemoteEmails.has(key)) {
           confirmedRemoved.push(info);
@@ -335,6 +370,11 @@ export function handleWorkbenchTaskFinished(req: ActionRequest): void {
           });
         } catch {
           // ignore
+        }
+        for (const item of confirmedRemoved) {
+          if (item.kind.toLowerCase() !== 'invitation') {
+            tryRefreshAccountFamilyCooldown(item.email, item.proxyMode, item.proxyLine, removeGroupManager);
+          }
         }
       }
     }

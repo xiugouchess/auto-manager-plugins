@@ -1144,14 +1144,14 @@ export function acquireProtocolClientForEmail(
   email: string,
   proxyMode: string,
   proxyLine: string,
-): { client: ProtocolClientHandle; cleanup: (opErr?: unknown) => void } {
+): { client: ProtocolClientHandle; proxyBinding: Record<string, unknown> | null; cleanup: (opErr?: unknown) => void } {
   return acquireProtocolClientWithProxy(email, { mode: proxyMode, manualProxy: proxyLine });
 }
 
 export function acquireProtocolClientWithProxy(
   email: string,
   spec: WorkbenchProtocolProxySpec,
-): { client: ProtocolClientHandle; cleanup: (opErr?: unknown) => void } {
+): { client: ProtocolClientHandle; proxyBinding: Record<string, unknown> | null; cleanup: (opErr?: unknown) => void } {
   const acct = lookupGoogleAccount(email);
   if (!acct || !acct.id) {
     throw workbenchActionError('CREDENTIALS_REQUIRED', `账号池中未找到 ${email} 的凭据，请先补录`, { email });
@@ -1257,7 +1257,7 @@ export function acquireProtocolClientWithProxy(
     releaseSession();
   };
 
-  return { client, cleanup };
+  return { client, proxyBinding, cleanup };
 }
 
 export function runSafeTasksGet(id: string): StoredTaskRecord | null {

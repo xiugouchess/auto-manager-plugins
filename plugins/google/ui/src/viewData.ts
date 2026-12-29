@@ -1,9 +1,11 @@
 import type {
-  FamilyAutoMemberProxyConfig,
-  FamilyAutoMemberProxyMode,
   FamilyCountryOption,
   FamilyGroupDoc,
+  FamilyJoinSettingsConfig,
   FamilyMemberDoc,
+  FamilyProxySourceConfig,
+  FamilyProxySourceMode,
+  FamilyRegionMismatchMode,
   FamilyRemovedMemberDoc,
   OperationLogDoc,
   OperationLogListResponse,
@@ -305,6 +307,8 @@ export function parseFamilyGroupDoc(raw: unknown, label = 'group'): FamilyGroupD
     familyPlan: nullableString(obj.familyPlan, `${label}.familyPlan`),
     region: optionalString(obj.region, `${label}.region`),
     regionLabel: optionalString(obj.regionLabel, `${label}.regionLabel`),
+    proxyRegion: optionalString(obj.proxyRegion, `${label}.proxyRegion`),
+    proxyRegionLabel: optionalString(obj.proxyRegionLabel, `${label}.proxyRegionLabel`),
     playRegion: optionalString(obj.playRegion, `${label}.playRegion`),
     playRegionLabel: optionalString(obj.playRegionLabel, `${label}.playRegionLabel`),
     antigravityStatus: optionalString(obj.antigravityStatus, `${label}.antigravityStatus`),
@@ -329,15 +333,32 @@ export function parseFamilyGroupDoc(raw: unknown, label = 'group'): FamilyGroupD
   };
 }
 
-function parseAutoMemberProxyConfig(raw: unknown, label = 'autoMemberProxy'): FamilyAutoMemberProxyConfig {
+function parseFamilyProxySourceConfig(raw: unknown, label: string): FamilyProxySourceConfig {
   const obj = asRecord(raw, label);
   const modeRaw = nullableString(obj.mode, `${label}.mode`);
-  const mode: FamilyAutoMemberProxyMode =
+  const mode: FamilyProxySourceMode =
     modeRaw === 'resin' || modeRaw === 'manual' || modeRaw === 'off' ? modeRaw : 'off';
   return {
     mode,
     resinResidentialOnly: Boolean(optionalBoolean(obj.resinResidentialOnly, `${label}.resinResidentialOnly`)),
     manualProxy: nullableString(obj.manualProxy, `${label}.manualProxy`),
+  };
+}
+
+function parseFamilyJoinSettingsConfig(raw: unknown, label = 'joinSettings'): FamilyJoinSettingsConfig {
+  const obj = asRecord(raw, label);
+  const mismatchRaw = nullableString(obj.regionMismatchMode, `${label}.regionMismatchMode`);
+  const regionMismatchMode: FamilyRegionMismatchMode =
+    mismatchRaw === 'delete_payments' || mismatchRaw === 'switch_play_country' ? mismatchRaw : 'off';
+  return {
+    autoProxy: obj.autoProxy
+      ? parseFamilyProxySourceConfig(obj.autoProxy, `${label}.autoProxy`)
+      : { mode: 'off', resinResidentialOnly: false, manualProxy: '' },
+    regionMismatchMode,
+    regionChangeProxy: obj.regionChangeProxy
+      ? parseFamilyProxySourceConfig(obj.regionChangeProxy, `${label}.regionChangeProxy`)
+      : { mode: 'off', resinResidentialOnly: false, manualProxy: '' },
+    precheckAntigravity: Boolean(optionalBoolean(obj.precheckAntigravity, `${label}.precheckAntigravity`)),
   };
 }
 
@@ -352,7 +373,7 @@ function parseCountryOption(raw: unknown, label: string): FamilyCountryOption {
 
 export function parseFamilyGroupsListResponse(raw: unknown): {
   items: FamilyGroupDoc[];
-  autoMemberProxy?: FamilyAutoMemberProxyConfig;
+  joinSettings?: FamilyJoinSettingsConfig;
   busyAccounts?: string[];
   countryOptions?: FamilyCountryOption[];
 } {
@@ -361,9 +382,9 @@ export function parseFamilyGroupsListResponse(raw: unknown): {
   const items = itemsRaw.map((g, idx) => parseFamilyGroupDoc(g, `items[${idx}]`));
   assertUniqueIds(items.map((g) => g.id), 'family-groups/list.items');
 
-  const autoMemberProxy =
-    obj.autoMemberProxy !== undefined && obj.autoMemberProxy !== null
-      ? parseAutoMemberProxyConfig(obj.autoMemberProxy, 'family-groups/list.autoMemberProxy')
+  const joinSettings =
+    obj.joinSettings !== undefined && obj.joinSettings !== null
+      ? parseFamilyJoinSettingsConfig(obj.joinSettings, 'family-groups/list.joinSettings')
       : undefined;
   const busyAccounts = optionalStringArray(obj.busyAccounts, 'family-groups/list.busyAccounts');
   let countryOptions: FamilyCountryOption[] | undefined;
@@ -371,7 +392,7 @@ export function parseFamilyGroupsListResponse(raw: unknown): {
     const coRaw = requireArray(obj.countryOptions, 'family-groups/list.countryOptions');
     countryOptions = coRaw.map((c, idx) => parseCountryOption(c, `countryOptions[${idx}]`));
   }
-  return { items, autoMemberProxy, busyAccounts, countryOptions };
+  return { items, joinSettings, busyAccounts, countryOptions };
 }
 
 export function parseFamilyGroupResponse(raw: unknown, label = 'family-group'): { group: FamilyGroupDoc } {
@@ -384,9 +405,9 @@ export function parseFamilyMemberResponse(raw: unknown): { member: FamilyMemberD
   return { member: parseFamilyMemberDoc(obj.member, 'family-groups/member-detail.member') };
 }
 
-export function parseFamilyAutoMemberProxySaveResponse(raw: unknown): { config: FamilyAutoMemberProxyConfig } {
-  const obj = asRecord(raw, 'family-groups/auto-member-proxy/save');
-  return { config: parseAutoMemberProxyConfig(obj.config, 'family-groups/auto-member-proxy/save.config') };
+export function parseFamilyJoinSettingsSaveResponse(raw: unknown): { config: FamilyJoinSettingsConfig } {
+  const obj = asRecord(raw, 'family-groups/join-settings/save');
+  return { config: parseFamilyJoinSettingsConfig(obj.config, 'family-groups/join-settings/save.config') };
 }
 
 export function parseProtocolInviteResponse(raw: unknown): {
@@ -407,6 +428,7 @@ export function parseConfirmInviteResponse(raw: unknown): {
   joined?: boolean;
   acceptedViaProtocol?: boolean;
   usedAutoProxy?: boolean;
+  regionChangeTriggered?: boolean;
   taskId?: string;
   sessionId?: string;
 } {
@@ -416,6 +438,7 @@ export function parseConfirmInviteResponse(raw: unknown): {
     joined: optionalBoolean(obj.joined, 'family-groups/confirm-invite.joined'),
     acceptedViaProtocol: optionalBoolean(obj.acceptedViaProtocol, 'family-groups/confirm-invite.acceptedViaProtocol'),
     usedAutoProxy: optionalBoolean(obj.usedAutoProxy, 'family-groups/confirm-invite.usedAutoProxy'),
+    regionChangeTriggered: optionalBoolean(obj.regionChangeTriggered, 'family-groups/confirm-invite.regionChangeTriggered'),
     taskId: optionalString(obj.taskId, 'family-groups/confirm-invite.taskId'),
     sessionId: optionalString(obj.sessionId, 'family-groups/confirm-invite.sessionId'),
   };

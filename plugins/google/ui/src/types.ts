@@ -12,7 +12,6 @@ export class ModuleActionError extends Error {
   }
 }
 
-export type WorkbenchMode = 'antigravity_rt' | 'family';
 export type FamilyMode = 'full' | 'manager' | 'member' | 'remove' | 'delete';
 
 export type FamilyMemberDoc = {
@@ -62,6 +61,8 @@ export type FamilyGroupDoc = {
   familyPlan: string;
   region?: string;
   regionLabel?: string;
+  proxyRegion?: string;
+  proxyRegionLabel?: string;
   playRegion?: string;
   playRegionLabel?: string;
   antigravityStatus?: string;
@@ -154,18 +155,38 @@ export const FAILURE_MODE_OPTIONS = [
   { value: 'switch_play_country', label: '切换 Play 国家后重试' },
 ];
 
-export type FamilyAutoMemberProxyMode = 'off' | 'resin' | 'manual';
+export type FamilyProxySourceMode = 'off' | 'resin' | 'manual';
+export type FamilyRegionMismatchMode = 'off' | 'delete_payments' | 'switch_play_country';
 
-export type FamilyAutoMemberProxyConfig = {
-  mode: FamilyAutoMemberProxyMode;
+export type FamilyProxySourceConfig = {
+  mode: FamilyProxySourceMode;
   resinResidentialOnly: boolean;
   manualProxy: string;
 };
 
-export const AUTO_MEMBER_PROXY_MODE_OPTIONS: Array<{ value: FamilyAutoMemberProxyMode; label: string }> = [
+export type FamilyJoinSettingsConfig = {
+  autoProxy: FamilyProxySourceConfig;
+  regionMismatchMode: FamilyRegionMismatchMode;
+  regionChangeProxy: FamilyProxySourceConfig;
+  precheckAntigravity: boolean;
+};
+
+export const FAMILY_PROXY_SOURCE_OPTIONS: Array<{ value: FamilyProxySourceMode; label: string }> = [
   { value: 'off', label: '关闭' },
-  { value: 'resin', label: 'Resin' },
+  { value: 'resin', label: 'Resin（跟随家庭组国家）' },
   { value: 'manual', label: '手动填写' },
+];
+
+export const REGION_CHANGE_PROXY_SOURCE_OPTIONS: Array<{ value: FamilyProxySourceMode; label: string }> = [
+  { value: 'off', label: '关闭（沿用子号/自动代理）' },
+  { value: 'resin', label: 'Resin（跟随家庭组国家）' },
+  { value: 'manual', label: '手动填写' },
+];
+
+export const REGION_MISMATCH_MODE_OPTIONS: Array<{ value: FamilyRegionMismatchMode; label: string }> = [
+  { value: 'off', label: '关闭' },
+  { value: 'delete_payments', label: '删除付款资料后重试' },
+  { value: 'switch_play_country', label: '切换 Play 国家后重试' },
 ];
 
 export const PROXY_MODE_OPTIONS = [

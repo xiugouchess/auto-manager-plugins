@@ -389,8 +389,12 @@ describe('antigravity, colabauth & workbench actions', () => {
         },
       }) as { group: { members: Array<{ email: string }> } };
       assert.equal(removed.group.members.some((m) => m.email === 'sub1@gmail.com'), false);
-      assert.equal(protocolRequests.length, 2);
+      assert.ok(protocolRequests.length >= 2);
       assert.ok(protocolRequests[1]?.url?.includes('_reqid='));
+      assert.ok(
+        protocolRequests.slice(2).some((r) => String(r.url ?? '').includes('/family/')),
+        'expected post-removal family cooldown probe requests for removed member',
+      );
       for (const call of ctrl.calls) {
         assert.ok(!call.cap.startsWith('runtime.state'), `unexpected task runtime state call: ${call.cap}`);
       }
@@ -1016,15 +1020,15 @@ describe('antigravity, colabauth & workbench actions', () => {
     });
   });
 
-  it('R6-07 + G0-5: docGet/docList and loadFamilyAutoMemberProxyConfig throw explicit error on corrupted JSON', async () => {
+  it('R6-07 + G0-5: docGet/docList and loadFamilyJoinSettingsConfig throw explicit error on corrupted JSON', async () => {
     const handlers = createStatefulMockHandlers();
     handlers['documents.get'] = (params) => {
       const p = params as { collection?: string; key: string };
       if (p.key === 'corrupt_key') {
         return { value: '{broken-json', exists: true };
       }
-      if (p.key === 'family_auto_member_proxy') {
-        return { value: '{bad-auto-proxy', exists: true };
+      if (p.key === 'family_join_settings') {
+        return { value: '{bad-join-settings', exists: true };
       }
       return { value: null, exists: false };
     };
@@ -1043,7 +1047,7 @@ describe('antigravity, colabauth & workbench actions', () => {
 
     await withMockAm(handlers, async () => {
       const { docGet, docList, handleOperationLogsList } = await import('../src/workbench/helpers.ts');
-      const { handleFamilyAutoMemberProxyGet } = await import('../src/workbench/families.ts');
+      const { handleFamilyJoinSettingsGet } = await import('../src/workbench/families.ts');
 
       assert.throws(
         () => docGet('corrupt_key', 'workbench_settings'),
@@ -1058,8 +1062,8 @@ describe('antigravity, colabauth & workbench actions', () => {
         (err: unknown) => err instanceof Error && err.message.includes('op_corrupt_1'),
       );
       assert.throws(
-        () => handleFamilyAutoMemberProxyGet(),
-        (err: unknown) => err instanceof Error && err.message.includes('workbench_settings/family_auto_member_proxy'),
+        () => handleFamilyJoinSettingsGet(),
+        (err: unknown) => err instanceof Error && err.message.includes('workbench_settings/family_join_settings'),
       );
     });
   });
@@ -1404,5 +1408,139 @@ describe('antigravity, colabauth & workbench actions', () => {
     });
     assert.throws(() => parseAntigravityAppealEligibility('[0]'), /未知状态/);
     assert.throws(() => parseAntigravityAppealEligibility('null'));
+  });
+
+  it('family join settings save/load validates autoProxy, regionMismatchMode, regionChangeProxy, and precheckAntigravity', async () => {
+    const handlers = createStatefulMockHandlers();
+    await withMockAm(handlers, async () => {
+      const { handleFamilyJoinSettingsGet, handleFamilyJoinSettingsSave, handleFamilyGroupsList } = await import(
+        '../src/workbench/families.ts'
+      );
+      const initial = handleFamilyJoinSettingsGet().config as {
+        autoProxy: { mode: string };
+        regionMismatchMode: string;
+        regionChangeProxy: { mode: string };
+        precheckAntigravity: boolean;
+      };
+      assert.equal(initial.autoProxy.mode, 'off');
+      assert.equal(initial.regionMismatchMode, 'off');
+      assert.equal(initial.regionChangeProxy.mode, 'off');
+      assert.equal(initial.precheckAntigravity, false);
+
+      assert.throws(
+        () =>
+          handleFamilyJoinSettingsSave({
+            autoProxy: { mode: 'manual', resinResidentialOnly: false, manualProxy: '' },
+          }),
+        /手动模式/,
+      );
+      assert.throws(
+        () =>
+          handleFamilyJoinSettingsSave({
+            regionMismatchMode: 'delete_payments',
+            regionChangeProxy: { mode: 'manual', resinResidentialOnly: false, manualProxy: '' },
+          }),
+        /手动模式/,
+      );
+
+      const saved = handleFamilyJoinSettingsSave({
+        autoProxy: { mode: 'resin', resinResidentialOnly: true, manualProxy: '' },
+        regionMismatchMode: 'delete_payments',
+        regionChangeProxy: { mode: 'manual', resinResidentialOnly: false, manualProxy: 'http://127.0.0.1:7890' },
+        precheckAntigravity: true,
+      }).config as {
+        autoProxy: { mode: string; resinResidentialOnly: boolean };
+        regionMismatchMode: string;
+        regionChangeProxy: { mode: string; manualProxy: string };
+        precheckAntigravity: boolean;
+      };
+      assert.equal(saved.autoProxy.mode, 'resin');
+      assert.equal(saved.autoProxy.resinResidentialOnly, true);
+      assert.equal(saved.regionMismatchMode, 'delete_payments');
+      assert.equal(saved.regionChangeProxy.mode, 'manual');
+      assert.equal(saved.regionChangeProxy.manualProxy, 'http://127.0.0.1:7890');
+      assert.equal(saved.precheckAntigravity, true);
+
+      const listed = handleFamilyGroupsList();
+      assert.deepEqual(listed.joinSettings, saved);
+    });
+  });
+
+  it('computeNextGoogleFamilyPluginValues clears stale family_joined_at when cooldownChecked confirms no cooldown', async () => {
+    const { computeNextGoogleFamilyPluginValues } = await import('../src/runtime.ts');
+    const nowMs = Date.UTC(2026, 11, 29, 10, 0, 0);
+    const prev = {
+      family_role: 'member',
+      family_group: 'mgr@gmail.com',
+      family_joined_at: '2026-12-20 10:00',
+      family_plan: 'ai_pro',
+    };
+    const cleared = computeNextGoogleFamilyPluginValues(
+      prev,
+      { role: 'unjoined', cooldownChecked: true, cooldownDetected: false, fallbackExitGroup: 'mgr@gmail.com' },
+      nowMs,
+    );
+    assert.equal(cleared.family_role, 'unjoined');
+    assert.equal(cleared.family_group, '');
+    assert.equal(cleared.family_history, 'mgr@gmail.com');
+    assert.equal(cleared.family_joined_at, '');
+
+    const inCooldown = computeNextGoogleFamilyPluginValues(
+      { family_role: 'unjoined', family_joined_at: '' },
+      { role: 'unjoined', cooldownChecked: true, cooldownDetected: true },
+      nowMs,
+    );
+    assert.notEqual(inCooldown.family_joined_at, '');
+
+    const unchecked = computeNextGoogleFamilyPluginValues(
+      prev,
+      { role: 'unjoined', cooldownDetected: false },
+      nowMs,
+    );
+    assert.equal(unchecked.family_joined_at, '2026-12-20 10:00');
+  });
+
+  it('protocol-invite blocks banned accounts upfront when precheckAntigravity is enabled', async () => {
+    const handlers = createStatefulMockHandlers();
+    handlers['accountPool.findGoogleByEmail'] = (params) => {
+      const email = String((params as { email?: string }).email ?? '').trim().toLowerCase();
+      if (email === 'banned@gmail.com') {
+        return {
+          found: true,
+          account: {
+            id: 'acc-banned',
+            email,
+            password: 'pw',
+            status: 'normal',
+            pluginData: { google: { antigravity_status: 'banned' } },
+          },
+        };
+      }
+      return {
+        found: true,
+        account: { id: `acc-${email}`, email, password: 'pw', status: 'normal', pluginData: {} },
+      };
+    };
+
+    await withMockAm(handlers, async () => {
+      const { handleFamilyGroupCreate, handleFamilyGroupProtocolInvite, handleFamilyJoinSettingsSave } = await import(
+        '../src/workbench/families.ts'
+      );
+      handleFamilyJoinSettingsSave({ precheckAntigravity: true });
+      const created = handleFamilyGroupCreate({
+        managerLine: 'mgr@gmail.com',
+        region: 'JP',
+        proxyMode: 'none',
+      }).group as { id: string; region?: string; regionLabel?: string };
+      assert.equal(created.region, 'JP');
+      assert.equal(created.regionLabel, '日本');
+
+      const res = handleFamilyGroupProtocolInvite({
+        groupId: created.id,
+        memberEmails: ['banned@gmail.com'],
+      }) as { sent: string[]; rejected: Record<string, string> };
+      assert.deepEqual(res.sent, []);
+      assert.match(res.rejected['banned@gmail.com'] ?? '', /反重力预检未通过/);
+    });
   });
 });

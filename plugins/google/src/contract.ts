@@ -215,6 +215,7 @@ export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS = 'keepAliveYouTubeAllo
 export const MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS = 'familyMemberAccounts';
 export const MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE = 'familyJoinFailureMode';
 export const MODULE_SETTING_FAMILY_PAYMENT_CARD = 'familyPaymentCard';
+export const MODULE_SETTING_FAMILY_TARGET_REGION = 'familyTargetRegion';
 export const MODULE_SETTING_GEMINI_ROUTE = 'geminiRoute';
 export const MODULE_SETTING_GEMINI_CARDS = 'geminiCards';
 export const MODULE_SETTING_GEMINI_TRIAL_SKU = 'geminiTrialSku';

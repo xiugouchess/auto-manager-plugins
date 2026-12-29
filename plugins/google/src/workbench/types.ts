@@ -3,11 +3,11 @@ export const COLLECTION_FAMILY_GROUPS = 'family_groups';
 export const COLLECTION_WORKSPACE_TEAMS = 'workspace_teams';
 export const COLLECTION_OPERATION_LOGS = 'operation_logs';
 export const COLLECTION_WORKBENCH_SETTINGS = 'workbench_settings';
-export const DOC_KEY_FAMILY_AUTO_MEMBER_PROXY = 'family_auto_member_proxy';
+export const DOC_KEY_FAMILY_JOIN_SETTINGS = 'family_join_settings';
 
-export const FAMILY_AUTO_MEMBER_PROXY_MODE_OFF = 'off';
-export const FAMILY_AUTO_MEMBER_PROXY_MODE_RESIN = 'resin';
-export const FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL = 'manual';
+export const FAMILY_PROXY_SOURCE_OFF = 'off';
+export const FAMILY_PROXY_SOURCE_RESIN = 'resin';
+export const FAMILY_PROXY_SOURCE_MANUAL = 'manual';
 
 export const TOTAL_FAMILY_SLOTS = 6;
 
@@ -36,10 +36,17 @@ export const INTAKE_PUSH_STATUS_QUEUED = 'queued';
 export const INTAKE_PUSH_STATUS_PUSHED = 'pushed';
 export const INTAKE_PUSH_STATUS_FAILED = 'failed';
 
-export interface FamilyAutoMemberProxyConfig {
+export interface FamilyProxySourceConfig {
   mode: string;
   resinResidentialOnly: boolean;
   manualProxy: string;
+}
+
+export interface FamilyJoinSettingsConfig {
+  autoProxy: FamilyProxySourceConfig;
+  regionMismatchMode: string;
+  regionChangeProxy: FamilyProxySourceConfig;
+  precheckAntigravity: boolean;
 }
 
 export interface JobSubmitRequest {
@@ -111,6 +118,8 @@ export interface FamilyGroupDoc {
   familyPlan: string;
   region?: string;
   regionLabel?: string;
+  proxyRegion?: string;
+  proxyRegionLabel?: string;
   playRegion?: string;
   playRegionLabel?: string;
   antigravityStatus?: string;

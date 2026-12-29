@@ -3,8 +3,11 @@ import {
   setAccountPluginData,
   tasksCreateTask,
   tasksUpdateTask,
+  type ProtocolClientHandle,
 } from '@am/compat';
 import {
+  ACCOUNT_ANTIGRAVITY_STATUS_BANNED,
+  ACCOUNT_ANTIGRAVITY_STATUS_FAMILY_MANAGER_BANNED,
   ACCOUNT_ANTIGRAVITY_STATUS_NORMAL,
   ACCOUNT_ANTIGRAVITY_STATUS_NOT_BANNED,
   ACCOUNT_ANTIGRAVITY_STATUS_UNKNOWN,
@@ -28,6 +31,9 @@ import {
   FAMILY_EXECUTION_RANGE_MANAGER,
   FAMILY_EXECUTION_RANGE_MEMBER,
   FAMILY_EXECUTION_RANGE_REMOVE,
+  FAMILY_JOIN_FAILURE_MODE_DELETE_PAYMENTS,
+  FAMILY_JOIN_FAILURE_MODE_OFF,
+  FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY,
   MAX_FAMILY_MEMBER_COUNT,
   MODULE_GOOGLE,
   MODULE_SETTING_CHECK_ANTIGRAVITY_ENABLED,
@@ -35,6 +41,7 @@ import {
   MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE,
   MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS,
   MODULE_SETTING_FAMILY_PAYMENT_CARD,
+  MODULE_SETTING_FAMILY_TARGET_REGION,
   resolveAntigravityBanHistoryUpdate,
   resolveAntigravityCheckStatus,
   WORKFLOW_FAMILY_PROTOCOL,
@@ -48,37 +55,47 @@ import {
   type GoogleAccountRecord,
   type GoogleFamilyStateOptions,
 } from '../runtime.ts';
-import { isGoogleProtocolAuthRequiredError } from '../nodes/protocol_client.ts';
+import {
+  GOOGLE_PROTOCOL_CLOUDFLARE_TRACE_URL,
+  GoogleBatchExecuteError,
+  isGoogleProtocolAuthRequiredError,
+  protocolNavigate,
+} from '../nodes/protocol_client.ts';
+import { parseCloudflareTraceCountry } from '../nodes/family_payments.ts';
 import { protocolCheckAntigravityAppealStatus } from '../nodes/protocol_antigravity_appeal.ts';
 import { ERR_GOOGLE_GMAIL_BANNED } from '../nodes/protocol_family_gmail.ts';
 import {
   acceptFamilyInvitationFromManagerByProtocol,
   createFamilyGroupByProtocol,
+  ERR_GOOGLE_FAMILY_CREATE_REDIRECTED_TO_DETAILS,
+  GOOGLE_BATCH_EXECUTE_FAILED_PRECONDITION,
   inspectFamilyOverview,
   inspectFamilyOverviewAndPlan,
   inviteFamilyEmailsByProtocol,
   isFamilyInviteLimitError,
   protocolInspectGooglePlayRegion,
+  protocolRPCFetchCreateFamilyAuditToken,
   removeOrCancelFamilyMemberByProtocol,
 } from '../nodes/protocol_family_overview.ts';
 import {
   COLLECTION_FAMILY_GROUPS,
   COLLECTION_WORKBENCH_SETTINGS,
-  DOC_KEY_FAMILY_AUTO_MEMBER_PROXY,
-  FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL,
-  FAMILY_AUTO_MEMBER_PROXY_MODE_OFF,
-  FAMILY_AUTO_MEMBER_PROXY_MODE_RESIN,
+  DOC_KEY_FAMILY_JOIN_SETTINGS,
+  FAMILY_PROXY_SOURCE_MANUAL,
+  FAMILY_PROXY_SOURCE_OFF,
+  FAMILY_PROXY_SOURCE_RESIN,
   TOTAL_FAMILY_SLOTS,
   type FamilyActionRequest,
-  type FamilyAutoMemberProxyConfig,
   type FamilyConfirmInviteRequest,
   type FamilyCountryOption,
   type FamilyGroupDoc,
   type FamilyGroupSaveRequest,
   type FamilyGroupStateRequest,
+  type FamilyJoinSettingsConfig,
   type FamilyMemberDoc,
   type FamilyMemberStatusRequest,
   type FamilyMemberUpdateRequest,
+  type FamilyProxySourceConfig,
   type FamilyQueueTaskRequest,
   type FamilyStageMembersRequest,
 } from './types.ts';
@@ -358,6 +375,10 @@ export function normalizeFamilyGroupForView(
   doc.region = normalizeISO2(doc.region ?? '');
   const regionCountry = doc.region ? lookupCountryISO2(doc.region) : undefined;
   doc.regionLabel = regionCountry ? regionCountry.chineseName : '';
+
+  doc.proxyRegion = normalizeISO2(doc.proxyRegion ?? '');
+  const proxyRegionCountry = doc.proxyRegion ? lookupCountryISO2(doc.proxyRegion) : undefined;
+  doc.proxyRegionLabel = proxyRegionCountry ? proxyRegionCountry.chineseName : '';
 
   if (String(doc.playRegion ?? '').trim().toLowerCase() === ACCOUNT_PLAY_REGION_NONE) {
     doc.playRegion = ACCOUNT_PLAY_REGION_NONE;
@@ -659,10 +680,12 @@ function familyGroupCountryOptions(): FamilyCountryOption[] {
   }));
 }
 
-function normalizeFamilyAutoMemberProxyConfig(cfg: Partial<FamilyAutoMemberProxyConfig> | null | undefined): FamilyAutoMemberProxyConfig {
+function normalizeFamilyProxySourceConfig(
+  cfg: Partial<FamilyProxySourceConfig> | null | undefined,
+): FamilyProxySourceConfig {
   let mode = String(cfg?.mode ?? '').trim().toLowerCase();
-  if (mode !== FAMILY_AUTO_MEMBER_PROXY_MODE_RESIN && mode !== FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL) {
-    mode = FAMILY_AUTO_MEMBER_PROXY_MODE_OFF;
+  if (mode !== FAMILY_PROXY_SOURCE_RESIN && mode !== FAMILY_PROXY_SOURCE_MANUAL) {
+    mode = FAMILY_PROXY_SOURCE_OFF;
   }
   return {
     mode,
@@ -671,21 +694,62 @@ function normalizeFamilyAutoMemberProxyConfig(cfg: Partial<FamilyAutoMemberProxy
   };
 }
 
-function loadFamilyAutoMemberProxyConfig(): FamilyAutoMemberProxyConfig {
-  const res = docGet<FamilyAutoMemberProxyConfig>(DOC_KEY_FAMILY_AUTO_MEMBER_PROXY, COLLECTION_WORKBENCH_SETTINGS);
-  if (!res.exists || !res.value) return { mode: FAMILY_AUTO_MEMBER_PROXY_MODE_OFF, resinResidentialOnly: false, manualProxy: '' };
-  return normalizeFamilyAutoMemberProxyConfig(res.value);
+function normalizeRegionMismatchMode(raw: unknown): string {
+  const low = String(raw ?? '').trim().toLowerCase();
+  if (low === FAMILY_JOIN_FAILURE_MODE_DELETE_PAYMENTS) return FAMILY_JOIN_FAILURE_MODE_DELETE_PAYMENTS;
+  if (low === FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY) return FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY;
+  return FAMILY_JOIN_FAILURE_MODE_OFF;
 }
 
-function saveFamilyAutoMemberProxyConfig(cfg: Partial<FamilyAutoMemberProxyConfig>): FamilyAutoMemberProxyConfig {
-  const normalized = normalizeFamilyAutoMemberProxyConfig(cfg);
-  if (normalized.mode === FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL && !normalized.manualProxy) {
-    throw new Error('手动代理模式下请填写代理地址');
+function defaultFamilyJoinSettingsConfig(): FamilyJoinSettingsConfig {
+  return {
+    autoProxy: { mode: FAMILY_PROXY_SOURCE_OFF, resinResidentialOnly: false, manualProxy: '' },
+    regionMismatchMode: FAMILY_JOIN_FAILURE_MODE_OFF,
+    regionChangeProxy: { mode: FAMILY_PROXY_SOURCE_OFF, resinResidentialOnly: false, manualProxy: '' },
+    precheckAntigravity: false,
+  };
+}
+
+function normalizeFamilyJoinSettingsConfig(
+  cfg: Partial<FamilyJoinSettingsConfig> | null | undefined,
+): FamilyJoinSettingsConfig {
+  if (!cfg || typeof cfg !== 'object') {
+    return defaultFamilyJoinSettingsConfig();
   }
-  if (normalized.manualProxy) {
-    validateProxyAddress(normalized.manualProxy);
+  return {
+    autoProxy: normalizeFamilyProxySourceConfig(cfg.autoProxy),
+    regionMismatchMode: normalizeRegionMismatchMode(cfg.regionMismatchMode),
+    regionChangeProxy: normalizeFamilyProxySourceConfig(cfg.regionChangeProxy),
+    precheckAntigravity: Boolean(cfg.precheckAntigravity),
+  };
+}
+
+function loadFamilyJoinSettingsConfig(): FamilyJoinSettingsConfig {
+  const res = docGet<FamilyJoinSettingsConfig>(DOC_KEY_FAMILY_JOIN_SETTINGS, COLLECTION_WORKBENCH_SETTINGS);
+  if (!res.exists || !res.value) {
+    return defaultFamilyJoinSettingsConfig();
   }
-  docPut(DOC_KEY_FAMILY_AUTO_MEMBER_PROXY, normalized, COLLECTION_WORKBENCH_SETTINGS);
+  return normalizeFamilyJoinSettingsConfig(res.value);
+}
+
+function validateFamilyProxySourceConfig(cfg: FamilyProxySourceConfig, label: string): void {
+  if (cfg.mode === FAMILY_PROXY_SOURCE_MANUAL && !cfg.manualProxy) {
+    throw new Error(`${label}为手动模式时请填写代理地址`);
+  }
+  if (cfg.manualProxy) {
+    validateProxyAddress(cfg.manualProxy);
+  }
+}
+
+function saveFamilyJoinSettingsConfig(cfg: Partial<FamilyJoinSettingsConfig>): FamilyJoinSettingsConfig {
+  const normalized = normalizeFamilyJoinSettingsConfig(cfg);
+  validateFamilyProxySourceConfig(normalized.autoProxy, '自动子号代理');
+  if (normalized.regionMismatchMode !== FAMILY_JOIN_FAILURE_MODE_OFF) {
+    validateFamilyProxySourceConfig(normalized.regionChangeProxy, '地区改区代理');
+  } else if (normalized.regionChangeProxy.manualProxy) {
+    validateProxyAddress(normalized.regionChangeProxy.manualProxy);
+  }
+  docPut(DOC_KEY_FAMILY_JOIN_SETTINGS, normalized, COLLECTION_WORKBENCH_SETTINGS);
   return normalized;
 }
 
@@ -713,37 +777,52 @@ export function setManagerCookieExpired(groupId: string, expired: boolean): void
   }
 }
 
+function probeProtocolClientCountryISO2(
+  client: ProtocolClientHandle,
+  proxyBinding?: Record<string, unknown> | null,
+): string {
+  const bound = normalizeISO2(String(proxyBinding?.countryCode ?? proxyBinding?.country ?? '').trim());
+  if (bound) return bound;
+  try {
+    const resp = protocolNavigate(client, GOOGLE_PROTOCOL_CLOUDFLARE_TRACE_URL);
+    if (resp.status === 200) {
+      const loc = parseCloudflareTraceCountry(resp.text());
+      if (loc) return loc;
+    }
+  } catch {
+    // non-fatal country probe
+  }
+  return '';
+}
+
 function resolveFamilyGroupRegionCode(doc: FamilyGroupDoc): string {
-  let hasExplicitNoPlay = false;
+  const manual = normalizeISO2(doc.region ?? '');
+  if (manual) return manual;
+  const proxyCountry = normalizeISO2(doc.proxyRegion ?? '');
+  if (proxyCountry) return proxyCountry;
+  const docPlay = normalizeISO2(doc.playRegion ?? '');
+  if (docPlay) return docPlay;
   if (String(doc.managerEmail ?? '').trim()) {
     try {
       const mgr = lookupGoogleAccount(doc.managerEmail);
       const rawPlay = String(mgr?.pluginData?.[MODULE_GOOGLE]?.[ACCOUNT_FIELD_PLAY_REGION] ?? '').trim();
-      if (rawPlay) {
-        if (rawPlay.toLowerCase() === ACCOUNT_PLAY_REGION_NONE) {
-          hasExplicitNoPlay = true;
-        } else {
-          const code = normalizeISO2(rawPlay);
-          if (code) return code;
-        }
+      if (rawPlay && rawPlay.toLowerCase() !== ACCOUNT_PLAY_REGION_NONE) {
+        const code = normalizeISO2(rawPlay);
+        if (code) return code;
       }
     } catch {
       // ignore
     }
   }
-  if (!hasExplicitNoPlay) {
-    const code = normalizeISO2(doc.playRegion ?? '');
-    if (code) return code;
-  }
-  return normalizeISO2(doc.region ?? '');
+  return '';
 }
 
-function buildFamilyAutoMemberProxy(
+function buildFamilyProxyFromSource(
   doc: FamilyGroupDoc,
-  cfgInput: FamilyAutoMemberProxyConfig,
+  cfgInput: FamilyProxySourceConfig,
 ): { spec: WorkbenchProtocolProxySpec; taskProxy: WorkbenchProxyConfig; label: string; ok: boolean } {
-  const cfg = normalizeFamilyAutoMemberProxyConfig(cfgInput);
-  if (cfg.mode === FAMILY_AUTO_MEMBER_PROXY_MODE_RESIN) {
+  const cfg = normalizeFamilyProxySourceConfig(cfgInput);
+  if (cfg.mode === FAMILY_PROXY_SOURCE_RESIN) {
     const countryCode = resolveFamilyGroupRegionCode(doc);
     const parts = ['Resin'];
     if (countryCode) parts.push(countryCode);
@@ -765,7 +844,7 @@ function buildFamilyAutoMemberProxy(
       ok: true,
     };
   }
-  if (cfg.mode === FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL && cfg.manualProxy) {
+  if (cfg.mode === FAMILY_PROXY_SOURCE_MANUAL && cfg.manualProxy) {
     return {
       spec: { mode: 'manual', manualProxy: cfg.manualProxy },
       taskProxy: {
@@ -784,6 +863,68 @@ function buildFamilyAutoMemberProxy(
     label: '',
     ok: false,
   };
+}
+
+export function tryRefreshAccountFamilyCooldown(
+  emailRaw: string,
+  proxyModeRaw: string,
+  proxyLineRaw: string,
+  fallbackExitGroup = '',
+): boolean {
+  const email = String(emailRaw ?? '').trim().toLowerCase();
+  if (!email) return false;
+  let proxyMode = String(proxyModeRaw ?? '').trim().toLowerCase();
+  let proxyLine = String(proxyLineRaw ?? '').trim();
+  if (!proxyMode && proxyLine) proxyMode = 'manual';
+  if (proxyMode !== 'manual') proxyLine = '';
+
+  let acquired: ReturnType<typeof acquireProtocolClientForEmail>;
+  try {
+    acquired = acquireProtocolClientForEmail(email, proxyMode, proxyLine);
+  } catch {
+    return false;
+  }
+
+  let opErr: unknown;
+  try {
+    const snap = inspectFamilyOverview(acquired.client, email, false);
+    let role = snap.role;
+    let familyGroup = role === ACCOUNT_FAMILY_ROLE_UNJOINED ? '' : snap.managerEmail || (role === ACCOUNT_FAMILY_ROLE_MANAGER ? email : '');
+    let cooldownDetected = false;
+    let cooldownChecked = false;
+    if (role === ACCOUNT_FAMILY_ROLE_UNJOINED) {
+      try {
+        protocolRPCFetchCreateFamilyAuditToken(acquired.client);
+        cooldownChecked = true;
+      } catch (err) {
+        if (err === ERR_GOOGLE_FAMILY_CREATE_REDIRECTED_TO_DETAILS) {
+          role = ACCOUNT_FAMILY_ROLE_MEMBER;
+        } else if (
+          err instanceof GoogleBatchExecuteError &&
+          err.statusCode === GOOGLE_BATCH_EXECUTE_FAILED_PRECONDITION
+        ) {
+          cooldownDetected = true;
+          cooldownChecked = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+    updateAccountFamilyPluginData(email, {
+      role,
+      familyGroup,
+      plan: role === ACCOUNT_FAMILY_ROLE_UNJOINED ? ACCOUNT_FAMILY_PLAN_NONE : undefined,
+      cooldownDetected,
+      cooldownChecked,
+      fallbackExitGroup,
+    });
+    return true;
+  } catch (err) {
+    opErr = err;
+    return false;
+  } finally {
+    acquired.cleanup(opErr);
+  }
 }
 
 function refreshFamilyGroupDocLocked(
@@ -816,7 +957,9 @@ function refreshFamilyGroupDocLocked(
   try {
     const snap = inspectFamilyOverviewAndPlan(acquired.client, initial.managerEmail);
     let playRegionResult = '';
+    let proxyRegionResult = '';
     if (snap.role === ACCOUNT_FAMILY_ROLE_MANAGER) {
+      proxyRegionResult = probeProtocolClientCountryISO2(acquired.client, acquired.proxyBinding);
       try {
         const play = protocolInspectGooglePlayRegion(acquired.client);
         playRegionResult = play.hasProfile && play.iso2 ? play.iso2 : ACCOUNT_PLAY_REGION_NONE;
@@ -840,6 +983,9 @@ function refreshFamilyGroupDocLocked(
       cur.lastRefreshedAt = now;
       if (cur.status === 'created' && playRegionResult) {
         cur.playRegion = playRegionResult;
+      }
+      if (cur.status === 'created' && proxyRegionResult) {
+        cur.proxyRegion = proxyRegionResult;
       }
 
       const prevByEmail = new Map<string, FamilyMemberDoc>();
@@ -983,26 +1129,38 @@ export function handleFamilyGroupsList(): Record<string, unknown> {
   });
   return {
     items,
-    autoMemberProxy: loadFamilyAutoMemberProxyConfig(),
+    joinSettings: loadFamilyJoinSettingsConfig(),
     busyAccounts: busyAccountEmails(runningByEmail),
     countryOptions: familyGroupCountryOptions(),
   };
 }
 
-export function handleFamilyAutoMemberProxyGet(): Record<string, unknown> {
-  return { config: loadFamilyAutoMemberProxyConfig() };
+export function handleFamilyJoinSettingsGet(): Record<string, unknown> {
+  return { config: loadFamilyJoinSettingsConfig() };
 }
 
-export function handleFamilyAutoMemberProxySave(payload: unknown): Record<string, unknown> {
-  const req = parsePayload<Partial<FamilyAutoMemberProxyConfig>>(payload);
-  const saved = saveFamilyAutoMemberProxyConfig(req);
-  let summary = '关闭自动子号代理';
-  if (saved.mode === FAMILY_AUTO_MEMBER_PROXY_MODE_RESIN) {
-    summary = saved.resinResidentialOnly ? '开启自动子号代理（Resin · 仅家宽）' : '开启自动子号代理（Resin）';
-  } else if (saved.mode === FAMILY_AUTO_MEMBER_PROXY_MODE_MANUAL) {
-    summary = '开启自动子号代理（手动填写）';
+export function handleFamilyJoinSettingsSave(payload: unknown): Record<string, unknown> {
+  const req = parsePayload<Partial<FamilyJoinSettingsConfig>>(payload);
+  const saved = saveFamilyJoinSettingsConfig(req);
+  const parts: string[] = [];
+  if (saved.autoProxy.mode === FAMILY_PROXY_SOURCE_RESIN) {
+    parts.push(saved.autoProxy.resinResidentialOnly ? '自动代理:Resin家宽' : '自动代理:Resin');
+  } else if (saved.autoProxy.mode === FAMILY_PROXY_SOURCE_MANUAL) {
+    parts.push('自动代理:手动');
+  } else {
+    parts.push('自动代理:关闭');
   }
-  recordOperationLog('family-groups/auto-member-proxy/save', 'family-groups', summary, 'ok', '', '');
+  if (saved.regionMismatchMode === FAMILY_JOIN_FAILURE_MODE_DELETE_PAYMENTS) {
+    parts.push('地区不符:删付款资料');
+  } else if (saved.regionMismatchMode === FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY) {
+    parts.push('地区不符:切换Play国家');
+  } else {
+    parts.push('地区不符:关闭');
+  }
+  if (saved.precheckAntigravity) {
+    parts.push('发邀前查反重力:开启');
+  }
+  recordOperationLog('family-groups/join-settings/save', 'family-groups', `保存家庭加入设置（${parts.join('，')}）`, 'ok', '', '');
   return { config: saved };
 }
 
@@ -1347,8 +1505,10 @@ export function handleFamilyGroupProtocolCreate(payload: unknown): Record<string
       throw err;
     }
     let opErr: unknown;
+    let proxyRegionResult = '';
     try {
       createFamilyGroupByProtocol(acquired.client);
+      proxyRegionResult = probeProtocolClientCountryISO2(acquired.client, acquired.proxyBinding);
     } catch (err) {
       opErr = err;
       if (isGoogleProtocolAuthRequiredError(err)) {
@@ -1369,6 +1529,7 @@ export function handleFamilyGroupProtocolCreate(payload: unknown): Record<string
     const updated = mutateFamilyGroupDoc(doc.id, (cur) => {
       cur.status = 'created';
       cur.managerCookieExpired = false;
+      if (proxyRegionResult) cur.proxyRegion = proxyRegionResult;
     });
     recordOperationLog('family-groups/protocol-create', updated.managerEmail, '协议创建家庭组', 'ok', '', '');
     return { group: presentFamilyGroup(updated) };
@@ -1447,8 +1608,11 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
       if (line.trim()) validateProxyAddress(line);
     }
 
+    const joinSettings = loadFamilyJoinSettingsConfig();
+    const autoProxyForPrecheck = buildFamilyProxyFromSource(doc, joinSettings.autoProxy);
     const preRejected: Record<string, string> = {};
     const allowedEmails: string[] = [];
+    const precheckedAgStatus: Record<string, string> = {};
     const now = nowUnixMs();
     for (const em of emails) {
       const st = existingStatusByEmail[em];
@@ -1460,8 +1624,9 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
         preRejected[em] = '该账号已有待接受邀请，无需重复邀请';
         continue;
       }
+      let acct: GoogleAccountRecord | null = null;
       try {
-        const acct = lookupGoogleAccount(em);
+        acct = lookupGoogleAccount(em);
         if (acct && acct.id) {
           const block = googleFamilyInviteBlockReason(acct.pluginData ?? {}, now);
           if (block.blocked) {
@@ -1472,11 +1637,92 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
       } catch {
         // ignore lookup failure
       }
+      if (joinSettings.precheckAntigravity) {
+        const currentStatus = String(acct?.pluginData?.[MODULE_GOOGLE]?.[ACCOUNT_FIELD_ANTIGRAVITY_STATUS] ?? '').trim();
+        if (
+          currentStatus === ACCOUNT_ANTIGRAVITY_STATUS_BANNED ||
+          currentStatus === ACCOUNT_ANTIGRAVITY_STATUS_FAMILY_MANAGER_BANNED
+        ) {
+          preRejected[em] = `反重力预检未通过（${antigravityStatusLabel(currentStatus)}），已拦截发邀`;
+          continue;
+        }
+        const savedMember = doc.members.find((m) => m.email.trim().toLowerCase() === em);
+        let memProxySpec: WorkbenchProtocolProxySpec;
+        const explicitManual = proxyByEmail[em] ?? '';
+        if (explicitManual) {
+          memProxySpec = { mode: 'manual', manualProxy: explicitManual };
+        } else if (savedMember && (savedMember.proxyMode?.trim() || savedMember.proxyLine?.trim())) {
+          const mMode = (savedMember.proxyMode ?? '').trim().toLowerCase() || (savedMember.proxyLine?.trim() ? 'manual' : 'none');
+          memProxySpec = { mode: mMode, manualProxy: mMode === 'manual' ? (savedMember.proxyLine ?? '').trim() : '' };
+        } else if (proxyMode && proxyMode !== 'none') {
+          memProxySpec = { mode: proxyMode, manualProxy: proxyLine };
+        } else if (autoProxyForPrecheck.ok) {
+          memProxySpec = autoProxyForPrecheck.spec;
+        } else {
+          memProxySpec = { mode: 'none', manualProxy: '' };
+        }
+
+        let precheckAcquired: ReturnType<typeof acquireProtocolClientWithProxy>;
+        try {
+          precheckAcquired = acquireProtocolClientWithProxy(em, memProxySpec);
+        } catch (err) {
+          preRejected[em] = `反重力预检失败（${errorMessage(err)}），已拦截发邀`;
+          continue;
+        }
+        let precheckErr: unknown;
+        let agRes: ReturnType<typeof protocolCheckAntigravityAppealStatus> | null = null;
+        try {
+          agRes = protocolCheckAntigravityAppealStatus(precheckAcquired.client);
+        } catch (err) {
+          precheckErr = err;
+        } finally {
+          precheckAcquired.cleanup(precheckErr);
+        }
+        if (precheckErr || !agRes) {
+          preRejected[em] = `反重力预检失败（${errorMessage(precheckErr)}），已拦截发邀`;
+          continue;
+        }
+        const [newStatus, changed] = resolveAntigravityCheckStatus(
+          currentStatus,
+          agRes.banned,
+          Boolean(agRes.familyManagerRestricted),
+        );
+        precheckedAgStatus[em] = newStatus;
+        if (acct && acct.id) {
+          const updates: Record<string, string> = {};
+          if (changed) updates[ACCOUNT_FIELD_ANTIGRAVITY_STATUS] = newStatus;
+          const prevCount = String(acct.pluginData?.[MODULE_GOOGLE]?.[ACCOUNT_FIELD_ANTIGRAVITY_BAN_COUNT] ?? '').trim();
+          const prevBannedAt = String(acct.pluginData?.[MODULE_GOOGLE]?.[ACCOUNT_FIELD_ANTIGRAVITY_BANNED_AT] ?? '').trim();
+          const { nextCount, nextBannedAt, changed: banChanged } = resolveAntigravityBanHistoryUpdate(
+            currentStatus,
+            newStatus,
+            prevCount,
+            prevBannedAt,
+            formatYYYYMMDDHHMM(nowUnixMs()),
+          );
+          if (banChanged) {
+            updates[ACCOUNT_FIELD_ANTIGRAVITY_BAN_COUNT] = nextCount;
+            updates[ACCOUNT_FIELD_ANTIGRAVITY_BANNED_AT] = nextBannedAt;
+          }
+          if (Object.keys(updates).length > 0) {
+            setAccountPluginData({ pool: POOL.GOOGLE, id: acct.id }, MODULE_GOOGLE, updates);
+          }
+        }
+        if (agRes.banned || agRes.familyManagerRestricted) {
+          preRejected[em] = `反重力预检异常（${antigravityStatusLabel(newStatus)}，state=${agRes.state}），已拦截发邀`;
+          continue;
+        }
+      }
       allowedEmails.push(em);
     }
 
     if (allowedEmails.length === 0) {
       doc = mutateFamilyGroupDoc(doc.id, (cur) => {
+        for (const [em, st] of Object.entries(precheckedAgStatus)) {
+          for (const m of cur.members) {
+            if (m.email.trim().toLowerCase() === em) m.antigravityStatus = st;
+          }
+        }
         for (const [em, reason] of Object.entries(preRejected)) {
           setMemberErrorInGroup(cur, em, reason);
         }
@@ -1508,6 +1754,7 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
     }
 
     let createdGroup = false;
+    let proxyRegionResult = '';
     let opErr: unknown;
     try {
       if (doc.status.trim().toLowerCase() !== 'created') {
@@ -1523,8 +1770,10 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
             recordJoinNow: true,
           });
           createdGroup = true;
+          proxyRegionResult = probeProtocolClientCountryISO2(acquired.client, acquired.proxyBinding);
         } else if (snap.role === ACCOUNT_FAMILY_ROLE_MANAGER) {
           createdGroup = true;
+          proxyRegionResult = probeProtocolClientCountryISO2(acquired.client, acquired.proxyBinding);
         }
       }
       const res = inviteFamilyEmailsByProtocol(acquired.client, allowedEmails);
@@ -1534,11 +1783,24 @@ export function handleFamilyGroupProtocolInvite(payload: unknown): Record<string
 
       doc = mutateFamilyGroupDoc(doc.id, (cur) => {
         if (createdGroup) cur.status = 'created';
+        if (proxyRegionResult) cur.proxyRegion = proxyRegionResult;
+        for (const [em, st] of Object.entries(precheckedAgStatus)) {
+          for (const m of cur.members) {
+            if (m.email.trim().toLowerCase() === em) m.antigravityStatus = st;
+          }
+        }
         for (const em of sent) {
           upsertMemberInGroup(cur, em, 'invitation', 'invited', '', '', '');
           setMemberErrorInGroup(cur, em, '');
           const mp = proxyByEmail[em.trim().toLowerCase()];
           if (mp) setMemberProxyInGroup(cur, em, 'manual', mp);
+          if (precheckedAgStatus[em.trim().toLowerCase()]) {
+            for (const m of cur.members) {
+              if (m.email.trim().toLowerCase() === em.trim().toLowerCase()) {
+                m.antigravityStatus = precheckedAgStatus[em.trim().toLowerCase()];
+              }
+            }
+          }
         }
         for (const [em, reason] of Object.entries(rejected)) {
           setMemberErrorInGroup(cur, em, reason);
@@ -1725,6 +1987,9 @@ export function handleFamilyGroupProtocolRemove(payload: unknown): Record<string
         plan: ACCOUNT_FAMILY_PLAN_UNKNOWN,
         fallbackExitGroup: updated.managerEmail,
       });
+      const memberProxyMode = String(targetMember?.proxyMode ?? '').trim() || proxyMode;
+      const memberProxyLine = String(targetMember?.proxyLine ?? '').trim() || proxyLine;
+      tryRefreshAccountFamilyCooldown(targetEmail, memberProxyMode, memberProxyLine, updated.managerEmail);
     }
     recordOperationLog('family-groups/protocol-remove', updated.managerEmail, '协议移除成员/撤回邀请', 'ok', '', '');
     return { group: presentFamilyGroup(updated) };
@@ -1786,161 +2051,342 @@ export function handleFamilyGroupConfirmInvite(payload: unknown): Record<string,
       effModeLower !== '' && effModeLower !== 'none' && (effModeLower !== 'manual' || effProxyLine.trim() !== '');
     checkWorkbenchProxySelection(effModeLower, effProxyLine);
 
-    const autoProxyCfg = loadFamilyAutoMemberProxyConfig();
-    const autoProxy = buildFamilyAutoMemberProxy(doc, autoProxyCfg);
-    const attempts: Array<{ spec: WorkbenchProtocolProxySpec; usedAutoProxy: boolean }> = [];
-    if (hasMemberProxy) {
-      attempts.push({ spec: { mode: effProxyMode, manualProxy: effProxyLine }, usedAutoProxy: false });
-      if (autoProxy.ok) attempts.push({ spec: autoProxy.spec, usedAutoProxy: true });
-    } else if (autoProxy.ok) {
-      attempts.push({ spec: autoProxy.spec, usedAutoProxy: true });
-    } else {
-      attempts.push({ spec: { mode: 'none', manualProxy: '' }, usedAutoProxy: false });
-    }
+    const joinSettings = loadFamilyJoinSettingsConfig();
+    const familyRegion = resolveFamilyGroupRegionCode(doc);
+    const autoProxy = buildFamilyProxyFromSource(doc, joinSettings.autoProxy);
+    const regionChangeProxy = buildFamilyProxyFromSource(doc, joinSettings.regionChangeProxy);
 
-    let lastRejectReason = '';
-    let lastAutoProxyErr: Error | null = null;
-    for (let idx = 0; idx < attempts.length; idx++) {
-      const attempt = attempts[idx];
-      const hasNext = idx + 1 < attempts.length;
-      let acquired: ReturnType<typeof acquireProtocolClientWithProxy>;
+    const readCachedPlayRegion = (): string => {
       try {
-        acquired = acquireProtocolClientWithProxy(email, attempt.spec);
+        const acct = lookupGoogleAccount(email);
+        const raw = String(acct?.pluginData?.[MODULE_GOOGLE]?.[ACCOUNT_FIELD_PLAY_REGION] ?? '').trim();
+        if (!raw || raw.toLowerCase() === 'unknown') return '';
+        if (raw.toLowerCase() === ACCOUNT_PLAY_REGION_NONE) return ACCOUNT_PLAY_REGION_NONE;
+        return normalizeISO2(raw);
+      } catch {
+        return '';
+      }
+    };
+
+    const saveProbedPlayRegion = (val: string): void => {
+      if (!val) return;
+      try {
+        const acct = lookupGoogleAccount(email);
+        if (acct && acct.id) {
+          setAccountPluginData({ pool: POOL.GOOGLE, id: acct.id }, MODULE_GOOGLE, {
+            [ACCOUNT_FIELD_PLAY_REGION]: val,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    let memberPlayRegion = readCachedPlayRegion();
+    let playRegionFreshlyProbed = false;
+    let initialMemberProxyCountry = '';
+    let authOrCredBroken = false;
+    let initialSpec: WorkbenchProtocolProxySpec = hasMemberProxy
+      ? { mode: effProxyMode, manualProxy: effProxyLine }
+      : autoProxy.ok
+        ? autoProxy.spec
+        : { mode: 'none', manualProxy: '' };
+    let initialUsedAutoProxy = !hasMemberProxy && autoProxy.ok;
+
+    // Probe sub-account Play region locally when unknown (or verify live if cached region mismatches familyRegion).
+    const needInitialPlayProbe =
+      !memberPlayRegion ||
+      (Boolean(familyRegion) &&
+        memberPlayRegion !== ACCOUNT_PLAY_REGION_NONE &&
+        memberPlayRegion !== familyRegion);
+
+    let reusedClient: ReturnType<typeof acquireProtocolClientWithProxy> | null = null;
+    if (needInitialPlayProbe) {
+      try {
+        const probeAcquired = acquireProtocolClientWithProxy(email, initialSpec);
+        let probeErr: unknown;
+        try {
+          const play = protocolInspectGooglePlayRegion(probeAcquired.client);
+          memberPlayRegion = play.hasProfile && play.iso2 ? normalizeISO2(play.iso2) : ACCOUNT_PLAY_REGION_NONE;
+          playRegionFreshlyProbed = true;
+          saveProbedPlayRegion(memberPlayRegion);
+          if (hasMemberProxy && memberPlayRegion === ACCOUNT_PLAY_REGION_NONE && familyRegion && autoProxy.ok) {
+            initialMemberProxyCountry = probeProtocolClientCountryISO2(
+              probeAcquired.client,
+              probeAcquired.proxyBinding,
+            );
+          }
+          reusedClient = probeAcquired;
+        } catch (err) {
+          probeErr = err;
+          probeAcquired.cleanup(err);
+          if (isAuthErrorLike(err) || isCredentialsRequiredErrorLike(err)) {
+            authOrCredBroken = true;
+          }
+        }
+        void probeErr;
       } catch (err) {
         if (err instanceof Error && err.message.includes('正在被其他任务使用')) {
           throw err;
         }
         if (isAuthErrorLike(err) || isCredentialsRequiredErrorLike(err)) {
-          break;
+          authOrCredBroken = true;
         }
-        if (hasNext) continue;
-        if (attempt.usedAutoProxy) lastAutoProxyErr = err instanceof Error ? err : new Error(String(err));
-        break;
       }
-
-      let acceptErr: unknown;
-      let res: { joined: boolean; rejected: boolean; rejectReason: string } | null = null;
-      try {
-        res = acceptFamilyInvitationFromManagerByProtocol(
-          acquired.client,
-          doc.managerEmail,
-          email,
-          req.inviteLink ?? '',
-        );
-      } catch (err) {
-        acceptErr = err;
-      } finally {
-        acquired.cleanup(acceptErr);
-      }
-
-      if (!acceptErr && res && res.joined) {
-        doc = mutateFamilyGroupDoc(doc.id, (cur) => {
-          upsertMemberInGroup(cur, email, 'member', 'joined', req.inviteLink ?? '', '', '');
-          setMemberErrorInGroup(cur, email, '');
-        });
-        updateAccountFamilyPluginData(email, {
-          role: ACCOUNT_FAMILY_ROLE_MEMBER,
-          familyGroup: doc.managerEmail,
-          plan: doc.familyPlan,
-          recordJoinNow: true,
-        });
-        const logSummary = attempt.usedAutoProxy
-          ? `子号使用自动子号代理（${autoProxy.label}）协议直接确认加入家庭组`
-          : '子号协议直接确认加入家庭组';
-        recordOperationLog('family-groups/confirm-invite', email, logSummary, 'ok', '', '');
-        return {
-          group: presentFamilyGroup(doc),
-          joined: true,
-          acceptedViaProtocol: true,
-          usedAutoProxy: attempt.usedAutoProxy,
-        };
-      }
-
-      if (acceptErr === ERR_GOOGLE_GMAIL_BANNED) {
-        try {
-          const acct = lookupGoogleAccount(email);
-          if (acct && acct.id) {
-            setAccountPluginData({ pool: POOL.GOOGLE, id: acct.id }, MODULE_GOOGLE, {
-              [ACCOUNT_FIELD_GMAIL_STATUS]: ACCOUNT_GMAIL_STATUS_BANNED,
-            });
-          }
-        } catch {
-          // ignore
-        }
-        mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, errorMessage(acceptErr)));
-        throw new Error(`接受邀请失败: ${errorMessage(acceptErr)}`);
-      }
-      if (isGoogleProtocolAuthRequiredError(acceptErr)) break;
-      if (res && res.rejected) {
-        lastRejectReason = res.rejectReason;
-        if (hasNext) continue;
-        mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, res.rejectReason));
-        throw new Error(`接受邀请失败: ${res.rejectReason}`);
-      }
-      if (acceptErr && hasNext) continue;
     }
 
-    if (lastRejectReason) {
-      const combined = lastAutoProxyErr
-        ? `${lastRejectReason}（自动子号代理重试失败: ${lastAutoProxyErr.message}）`
-        : lastRejectReason;
-      mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, combined));
-      throw new Error(`接受邀请失败: ${combined}`);
-    }
-    if (lastAutoProxyErr) {
-      mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, lastAutoProxyErr!.message));
-      throw new Error(`接受邀请失败: ${lastAutoProxyErr.message}`);
-    }
-
-    const subAcct = lookupGoogleAccount(email);
-    if (!subAcct || !String(subAcct.password ?? '').trim()) {
-      throw workbenchActionError(
-        'CREDENTIALS_REQUIRED',
-        `子号 ${email} 尚未保存密码信息，请补充完整账号信息（邮箱----密码----2FA）`,
-        { email },
-      );
-    }
-
-    const groupId = ensureWorkbenchGroup();
-    const proxyCfg = hasMemberProxy
-      ? resolveWorkbenchProxyConfig(effProxyMode, effProxyLine, '', '', '')
-      : autoProxy.ok
-        ? autoProxy.taskProxy
-        : resolveWorkbenchProxyConfig('none', '', '', '', '');
-
-    const cfg = taskConfigWithSections({
-      workflow: WORKFLOW_FAMILY_PROTOCOL,
-      executionRange: FAMILY_EXECUTION_RANGE_MEMBER,
-      module: {
-        [MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS]: [email],
-      },
-      account: {
-        source: 'manual',
-        manualAccounts: [doc.managerEmail],
-      },
-      proxy: proxyCfg,
-    });
-
-    const t = tasksCreateTask({
-      groupId,
-      name: `家庭确认邀请 · ${email}`,
-      moduleId: MODULE_GOOGLE,
-      config: cfg,
-    }) as unknown as StoredTaskRecord;
-    const started = am.tasks.startTask({ id: t.id, options: { runCount: 1, concurrency: 1 } }) as StoredTaskRecord;
-    const sessionId = latestTaskSessionID(started.id);
-    doc = mutateFamilyGroupDoc(doc.id, (cur) => {
-      upsertMemberInGroup(cur, email, 'invitation', 'invited', req.inviteLink ?? '', started.id, sessionId);
-      setMemberErrorInGroup(cur, email, '');
-    });
-    recordOperationLog('family-groups/confirm-invite', email, '子号确认邀请已转后台任务', 'ok', started.id, sessionId);
-    return {
-      group: presentFamilyGroup(doc),
-      joined: false,
-      acceptedViaProtocol: false,
-      taskId: started.id,
-      sessionId,
+    const releaseReusedClient = (opErr?: unknown) => {
+      if (!reusedClient) return;
+      const c = reusedClient;
+      reusedClient = null;
+      c.cleanup(opErr);
     };
+
+    const startMemberJoinTask = (
+      failureMode: string,
+      proxyCfg: WorkbenchProxyConfig,
+      taskName: string,
+      logSummary: string,
+      regionChangeTriggered: boolean,
+    ): Record<string, unknown> => {
+      const subAcct = lookupGoogleAccount(email);
+      if (!subAcct || !String(subAcct.password ?? '').trim()) {
+        throw workbenchActionError(
+          'CREDENTIALS_REQUIRED',
+          `子号 ${email} 尚未保存密码信息，请补充完整账号信息（邮箱----密码----2FA）`,
+          { email },
+        );
+      }
+      const groupId = ensureWorkbenchGroup();
+      const moduleCfg: Record<string, unknown> = {
+        [MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS]: [email],
+        [MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE]: failureMode,
+      };
+      if (doc.cardLine?.trim()) {
+        moduleCfg[MODULE_SETTING_FAMILY_PAYMENT_CARD] = doc.cardLine.trim();
+      }
+      if (familyRegion) {
+        moduleCfg[MODULE_SETTING_FAMILY_TARGET_REGION] = familyRegion;
+      }
+      const cfg = taskConfigWithSections({
+        workflow: WORKFLOW_FAMILY_PROTOCOL,
+        executionRange: FAMILY_EXECUTION_RANGE_MEMBER,
+        module: moduleCfg,
+        account: {
+          source: 'manual',
+          manualAccounts: [doc.managerEmail],
+        },
+        proxy: proxyCfg,
+      });
+
+      const t = tasksCreateTask({
+        groupId,
+        name: taskName,
+        moduleId: MODULE_GOOGLE,
+        config: cfg,
+      }) as unknown as StoredTaskRecord;
+      const started = am.tasks.startTask({ id: t.id, options: { runCount: 1, concurrency: 1 } }) as StoredTaskRecord;
+      const sessionId = latestTaskSessionID(started.id);
+      doc = mutateFamilyGroupDoc(doc.id, (cur) => {
+        upsertMemberInGroup(cur, email, 'invitation', 'invited', req.inviteLink ?? '', started.id, sessionId);
+        setMemberErrorInGroup(cur, email, '');
+      });
+      recordOperationLog('family-groups/confirm-invite', email, logSummary, 'ok', started.id, sessionId);
+      return {
+        group: presentFamilyGroup(doc),
+        joined: false,
+        acceptedViaProtocol: false,
+        regionChangeTriggered,
+        taskId: started.id,
+        sessionId,
+      };
+    };
+
+    try {
+      // Explicit region mismatch: member has a Play country different from family group's country.
+      if (
+        !authOrCredBroken &&
+        familyRegion &&
+        memberPlayRegion &&
+        memberPlayRegion !== ACCOUNT_PLAY_REGION_NONE &&
+        memberPlayRegion !== familyRegion
+      ) {
+        releaseReusedClient();
+        if (joinSettings.regionMismatchMode !== FAMILY_JOIN_FAILURE_MODE_OFF) {
+          const regionTaskProxy = regionChangeProxy.ok
+            ? regionChangeProxy.taskProxy
+            : autoProxy.ok
+              ? autoProxy.taskProxy
+              : hasMemberProxy
+                ? resolveWorkbenchProxyConfig(effProxyMode, effProxyLine, '', '', '')
+                : resolveWorkbenchProxyConfig('none', '', '', '', '');
+          return startMemberJoinTask(
+            joinSettings.regionMismatchMode,
+            regionTaskProxy,
+            `家庭改区加入 · ${email}`,
+            `子号 Play 地区（${memberPlayRegion}）与家庭组地区（${familyRegion}）不一致，已启动自动改地区并加入任务`,
+            true,
+          );
+        }
+        const mismatchMsg = `子号 Play 地区（${memberPlayRegion}）与家庭组地区（${familyRegion}）不一致，请在「加入设置」开启「地区不符自动改地区」`;
+        mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, mismatchMsg));
+        throw new Error(`接受邀请失败: ${mismatchMsg}`);
+      }
+
+      const attempts: Array<{ spec: WorkbenchProtocolProxySpec; usedAutoProxy: boolean; canReuseInitial: boolean }> = [];
+      if (!authOrCredBroken) {
+        if (!hasMemberProxy) {
+          attempts.push({
+            spec: autoProxy.ok ? autoProxy.spec : { mode: 'none', manualProxy: '' },
+            usedAutoProxy: autoProxy.ok,
+            canReuseInitial: true,
+          });
+        } else if (
+          memberPlayRegion === ACCOUNT_PLAY_REGION_NONE &&
+          familyRegion &&
+          autoProxy.ok &&
+          initialMemberProxyCountry &&
+          initialMemberProxyCountry !== familyRegion
+        ) {
+          // Member has no Play region, member proxy is in a different country, and autoProxy is enabled:
+          // switch directly to autoProxy (family group country) without wasting an attempt on the wrong country.
+          releaseReusedClient();
+          attempts.push({ spec: autoProxy.spec, usedAutoProxy: true, canReuseInitial: false });
+          attempts.push({
+            spec: { mode: effProxyMode, manualProxy: effProxyLine },
+            usedAutoProxy: false,
+            canReuseInitial: false,
+          });
+        } else {
+          attempts.push({
+            spec: { mode: effProxyMode, manualProxy: effProxyLine },
+            usedAutoProxy: false,
+            canReuseInitial: !initialUsedAutoProxy,
+          });
+          if (autoProxy.ok) {
+            attempts.push({ spec: autoProxy.spec, usedAutoProxy: true, canReuseInitial: false });
+          }
+        }
+      }
+
+      let lastRejectReason = '';
+      let lastAutoProxyErr: Error | null = null;
+      for (let idx = 0; idx < attempts.length; idx++) {
+        const attempt = attempts[idx];
+        const hasNext = idx + 1 < attempts.length;
+        let acquired: ReturnType<typeof acquireProtocolClientWithProxy>;
+        if (attempt.canReuseInitial && reusedClient) {
+          acquired = reusedClient;
+          reusedClient = null;
+        } else {
+          releaseReusedClient();
+          try {
+            acquired = acquireProtocolClientWithProxy(email, attempt.spec);
+          } catch (err) {
+            if (err instanceof Error && err.message.includes('正在被其他任务使用')) {
+              throw err;
+            }
+            if (isAuthErrorLike(err) || isCredentialsRequiredErrorLike(err)) {
+              break;
+            }
+            if (hasNext) continue;
+            if (attempt.usedAutoProxy) lastAutoProxyErr = err instanceof Error ? err : new Error(String(err));
+            break;
+          }
+        }
+
+        let acceptErr: unknown;
+        let res: { joined: boolean; rejected: boolean; rejectReason: string } | null = null;
+        try {
+          res = acceptFamilyInvitationFromManagerByProtocol(
+            acquired.client,
+            doc.managerEmail,
+            email,
+            req.inviteLink ?? '',
+          );
+        } catch (err) {
+          acceptErr = err;
+        } finally {
+          acquired.cleanup(acceptErr);
+        }
+
+        if (!acceptErr && res && res.joined) {
+          doc = mutateFamilyGroupDoc(doc.id, (cur) => {
+            upsertMemberInGroup(cur, email, 'member', 'joined', req.inviteLink ?? '', '', '');
+            setMemberErrorInGroup(cur, email, '');
+          });
+          updateAccountFamilyPluginData(email, {
+            role: ACCOUNT_FAMILY_ROLE_MEMBER,
+            familyGroup: doc.managerEmail,
+            plan: doc.familyPlan,
+            recordJoinNow: true,
+          });
+          const logSummary = attempt.usedAutoProxy
+            ? `子号使用自动子号代理（${autoProxy.label}）协议直接确认加入家庭组`
+            : '子号协议直接确认加入家庭组';
+          recordOperationLog('family-groups/confirm-invite', email, logSummary, 'ok', '', '');
+          return {
+            group: presentFamilyGroup(doc),
+            joined: true,
+            acceptedViaProtocol: true,
+            usedAutoProxy: attempt.usedAutoProxy,
+          };
+        }
+
+        if (acceptErr === ERR_GOOGLE_GMAIL_BANNED) {
+          try {
+            const acct = lookupGoogleAccount(email);
+            if (acct && acct.id) {
+              setAccountPluginData({ pool: POOL.GOOGLE, id: acct.id }, MODULE_GOOGLE, {
+                [ACCOUNT_FIELD_GMAIL_STATUS]: ACCOUNT_GMAIL_STATUS_BANNED,
+              });
+            }
+          } catch {
+            // ignore
+          }
+          mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, errorMessage(acceptErr)));
+          throw new Error(`接受邀请失败: ${errorMessage(acceptErr)}`);
+        }
+        if (isGoogleProtocolAuthRequiredError(acceptErr)) break;
+        if (res && res.rejected) {
+          lastRejectReason = res.rejectReason;
+          if (hasNext) continue;
+          mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, res.rejectReason));
+          throw new Error(`接受邀请失败: ${res.rejectReason}`);
+        }
+        if (acceptErr && hasNext) continue;
+      }
+
+      if (lastRejectReason) {
+        const combined = lastAutoProxyErr
+          ? `${lastRejectReason}（自动子号代理重试失败: ${lastAutoProxyErr.message}）`
+          : lastRejectReason;
+        mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, combined));
+        throw new Error(`接受邀请失败: ${combined}`);
+      }
+      if (lastAutoProxyErr) {
+        mutateFamilyGroupDoc(doc.id, (cur) => setMemberErrorInGroup(cur, email, lastAutoProxyErr!.message));
+        throw new Error(`接受邀请失败: ${lastAutoProxyErr.message}`);
+      }
+
+      const fallbackProxyCfg = hasMemberProxy
+        ? resolveWorkbenchProxyConfig(effProxyMode, effProxyLine, '', '', '')
+        : autoProxy.ok
+          ? autoProxy.taskProxy
+          : resolveWorkbenchProxyConfig('none', '', '', '', '');
+
+      return startMemberJoinTask(
+        joinSettings.regionMismatchMode,
+        fallbackProxyCfg,
+        `家庭确认邀请 · ${email}`,
+        playRegionFreshlyProbed
+          ? `子号确认邀请已转后台任务（已探测 Play 地区:${memberPlayRegion}）`
+          : '子号确认邀请已转后台任务',
+        false,
+      );
+    } finally {
+      releaseReusedClient();
+    }
   } finally {
     release();
   }

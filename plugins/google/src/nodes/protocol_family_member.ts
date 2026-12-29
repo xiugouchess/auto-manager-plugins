@@ -14,6 +14,7 @@ import {
   FAMILY_JOIN_FAILURE_MODE_DELETE_PAYMENTS,
   FAMILY_JOIN_FAILURE_MODE_OFF,
   FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY,
+  MODULE_SETTING_FAMILY_TARGET_REGION,
   NODE_FILL_IDENTIFIER,
   NODE_FILL_PASSWORD,
   NODE_HANDLE_TWO_FACTOR,
@@ -687,7 +688,10 @@ export function executeProtocolFamilyMemberAccept(req: NodeRequest): NodeOutcome
   const managerEmail = String(binding.account.email ?? '').trim().toLowerCase();
   if (!managerEmail) return failedOutcome(new Error('Google 母号邮箱为空'));
 
-  const targetRegion = lookupGoogleAccountPlayRegion(managerEmail);
+  const configuredTargetRegion = normalizeISO2(
+    String(taskModuleConfig(task)?.[MODULE_SETTING_FAMILY_TARGET_REGION] ?? '').trim(),
+  );
+  const targetRegion = configuredTargetRegion || lookupGoogleAccountPlayRegion(managerEmail);
   const queue = createFamilyMemberQueue(task);
   const members: GoogleFamilyMemberCandidate[] = [];
   try {

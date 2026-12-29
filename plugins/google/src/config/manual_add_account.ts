@@ -37,6 +37,7 @@ import {
   MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE,
   MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS,
   MODULE_SETTING_FAMILY_PAYMENT_CARD,
+  MODULE_SETTING_FAMILY_TARGET_REGION,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED,
@@ -346,6 +347,10 @@ export function normalizeFamilySetupModuleConfig(
   const cardLine = familyPaymentCardFromModuleConfig(values);
   if (cardLine) {
     normalized[MODULE_SETTING_FAMILY_PAYMENT_CARD] = cardLine;
+  }
+  const targetRegion = normalizeISO2(manualAddSetting(values, MODULE_SETTING_FAMILY_TARGET_REGION));
+  if (targetRegion) {
+    normalized[MODULE_SETTING_FAMILY_TARGET_REGION] = targetRegion;
   }
   return normalized;
 }
