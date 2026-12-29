@@ -111,10 +111,15 @@ export function parseAntigravityAppealEligibility(eligRaw: string): ProtocolAnti
   if (state <= 0) {
     throw new Error(`反重力申诉页返回未知状态: ${state}`);
   }
+  const familyManagerRestricted =
+    state === GOOGLE_ANTIGRAVITY_ELIGIBILITY_FAMILY_MANAGER_RESTRICTED;
+  // Matches Google Antigravity /appeal frontend switch(getState()):
+  // case 1 -> notBanned, case 3 -> familyManagerRestricted, default -> appealForm (restricted/banned).
+  const banned = state !== GOOGLE_ANTIGRAVITY_ELIGIBILITY_NOT_BANNED && !familyManagerRestricted;
   return {
     state,
-    banned: state === GOOGLE_ANTIGRAVITY_ELIGIBILITY_RESTRICTED,
-    familyManagerRestricted: state === GOOGLE_ANTIGRAVITY_ELIGIBILITY_FAMILY_MANAGER_RESTRICTED,
+    banned,
+    familyManagerRestricted,
     displayText,
   };
 }
@@ -180,19 +185,18 @@ function saveAntigravityCheckOutcome(res: ProtocolAntigravityAppealCheckResult):
     res.banned,
     Boolean(res.familyManagerRestricted),
   );
+  const stateDetail = `state=${res.state}${res.displayText ? `，${res.displayText}` : ''}`;
   let summary = '';
   if (res.banned) {
-    summary = '检查反重力完成：封禁';
-    if (res.displayText) summary += `（${res.displayText}）`;
+    summary = `检查反重力完成：封禁（${stateDetail}）`;
   } else if (res.familyManagerRestricted) {
-    summary = '检查反重力完成：家庭管理员封禁（非本账号封禁）';
-    if (res.displayText) summary += `（${res.displayText}）`;
+    summary = `检查反重力完成：家庭管理员封禁（非本账号封禁，${stateDetail}）`;
   } else if (changed && nextStatus === ACCOUNT_ANTIGRAVITY_STATUS_NORMAL) {
-    summary = '检查反重力完成：正常（原封禁已恢复）';
+    summary = `检查反重力完成：正常（原封禁已恢复，${stateDetail}）`;
   } else if (changed && nextStatus === ACCOUNT_ANTIGRAVITY_STATUS_NOT_BANNED) {
-    summary = '检查反重力完成：未封禁';
+    summary = `检查反重力完成：未封禁（${stateDetail}）`;
   } else {
-    summary = `检查反重力完成：未被封禁（保持原状态：${antigravityStatusLabel(nextStatus)}）`;
+    summary = `检查反重力完成：未被封禁（保持原状态：${antigravityStatusLabel(nextStatus)}，${stateDetail}）`;
   }
   if (changed || res.banned) {
     setGoogleAntigravityStatus(nextStatus);

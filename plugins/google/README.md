@@ -31,7 +31,7 @@
 | `mumu_login` | 谷歌管理(mumu) | `emulator` | 模拟器内打开系统登录页完成账号密码、本地 2FA 与短信验证，写回 Google 账号池状态。 |
 | `family_protocol` | 家庭管理 | `protocol` | 协议优先的家庭组管理，支持全流程以及 `manager` / `member` / `remove` / `delete` 执行区间。 |
 | `family_setup` | 家庭管理（弃用） | `browser` | 浏览器版家庭组建、成员邀请、子号加入、成员移除与家庭组解散。 |
-| `antigravity_appeal` | 反重力申诉 | `protocol` | 协议登录态校验后直连 Antigravity 页面申诉并按需提交 Google Forms 申诉表单。 |
+| `antigravity_appeal` | 反重力申诉 | `protocol` | 协议登录态校验后直连 Antigravity 页面申诉并按需提交 Google Forms 申诉表单；`x1XYxc` 资格响应严格对齐官方前端（仅 `state=1` 为未封禁、`state=3` 为家庭管理员封禁、其余正整数状态一律按封禁/受限处理，并在日志记录原始 `state`）。 |
 | `gemini` | Gemini | `emulator` | MuMu Root + GMS/Google Installer + Frida 注入 + Google One 订阅线路（`us289` 等）开通与 `library.db` 订单校验。 |
 | `work_account` | 工作账号管理 | `browser` | Google Workspace 商业试用注册与域名配置、管理员账号创建及凭证入库。 |
 

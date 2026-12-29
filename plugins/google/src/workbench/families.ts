@@ -2018,17 +2018,18 @@ export function handleFamilyGroupCheckAntigravity(payload: unknown): Record<stri
       res.banned,
       Boolean(res.familyManagerRestricted),
     );
+    const stateDetail = `state=${res.state}${res.displayText ? `，${res.displayText}` : ''}`;
     let summary: string;
     if (res.banned) {
-      summary = '检查反重力状态：封禁' + (res.displayText ? `（${res.displayText}）` : '');
+      summary = `检查反重力状态：封禁（${stateDetail}）`;
     } else if (res.familyManagerRestricted) {
-      summary = '检查反重力状态：家庭管理员封禁（非本账号封禁）' + (res.displayText ? `（${res.displayText}）` : '');
+      summary = `检查反重力状态：家庭管理员封禁（非本账号封禁，${stateDetail}）`;
     } else if (changed && newStatus === ACCOUNT_ANTIGRAVITY_STATUS_NORMAL) {
-      summary = '检查反重力状态：正常（原封禁已恢复）';
+      summary = `检查反重力状态：正常（原封禁已恢复，${stateDetail}）`;
     } else if (changed && newStatus === ACCOUNT_ANTIGRAVITY_STATUS_NOT_BANNED) {
-      summary = '检查反重力状态：未封禁';
+      summary = `检查反重力状态：未封禁（${stateDetail}）`;
     } else {
-      summary = `检查反重力状态：未被封禁（保持原状态：${antigravityStatusLabel(newStatus)}）`;
+      summary = `检查反重力状态：未被封禁（保持原状态：${antigravityStatusLabel(newStatus)}，${stateDetail}）`;
     }
 
     if (poolAcct && poolAcct.id) {

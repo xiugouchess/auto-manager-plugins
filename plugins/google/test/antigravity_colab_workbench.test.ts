@@ -11,6 +11,7 @@ import { isAntigravityCallbackURL, parseAntigravityCallbackCode } from '../src/a
 import { buildColabAuthURL, hasColabScope } from '../src/colabauth/oauth.ts';
 import { isColabCallbackURL, parseColabCallbackCode } from '../src/colabauth/callback.ts';
 import { googlePlugin } from '../src/index.ts';
+import { parseAntigravityAppealEligibility } from '../src/nodes/protocol_antigravity_appeal.ts';
 import { parseAntigravityAppealSubmitOutcome } from '../src/nodes/protocol_antigravity_appeal.ts';
 
 function createStatefulMockHandlers() {
@@ -1368,5 +1369,40 @@ describe('antigravity, colabauth & workbench actions', () => {
       const keysState = am.state.get({ key: 'intake:cooldown_keys' }) as { exists: boolean; value: string[] | null };
       assert.ok(!keysState.exists || !keysState.value?.includes(siteId));
     });
+  });
+
+  it('parseAntigravityAppealEligibility treats only state=1 as not banned and state=3 as family manager restricted', () => {
+    assert.deepEqual(parseAntigravityAppealEligibility('[1]'), {
+      state: 1,
+      banned: false,
+      familyManagerRestricted: false,
+      displayText: '',
+    });
+    assert.deepEqual(parseAntigravityAppealEligibility('[2, "Account suspended"]'), {
+      state: 2,
+      banned: true,
+      familyManagerRestricted: false,
+      displayText: 'Account suspended',
+    });
+    assert.deepEqual(parseAntigravityAppealEligibility('[3, "Plan manager suspended"]'), {
+      state: 3,
+      banned: false,
+      familyManagerRestricted: true,
+      displayText: 'Plan manager suspended',
+    });
+    assert.deepEqual(parseAntigravityAppealEligibility('[4, "Appeal under review"]'), {
+      state: 4,
+      banned: true,
+      familyManagerRestricted: false,
+      displayText: 'Appeal under review',
+    });
+    assert.deepEqual(parseAntigravityAppealEligibility('[5]'), {
+      state: 5,
+      banned: true,
+      familyManagerRestricted: false,
+      displayText: '',
+    });
+    assert.throws(() => parseAntigravityAppealEligibility('[0]'), /未知状态/);
+    assert.throws(() => parseAntigravityAppealEligibility('null'));
   });
 });
