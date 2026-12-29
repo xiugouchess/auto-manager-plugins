@@ -29,18 +29,19 @@ import {
 import {
   HCAPTCHA_DATASET_DEFAULT_LOOPS,
   HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
-  LINUXDO_LOGIN_DISABLED,
+  HCAPTCHA_DATASET_DEMO_A_URL,
+  HCAPTCHA_DATASET_TARGET_DEMO_A,
+  HCAPTCHA_DATASET_TARGET_LINUXDO,
   LINUXDO_LOGIN_MANUAL,
   LINUXDO_LOGIN_PASSWORD,
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
-  MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
   MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
   MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
-  MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE,
   RUNTIME_SIGNAL_CONTINUE,
 } from './contract.ts';
 import {
@@ -130,12 +131,14 @@ function isLinuxDoLoginURL(raw: string): boolean {
   }
 }
 
+function hcaptchaTargetSite(mod: Record<string, unknown>): string {
+  const value = text(mod[MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]).toLowerCase();
+  return value === HCAPTCHA_DATASET_TARGET_LINUXDO ? HCAPTCHA_DATASET_TARGET_LINUXDO : HCAPTCHA_DATASET_TARGET_DEMO_A;
+}
+
 function linuxDoLoginMethod(mod: Record<string, unknown>): string {
   const value = text(mod[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]).toLowerCase();
-  if (value === LINUXDO_LOGIN_PASSWORD || value === LINUXDO_LOGIN_MANUAL || value === LINUXDO_LOGIN_DISABLED) {
-    return value;
-  }
-  return LINUXDO_LOGIN_DISABLED;
+  return value === LINUXDO_LOGIN_MANUAL ? LINUXDO_LOGIN_MANUAL : LINUXDO_LOGIN_PASSWORD;
 }
 
 function linuxDoPasswordCredentials(mod: Record<string, unknown>): { username: string; password: string } {
@@ -196,13 +199,24 @@ function linuxDoCaptchaStatus(node: ControlNode): string {
 }
 
 function waitForLinuxDoChallengeWake(node: ControlNode, timeoutMs: number): void {
+  let lastCheckboxClickAt = 0;
   waitUntil(timeoutMs, HCAPTCHA_CAPTURE_POLL_MS, () => {
     const status = linuxDoCaptchaStatus(node);
     if (status === 'not_present' || status === 'passed') return undefined;
     const frame = promptFrame(inspectFrames(node));
-    if (!frame) return undefined;
-    const prompt = promptFromFrame(frame);
-    return prompt || undefined;
+    if (frame) {
+      const prompt = promptFromFrame(frame);
+      if (prompt) return prompt;
+    }
+    if (status === 'pending_click') {
+      const now = runtimeNow().unixMs;
+      if (now - lastCheckboxClickAt >= 1500) {
+        lastCheckboxClickAt = now;
+        appendLog('info', 'LinuxDo 出现 hCAPTCHA 复选框，点击复选框以唤醒题目。');
+        browserExecuteAction('click_hcaptcha_checkbox', {}, 0, node);
+      }
+    }
+    return undefined;
   }, { errorMessage: '等待 LinuxDo 登录后 hCAPTCHA 题目出现超时' });
 }
 
@@ -252,14 +266,10 @@ function checkLinuxDoSessionError(
 function classifyLinuxDoPage(
   node: ControlNode,
   state: Omit<LinuxDoObservation, 'page'>,
-  targetUrl: string,
   preferLoginForm = false,
 ): LinuxDoObservation {
   const ready = state.lastNavigationError === '' && ['interactive', 'complete'].includes(state.readyState.toLowerCase());
   if (state.pendingUrl !== '' || !ready) return { ...state, page: 'unknown' };
-  if (targetUrl && state.url === targetUrl && state.text.trim() !== '' && !isLinuxDoURL(state.url)) {
-    return { ...state, page: 'authenticated' };
-  }
   if (state.url === LINUXDO_LOGIN_URL && state.text.trim() !== '') {
     if (hasLinuxDoHcaptchaModal(node) || isLinuxDoCaptchaPage(node, state)) {
       return { ...state, page: 'captcha' };
@@ -285,13 +295,12 @@ function classifyLinuxDoPage(
 
 function waitLinuxDoObservation(
   node: ControlNode,
-  targetUrl: string,
   timeoutMs: number,
   preferLoginForm = false,
 ): LinuxDoObservation {
   return waitUntil(timeoutMs, LINUXDO_LOGIN_POLL_MS, () => {
     const state = browserStateSnapshot();
-    const obs = classifyLinuxDoPage(node, state, targetUrl, preferLoginForm);
+    const obs = classifyLinuxDoPage(node, state, preferLoginForm);
     return obs.page === 'unknown' || obs.page === 'login_pending' ? undefined : obs;
   }, { errorMessage: '等待 LinuxDo 登录页面状态超时' });
 }
@@ -383,12 +392,10 @@ export function executeHcaptchaDatasetLinuxDoLogin(req: NodeRequest): NodeOutcom
   let handedOff = false;
   try {
     const config = moduleSettings(req);
-    const method = linuxDoLoginMethod(config);
-    if (method === LINUXDO_LOGIN_DISABLED) {
-      return { status: 'complete', resultCode: 'success', resultMessage: 'LinuxDo 登录已关闭。' };
+    if (hcaptchaTargetSite(config) !== HCAPTCHA_DATASET_TARGET_LINUXDO) {
+      return { status: 'complete', resultCode: 'success', resultMessage: '目标网站为 demo-A，跳过 LinuxDo 登录。' };
     }
-    const targetUrl = text(config[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]);
-    if (!/^https?:\/\//i.test(targetUrl)) throw new Error('hcaptcha 数据集采集目标页面 URL 无效');
+    const method = linuxDoLoginMethod(config);
     node = getStoredBrowserNode();
     const startedAt = runtimeNow().unixMs;
     const deadline = startedAt + LINUXDO_LOGIN_TIMEOUT_MS;
@@ -408,7 +415,6 @@ export function executeHcaptchaDatasetLinuxDoLogin(req: NodeRequest): NodeOutcom
       try {
         observation = waitLinuxDoObservation(
           node,
-          targetUrl,
           Math.min(30_000, remaining()),
           method === LINUXDO_LOGIN_PASSWORD,
         );
@@ -1377,10 +1383,9 @@ export function executeHcaptchaDatasetInitialize(req: NodeRequest): NodeOutcome 
 export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome {
   try {
     const config = moduleSettings(req);
-    const pageUrl = text(config[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]);
-    const sitekey = text(config[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]);
+    const targetSite = hcaptchaTargetSite(config);
     const saveDir = text(config[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]);
-    if (!/^https?:\/\/[^\s/]+/i.test(pageUrl) || !sitekey || !saveDir) throw new Error('hcaptcha 数据集采集设置无效');
+    if (!saveDir) throw new Error('hcaptcha 数据集采集保存目录无效');
     const loops = intSetting(config[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], HCAPTCHA_DATASET_DEFAULT_LOOPS);
     const deadline = runtimeNow().unixMs + intSetting(config[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS) * 1000;
     const selected = Array.isArray(config[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]) ? (config[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES] as unknown[]).map(String) : [];
@@ -1389,6 +1394,9 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
     const remaining = () => Math.max(1, deadline - runtimeNow().unixMs);
 
     const handoffCaptureId = getStateString(STATE_HCAPTCHA_CAPTURE_ID).trim();
+    if (targetSite === HCAPTCHA_DATASET_TARGET_LINUXDO && !handoffCaptureId) {
+      throw new Error('LinuxDo 目标缺少已交接的网络捕获会话');
+    }
     const captureId = handoffCaptureId || (() => {
       const capture = browserNetworkCaptureStart({ rules: HCAPTCHA_CAPTURE_RULES, maxResources: 4096, maxTotalBytes: 256 << 20 }, node) as { captureId?: string };
       const started = text(capture?.captureId);
@@ -1400,8 +1408,8 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
       if (handoffCaptureId) {
         appendLog('info', `接管 LinuxDo 已唤醒的 hCAPTCHA 题目与网络捕获: ${handoffCaptureId}。`);
       } else {
-        // LinuxDo 登录关闭时仍支持直接采集：先捕获，再开页并点击复选框。
-        browserOpenURL(pageUrl, node);
+        // demo-A 路径：启动捕获后直接打开官方演示页并点击复选框。
+        browserOpenURL(HCAPTCHA_DATASET_DEMO_A_URL, node);
         clickFrameWhenReady(node, '#checkbox', Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining()));
       }
 
@@ -1477,8 +1485,10 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
         }
         // the challenge's media responses arrive over the next few seconds; wait for the whole batch together
         const mediaDeadline = runtimeNow().unixMs + Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining());
+        let lastMediaProgressAt = runtimeNow().unixMs;
         while (pendingMedia.size > 0 && runtimeNow().unixMs < mediaDeadline) {
           const listed = captureListAll(node, captureId);
+          let progressed = false;
           for (const [key, resolved] of [...pendingMedia]) {
             void resolved;
             const hit = listed.find((r) => {
@@ -1488,6 +1498,13 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
             if (!hit) continue;
             mediaByUri.set(key, { bytes: readCaptureBytes(node, captureId, hit.resourceId), mimeType: hit.mimeType || '' });
             pendingMedia.delete(key);
+            progressed = true;
+          }
+          if (progressed) {
+            lastMediaProgressAt = runtimeNow().unixMs;
+          } else if (mediaByUri.size > 0 && runtimeNow().unixMs - lastMediaProgressAt >= 2500) {
+            // Round 1 media already arrived and the page is not preloading round 2; actively fetch remaining URIs.
+            break;
           }
           if (pendingMedia.size > 0) runtimeSleep(HCAPTCHA_CAPTURE_POLL_MS);
         }
@@ -1500,12 +1517,12 @@ export function executeHcaptchaDatasetCollection(req: NodeRequest): NodeOutcome 
           }
         }
         if (pendingMedia.size > 0) {
-          appendLog('warn', '尚未在捕获中见到的媒体: ' + [...pendingMedia.values()].map((u) => u.slice(-70)).join(' | '));
+          appendLog('info', '主动补抓页面未预加载媒体: ' + [...pendingMedia.values()].map((u) => u.slice(-70)).join(' | '));
         }
         for (const [key, resolved] of [...pendingMedia]) {
-          // not requested by the page: fetch inside the challenge frame so the capture session sees it
+          // imgs*.hcaptcha.com serves Access-Control-Allow-Origin: *, which rejects credentials: "include".
           try {
-            browserFramesFetch({ targetId, url: resolved, credentials: 'include' }, node);
+            browserFramesFetch({ targetId, url: resolved, credentials: 'omit' }, node);
             const captured = waitForCaptureResourceByUrl(node, captureId, resolved, Math.min(HCAPTCHA_FRAME_WAIT_MS, remaining()));
             mediaByUri.set(key, { bytes: readCaptureBytes(node, captureId, captured.resourceId), mimeType: captured.mimeType || '' });
             pendingMedia.delete(key);

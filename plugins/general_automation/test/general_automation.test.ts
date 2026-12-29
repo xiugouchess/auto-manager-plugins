@@ -21,8 +21,7 @@ import {
   MODULE_SETTING_RESIN_IPINFO_API_KEY,
   MODULE_SETTING_RESIN_IPINFO_BASE_URL,
   MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT,
-  MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
-  MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE,
   MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
@@ -30,6 +29,9 @@ import {
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
+  HCAPTCHA_DATASET_DEMO_A_URL,
+  HCAPTCHA_DATASET_TARGET_DEMO_A,
+  HCAPTCHA_DATASET_TARGET_LINUXDO,
   LINUXDO_LOGIN_PASSWORD,
   HANDLER_HCAPTCHA_DATASET_LOGIN,
   HANDLER_HCAPTCHA_DATASET_COMPLETE,
@@ -152,8 +154,7 @@ describe('general_automation manifest, describe & config', () => {
         config: {
           runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
           module: {
-            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hcaptcha',
-            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-login',
+            [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_LINUXDO,
             [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: 'E:/Developer/code/hcaptcha-solver/do',
             [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
             [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: 'linux-user',
@@ -318,6 +319,128 @@ describe('general_automation manifest, describe & config', () => {
     assert.ok(events.includes('open:https://linux.do/login'));
   });
 
+  it('clicks hCaptcha checkbox during Linux.do wake when status is pending_click', async () => {
+    let nowMs = 1_700_000_000_000;
+    let challengeVisible = false;
+    let checkboxClicked = 0;
+    let filledUser = '';
+    let filledPass = '';
+    const runtimeState = new Map<string, string>();
+    let state: Record<string, unknown> = {
+      url: 'about:blank',
+      title: '',
+      text: '',
+      readyState: 'complete',
+      loading: false,
+      pendingUrl: '',
+      lastNavigationError: '',
+    };
+    const req = {
+      task: {
+        id: 't-hc-login-checkbox',
+        config: {
+          runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
+          module: {
+            [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_LINUXDO,
+            [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-login-checkbox',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: 'linux-user',
+            [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: 'linux-pass',
+          },
+        },
+      },
+      nodeId: NODE_HCAPTCHA_DATASET_LOGIN,
+      handler: HANDLER_HCAPTCHA_DATASET_LOGIN,
+    };
+
+    await withMockAm(
+      {
+        'runtime.now': () => ({ unixMs: nowMs, rfc3339: new Date(nowMs).toISOString() }),
+        'runtime.sleep': (p) => {
+          nowMs += Number((p as { durationMs?: number }).durationMs ?? 0);
+          return {};
+        },
+        'runtime.stateGet': (p) => {
+          const key = String((p as { key?: string }).key ?? '');
+          if (key === 'general_automation.runtime.browser_node') {
+            return { exists: true, value: JSON.stringify({ id: 'bn-login-checkbox' }) };
+          }
+          return runtimeState.has(key)
+            ? { exists: true, value: runtimeState.get(key)! }
+            : { exists: false, value: '' };
+        },
+        'runtime.stateSet': (p) => {
+          const reqState = p as { key?: string; value?: string };
+          runtimeState.set(String(reqState.key ?? ''), String(reqState.value ?? ''));
+          return {};
+        },
+        'browser.networkCapture.start': () => ({ captureId: 'cap-checkbox' }),
+        'browser.openURL': (p) => {
+          const url = String((p as { url?: string }).url ?? '');
+          state = { ...state, url, title: 'Login', text: 'Log In', readyState: 'complete' };
+          return { url };
+        },
+        'browser.getState': () => state,
+        'browser.queryElements': (p) => {
+          const reqQ = ((p as { request?: Record<string, unknown> }).request ?? p) as { selector?: string };
+          const sel = String(reqQ.selector ?? '');
+          if (sel.includes('#login-account-name')) return { elements: [{ tag: 'input' }] };
+          return { elements: [] };
+        },
+        'browser.fill': (p) => {
+          const outer = p as Record<string, unknown>;
+          const params = (outer.request ?? outer) as { selector?: string; value?: string };
+          if (params.selector === '#login-account-name') filledUser = String(params.value ?? '');
+          if (params.selector === '#login-account-password') filledPass = String(params.value ?? '');
+          return { value: params.value ?? '', valueLength: String(params.value ?? '').length };
+        },
+        'browser.getElement': (p) => {
+          const outer = p as { selector?: string; request?: { selector?: string } };
+          const selector = String(outer.request?.selector ?? outer.selector ?? '');
+          return selector === '#login-account-name'
+            ? { value: filledUser, valueLength: filledUser.length }
+            : { value: '', valueLength: filledPass.length };
+        },
+        'browser.click': () => ({ clicked: true, url: String(state.url) }),
+        'browser.executeAction': (p) => {
+          const commandType = String((p as { commandType?: string }).commandType ?? '');
+          if (commandType === 'click_hcaptcha_checkbox') {
+            checkboxClicked += 1;
+            challengeVisible = true;
+          }
+          return { result: {} };
+        },
+        'browser.hcaptchaStatus': () => ({
+          present: true,
+          checked: false,
+          token: '',
+          challengeVisible,
+          status: challengeVisible ? 'loading' : 'pending_click',
+        }),
+        'browser.frames.inspect': () => ({
+          frames: challengeVisible ? [{
+            readable: true,
+            targetFound: true,
+            targetSelector: '.challenge-view',
+            matchedSelectors: ['.challenge-view', '.prompt-text'],
+            text: 'Click the animal with feathers Skip EN',
+            url: 'https://newassets.hcaptcha.com/frame=challenge',
+            targetId: 'frame-challenge',
+            viewportWidth: 400,
+            viewportHeight: 600,
+          }] : [],
+        }),
+      },
+      () => {
+        const out = executeHcaptchaDatasetLinuxDoLogin(req);
+        assert.equal(out.status, 'complete', out.resultMessage);
+      },
+    );
+
+    assert.equal(checkboxClicked, 1);
+    assert.equal(runtimeState.get('general_automation.runtime.hcaptcha_capture_id'), 'cap-checkbox');
+  });
+
   it('releases capture and clears runtime state when Linux.do wake fails before handoff', async () => {
     let captureStarted = 0;
     const releasedIds: string[] = [];
@@ -328,8 +451,7 @@ describe('general_automation manifest, describe & config', () => {
         config: {
           runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
           module: {
-            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/hcaptcha',
-            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-login',
+            [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_LINUXDO,
             [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-login-fail',
             [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
             [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: 'linux-user',
@@ -437,8 +559,7 @@ describe('general_automation manifest, describe & config', () => {
           config: {
             runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
             module: {
-              [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/demo',
-              [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-handoff',
+              [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_LINUXDO,
               [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-handoff/',
               [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
               [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
@@ -629,8 +750,7 @@ describe('general_automation manifest, describe & config', () => {
       config: {
         runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION, executionRange: 'full' },
         module: {
-          [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: ' https://example.test/page ',
-          [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: ' key ',
+          [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: ' linuxdo ',
           [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: ' C:/dataset ',
           [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: '3',
           [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: '90',
@@ -641,8 +761,7 @@ describe('general_automation manifest, describe & config', () => {
         },
       },
     }) as { config: TaskConfig };
-    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL], 'https://example.test/page');
-    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY], 'key');
+    assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE], HCAPTCHA_DATASET_TARGET_LINUXDO);
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR], 'C:/dataset');
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 3);
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 90);
@@ -650,6 +769,23 @@ describe('general_automation manifest, describe & config', () => {
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD], 'password');
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME], 'linux-user');
     assert.equal(normalized.config.module[MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD], 'linux-pass');
+    generalAutomationPlugin.validateConfig!({ moduleId: MODULE_GENERAL_AUTOMATION, config: normalized.config });
+    const defaultSite = generalAutomationPlugin.normalizeConfig!({
+      moduleId: MODULE_GENERAL_AUTOMATION,
+      config: {
+        runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION, executionRange: 'full' },
+        module: { [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/demo-a' },
+      },
+    }) as { config: TaskConfig };
+    assert.equal(defaultSite.config.module[MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE], HCAPTCHA_DATASET_TARGET_DEMO_A);
+    generalAutomationPlugin.validateConfig!({ moduleId: MODULE_GENERAL_AUTOMATION, config: defaultSite.config });
+    const skippedLogin = executeHcaptchaDatasetLinuxDoLogin({
+      task: { id: 't-demo-a-skip', config: defaultSite.config },
+      nodeId: NODE_HCAPTCHA_DATASET_LOGIN,
+      handler: HANDLER_HCAPTCHA_DATASET_LOGIN,
+    });
+    assert.equal(skippedLogin.status, 'complete');
+    assert.match(String(skippedLogin.resultMessage ?? ''), /demo-A/);
     assert.deepEqual(generalAutomationPlugin.runtimeRequirements!({ moduleId: MODULE_GENERAL_AUTOMATION, config: normalized.config }), { requirements: { browser: true, proxy: true }, handled: true });
     assert.deepEqual(normalizeRequesterExamples(null), []);
     assert.deepEqual(normalizeRequesterExamples('https://imgs.test/example.png'), ['https://imgs.test/example.png']);
@@ -672,8 +808,7 @@ describe('general_automation manifest, describe & config', () => {
         config: {
           runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
           module: {
-            [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/demo',
-            [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-1',
+            [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_DEMO_A,
             [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-out/',
             [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 5,
             [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,
@@ -804,10 +939,12 @@ describe('general_automation manifest, describe & config', () => {
           const data = String((p as { dataBase64?: string }).dataBase64 ?? '');
           return { digest: crypto.createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex') };
         },
-        'browser.openURL': () => {
+        'browser.openURL': (p) => {
           opens += 1;
           callOrder.push('openURL');
-          return { result: { url: 'https://example.test/demo' } };
+          const opened = String((p as { url?: string }).url ?? '');
+          assert.equal(opened, HCAPTCHA_DATASET_DEMO_A_URL);
+          return { result: { url: opened } };
         },
         'browser.frames.inspect': (p) => {
           const selectors = ((p as { request?: { selectors?: string[] } }).request?.selectors ?? []);
@@ -889,7 +1026,8 @@ describe('general_automation manifest, describe & config', () => {
         },
         'browser.frames.fetch': (p) => {
           fetchCalls += 1;
-          const request = (p as { request?: { url?: string } }).request ?? {};
+          const request = (p as { request?: { url?: string; credentials?: string } }).request ?? {};
+          assert.equal(request.credentials, 'omit', 'hCaptcha CDN serves ACAO: *, so frame fetch must omit credentials');
           const url = String(request.url ?? '');
           const i = promptIndex % specs.length;
           captured[i].push({ resourceId: 'static-' + i, requestId: 'req-static-' + i, contextId: 'tab-1', url, method: 'GET', status: 200, completed: true, mimeType: 'image/jpeg', bytes: blobs['static-' + i].length });
@@ -1254,8 +1392,7 @@ describe('general_automation manifest, describe & config', () => {
           config: {
             runtime: { workflow: WORKFLOW_HCAPTCHA_DATASET_COLLECTION },
             module: {
-              [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: 'https://example.test/enc',
-              [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: 'site-key-enc',
+              [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_DEMO_A,
               [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '/tmp/hc-enc/',
               [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: 1,
               [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: 60,

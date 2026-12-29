@@ -33,8 +33,7 @@ import {
   MODULE_SETTING_RESIN_IPINFO_API_KEY,
   MODULE_SETTING_RESIN_IPINFO_BASE_URL,
   MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT,
-  MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL,
-  MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY,
+  MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE,
   MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR,
   MODULE_SETTING_HCAPTCHA_DATASET_LOOPS,
   MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS,
@@ -42,7 +41,8 @@ import {
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME,
   MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD,
-  LINUXDO_LOGIN_DISABLED,
+  HCAPTCHA_DATASET_TARGET_LINUXDO,
+  HCAPTCHA_DATASET_TARGET_DEMO_A,
   LINUXDO_LOGIN_PASSWORD,
   LINUXDO_LOGIN_MANUAL,
   HCAPTCHA_DATASET_DEFAULT_LOOPS,
@@ -140,8 +140,18 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
       label: 'hCaptcha 数据集采集',
       layout: 'inline',
       items: [
-        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL}`, label: '目标页面 URL', flowLabel: '目标页面 URL', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'https://example.com/page', validation: { required: true } }),
-        settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY}`, label: 'hCaptcha sitekey', flowLabel: 'hCaptcha sitekey', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: 'sitekey', validation: { required: true } }),
+        settingsField({
+          key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE}`,
+          label: '目标网站',
+          flowLabel: '目标网站',
+          controlType: SETTING_CONTROL.SELECT,
+          layout: 'small',
+          width: 'small',
+          options: [
+            { value: HCAPTCHA_DATASET_TARGET_LINUXDO, label: 'Linux.do' },
+            { value: HCAPTCHA_DATASET_TARGET_DEMO_A, label: 'demo-A' },
+          ],
+        }),
         settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR}`, label: '数据集保存目录', flowLabel: 'backend 主机保存目录', controlType: SETTING_CONTROL.INPUT, layout: 'wide', width: 'wide', placeholder: '宿主机保存适配器使用的绝对路径', validation: { required: true } }),
         settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LOOPS}`, label: '成功样本数上限', flowLabel: '成功样本数上限', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
         settingsField({ key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS}`, label: '运行时间上限（秒）', flowLabel: '运行时间上限（秒）', controlType: SETTING_CONTROL.NUMBER, layout: 'small', width: 'small', validation: { min: 1 } }),
@@ -158,10 +168,10 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
           layout: 'small',
           width: 'small',
           options: [
-            { value: LINUXDO_LOGIN_DISABLED, label: '关闭' },
             { value: LINUXDO_LOGIN_PASSWORD, label: '账号密码登录' },
             { value: LINUXDO_LOGIN_MANUAL, label: '手动登录' },
           ],
+          visibility: visibilityIn(`module.${MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE}`, HCAPTCHA_DATASET_TARGET_LINUXDO),
         }),
         settingsField({
           key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME}`,
@@ -169,7 +179,12 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
           flowLabel: 'Linux.do 账号',
           controlType: SETTING_CONTROL.INPUT,
           width: 'medium',
-          visibility: visibilityIn(`module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, LINUXDO_LOGIN_PASSWORD),
+          visibility: {
+            all: [
+              { key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE}`, op: VISIBILITY_OP.IN, values: [HCAPTCHA_DATASET_TARGET_LINUXDO] },
+              { key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, op: VISIBILITY_OP.IN, values: [LINUXDO_LOGIN_PASSWORD] },
+            ],
+          },
         }),
         settingsField({
           key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD}`,
@@ -177,7 +192,12 @@ export function hcaptchaDatasetCollectionSettingsSchema(): TaskSettingSection[] 
           flowLabel: 'Linux.do 密码',
           controlType: SETTING_CONTROL.SECRET,
           width: 'medium',
-          visibility: visibilityIn(`module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, LINUXDO_LOGIN_PASSWORD),
+          visibility: {
+            all: [
+              { key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE}`, op: VISIBILITY_OP.IN, values: [HCAPTCHA_DATASET_TARGET_LINUXDO] },
+              { key: `module.${MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD}`, op: VISIBILITY_OP.IN, values: [LINUXDO_LOGIN_PASSWORD] },
+            ],
+          },
         }),
       ],
     }),
@@ -448,13 +468,12 @@ export function generalAutomationDefaultConfig(moduleId: string): TaskConfig {
           [MODULE_SETTING_RESIN_IPINFO_BASE_URL]: '',
           [MODULE_SETTING_RESIN_IPINFO_API_KEY]: '',
           [MODULE_SETTING_RESIN_IPINFO_LEASE_LIMIT]: RESIN_IPINFO_DEFAULT_LEASE_LIMIT,
-          [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: '',
-          [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: '',
+          [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: HCAPTCHA_DATASET_TARGET_DEMO_A,
           [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: '',
           [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: HCAPTCHA_DATASET_DEFAULT_LOOPS,
           [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS,
           [MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]: [],
-          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_DISABLED,
+          [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_LOGIN_METHOD]: LINUXDO_LOGIN_PASSWORD,
           [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_USERNAME]: '',
           [MODULE_SETTING_HCAPTCHA_DATASET_LINUXDO_PASSWORD]: '',
         };
@@ -636,8 +655,9 @@ export function generalAutomationNormalizeConfig(
     return {
       ...base,
       module: {
-        [MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL] ?? '').trim(),
-        [MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY] ?? '').trim(),
+        [MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE]: normalizeHcaptchaTargetSite(
+          mod[MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE],
+        ),
         [MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR]: String(mod[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR] ?? '').trim(),
         [MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_LOOPS),
         [MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]: boundedInt(mod[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS], 1, Number.MAX_SAFE_INTEGER, HCAPTCHA_DATASET_DEFAULT_RUNNING_TIME_SECONDS),
@@ -697,12 +717,20 @@ export function generalAutomationSettingConfigValues(
   return { values: text ? [text] : [], handled: true };
 }
 
+function normalizeHcaptchaTargetSite(input: unknown): string {
+  const value = String(input ?? '').trim().toLowerCase();
+  if (value === HCAPTCHA_DATASET_TARGET_LINUXDO) {
+    return HCAPTCHA_DATASET_TARGET_LINUXDO;
+  }
+  return HCAPTCHA_DATASET_TARGET_DEMO_A;
+}
+
 function normalizeLinuxDoLoginMethod(input: unknown): string {
   const value = String(input ?? '').trim().toLowerCase();
-  if (value === LINUXDO_LOGIN_PASSWORD || value === LINUXDO_LOGIN_MANUAL) {
-    return value;
+  if (value === LINUXDO_LOGIN_MANUAL) {
+    return LINUXDO_LOGIN_MANUAL;
   }
-  return LINUXDO_LOGIN_DISABLED;
+  return LINUXDO_LOGIN_PASSWORD;
 }
 
 export function generalAutomationRuntimeRequirements(
@@ -765,12 +793,11 @@ export function validateConfig(rawConfig: unknown): void {
   const config = request.config ?? (rawConfig as TaskConfig);
   if ((moduleId && moduleId !== MODULE_GENERAL_AUTOMATION) || config?.runtime?.workflow !== WORKFLOW_HCAPTCHA_DATASET_COLLECTION) return;
   const module = config.module ?? {};
-  const pageUrl = String(module[MODULE_SETTING_HCAPTCHA_DATASET_PAGE_URL] ?? '').trim();
-  const sitekey = String(module[MODULE_SETTING_HCAPTCHA_DATASET_SITE_KEY] ?? '').trim();
+  const targetSite = String(module[MODULE_SETTING_HCAPTCHA_DATASET_TARGET_SITE] ?? '').trim().toLowerCase();
   const saveDir = String(module[MODULE_SETTING_HCAPTCHA_DATASET_SAVE_DIR] ?? '').trim();
-  let parsed: URL;
-  try { parsed = new URL(pageUrl); } catch { throw new Error('hCaptcha page URL must be an HTTP(S) URL with hostname'); }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || !sitekey) throw new Error('hCaptcha page URL/sitekey is invalid');
+  if (targetSite !== HCAPTCHA_DATASET_TARGET_LINUXDO && targetSite !== HCAPTCHA_DATASET_TARGET_DEMO_A) {
+    throw new Error('hCaptcha target site must be linuxdo or demo_a');
+  }
   if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(saveDir)) throw new Error('hCaptcha save directory must be absolute');
   if (Number(module[MODULE_SETTING_HCAPTCHA_DATASET_LOOPS]) < 1 || Number(module[MODULE_SETTING_HCAPTCHA_DATASET_RUNNING_TIME_SECONDS]) < 1) throw new Error('hCaptcha loops/running time must be positive integers');
   const requestTypes = Array.isArray(module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES]) ? module[MODULE_SETTING_HCAPTCHA_DATASET_REQUEST_TYPES].map(String) : [];
