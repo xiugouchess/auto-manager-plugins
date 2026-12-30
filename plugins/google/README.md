@@ -103,6 +103,7 @@ Gemini 支付卡片按执行序号选择：`src/gemini/cards.ts` 通过无状态
 
 ### 2.2 能力声明与静态资产
 
+- **reCAPTCHA GPU 启动预处理**：`protocol_login` 与 `browser_login` 仅在密码修改模式归一化后为 `auto` / `manual`，或启用了 `twoFactorChangeEnabled` / `twoFactorEnsureEnabled` 时动态声明 `recaptchaSolver`。家庭工作流与反重力申诉不前置 GPU；手动来源账号及 `webSession.persistenceMode: "temporary"` 本身不触发预处理，仍由上述高风险设置决定是否前置 GPU。
 - **`manifest.json` 能力列表**：
   `state`、`documents`、`tasks`、`proxy`、`emulator`、`http`、`protocol`、`browser`、`controlNodes`、`accountPool`、`mail`、`sms`、`totp`、`captchaVlm`、`webSession`、`persistentData`、`runtime`。
 - **静态资产（`manifest.assets`）**：

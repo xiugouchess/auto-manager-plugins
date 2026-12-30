@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { withMockAm } from '@am/sdk/testing';
 import {
   googlePlugin,
+  googleWorkflowRequiresRecaptchaGPU,
+  MODULE_SETTING_PASSWORD_CHANGE_MODE,
+  MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED,
+  MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED,
+  PASSWORD_CHANGE_MODE_AUTO,
+  PASSWORD_CHANGE_MODE_MANUAL,
   MODULE_GOOGLE,
   MODULE_SETTING_WORKBUDDY_REGION,
   NODE_FILL_PASSWORD,
@@ -21,6 +27,65 @@ import {
 } from '../src/index.ts';
 
 describe('google plugin describe & config contracts', () => {
+  it('requires reCAPTCHA GPU only for configured login workflows', () => {
+    for (const workflow of [WORKFLOW_PROTOCOL_LOGIN, WORKFLOW_BROWSER_LOGIN]) {
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_PASSWORD_CHANGE_MODE]: ` ${PASSWORD_CHANGE_MODE_AUTO.toUpperCase()} ` },
+        }),
+        true,
+      );
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_PASSWORD_CHANGE_MODE]: PASSWORD_CHANGE_MODE_MANUAL },
+        }),
+        true,
+      );
+      for (const key of [MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED, MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED]) {
+        assert.equal(googleWorkflowRequiresRecaptchaGPU(workflow, { runtime: {}, module: { [key]: true } }), true);
+      }
+      assert.equal(googleWorkflowRequiresRecaptchaGPU(workflow, { runtime: {}, module: {} }), false);
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_PASSWORD_CHANGE_MODE]: PASSWORD_CHANGE_MODE_AUTO },
+          account: { source: 'manual' },
+        }),
+        true,
+      );
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED]: true },
+          webSession: { persistenceMode: 'temporary' },
+        }),
+        true,
+      );
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, { runtime: {}, module: {}, account: { source: 'manual' } }),
+        false,
+      );
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: {},
+          webSession: { persistenceMode: 'temporary' },
+        }),
+        false,
+      );
+    }
+    for (const workflow of [WORKFLOW_FAMILY_PROTOCOL, WORKFLOW_FAMILY_SETUP, WORKFLOW_ANTIGRAVITY_APPEAL]) {
+      assert.equal(
+        googleWorkflowRequiresRecaptchaGPU(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_PASSWORD_CHANGE_MODE]: PASSWORD_CHANGE_MODE_MANUAL },
+        }),
+        false,
+      );
+    }
+  });
   it('describes all 8 workflows, absorbed public login nodes, workbuddy nodeRef, and 5-page workbench', () => {
     const desc = googlePlugin.describe();
     assert.equal(desc.taskTypes?.length, 1);
@@ -164,6 +229,14 @@ describe('google plugin describe & config contracts', () => {
     }) as { requirements: Record<string, boolean>; handled: boolean };
     assert.equal(reqs.handled, true);
     assert.equal(reqs.requirements.emulator, true);
+    const loginReqs = googlePlugin.runtimeRequirements?.({
+      module: MODULE_GOOGLE,
+      config: {
+        runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+        module: { [MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED]: true },
+      },
+    }) as { requirements: Record<string, boolean>; handled: boolean };
+    assert.equal(loginReqs.requirements.recaptchaSolver, true);
 
     await withMockAm(
       {

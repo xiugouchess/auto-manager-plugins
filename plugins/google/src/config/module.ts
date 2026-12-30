@@ -777,6 +777,24 @@ export function taskTypeDefinition(): TaskTypeDefinition {
   };
 }
 
+export function googleWorkflowRequiresRecaptchaGPU(workflowID: string, config?: TaskConfig): boolean {
+  if (workflowID !== WORKFLOW_PROTOCOL_LOGIN && workflowID !== WORKFLOW_BROWSER_LOGIN) {
+    return false;
+  }
+  const moduleConfig = config?.module ?? {};
+  const rawPasswordChangeMode = moduleConfig[MODULE_SETTING_PASSWORD_CHANGE_MODE];
+  const passwordChangeMode =
+    typeof rawPasswordChangeMode === 'string'
+      ? rawPasswordChangeMode.trim().toLowerCase()
+      : PASSWORD_CHANGE_MODE_OFF;
+  return (
+    passwordChangeMode === PASSWORD_CHANGE_MODE_AUTO ||
+    passwordChangeMode === PASSWORD_CHANGE_MODE_MANUAL ||
+    moduleConfig[MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED] === true ||
+    moduleConfig[MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED] === true
+  );
+}
+
 export function googleModuleDefinitions(): ModuleDefinition[] {
   const taskType = taskTypeDefinition();
   return [
@@ -796,7 +814,6 @@ export function googleModuleDefinitions(): ModuleDefinition[] {
             protocol: true,
             proxy: true,
             sms: true,
-            recaptchaSolver: true,
           },
           settingsSchema: browserLoginSettingsSchema(),
         },
@@ -820,7 +837,6 @@ export function googleModuleDefinitions(): ModuleDefinition[] {
             protocol: true,
             proxy: true,
             sms: true,
-            recaptchaSolver: true,
           },
           settingsSchema: familySetupSettingsSchema(),
         },
@@ -833,7 +849,6 @@ export function googleModuleDefinitions(): ModuleDefinition[] {
             protocol: true,
             proxy: true,
             sms: true,
-            recaptchaSolver: true,
           },
           settingsSchema: antigravityAppealSettingsSchema(),
         },
@@ -845,7 +860,6 @@ export function googleModuleDefinitions(): ModuleDefinition[] {
             browser: true,
             proxy: true,
             sms: true,
-            recaptchaSolver: true,
           },
           settingsSchema: browserLoginSettingsSchema(),
         },
@@ -857,7 +871,6 @@ export function googleModuleDefinitions(): ModuleDefinition[] {
             browser: true,
             proxy: true,
             sms: true,
-            recaptchaSolver: true,
           },
           settingsSchema: familySetupSettingsSchema(),
         },

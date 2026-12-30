@@ -10,6 +10,7 @@ import {
 import {
   defaultConfig,
   googleModuleDefinitions,
+  googleWorkflowRequiresRecaptchaGPU,
   normalizeConfig,
   settingConfigValues,
   taskTypeDefinition,
@@ -95,13 +96,17 @@ export const googlePlugin: PluginDefinition = {
     if (!mod || !Array.isArray(mod.workflows)) {
       return { requirements: {}, handled: false };
     }
-    const wfId = String(r.config?.runtime?.workflow ?? '').trim() || mod.defaultWorkflow || '';
+    const normalized = normalizeConfig(r.config);
+    const wfId = String(normalized.runtime?.workflow ?? '').trim() || mod.defaultWorkflow || '';
     for (const wf of mod.workflows) {
       if ((wf as { id?: string }).id === wfId) {
-        return {
-          requirements: (wf as { runtimeRequirements?: Record<string, unknown> }).runtimeRequirements ?? {},
-          handled: true,
+        const requirements = {
+          ...((wf as { runtimeRequirements?: Record<string, unknown> }).runtimeRequirements ?? {}),
         };
+        if (googleWorkflowRequiresRecaptchaGPU(wfId, normalized)) {
+          requirements.recaptchaSolver = true;
+        }
+        return { requirements, handled: true };
       }
     }
     return { requirements: {}, handled: false };
