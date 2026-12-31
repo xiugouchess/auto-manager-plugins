@@ -64,7 +64,11 @@ export function googleBrowserLoginURL(): string {
 export function isGoogleProxySwitchableError(err: unknown): boolean {
   if (!err) return false;
   const msg = errorMessage(err);
-  if (msg.includes(ERR_GOOGLE_LOGIN_PAGE_LOAD_TIMEOUT) || msg.includes('google proxy health check failed')) {
+  if (
+    msg.includes(ERR_GOOGLE_LOGIN_PAGE_LOAD_TIMEOUT) ||
+    msg.includes('google proxy health check failed') ||
+    msg.includes('代理连通性探活失败')
+  ) {
     return true;
   }
   const lower = msg.toLowerCase();
@@ -75,6 +79,14 @@ export function isGoogleProxySwitchableError(err: unknown): boolean {
     lower.includes('about:neterror?e=connectionfailure') ||
     lower.includes('about:neterror?e=nettimeout') ||
     lower.includes('about:neterror?e=netreset') ||
+    lower.includes('err_proxy_') ||
+    lower.includes('err_tunnel_') ||
+    lower.includes('err_socks_') ||
+    lower.includes('err_connection_') ||
+    lower.includes('err_timed_out') ||
+    lower.includes('err_empty_response') ||
+    lower.includes('err_name_not_resolved') ||
+    lower.includes('chrome-error://chromewebdata/') ||
     lower.includes('socks connect') ||
     lower.includes('general socks server failure')
   );

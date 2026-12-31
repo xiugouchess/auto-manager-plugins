@@ -25,6 +25,7 @@ const TRANSIENT_NAV_ERROR_PATTERNS = [
   'err_connection_',
   'err_proxy_',
   'err_tunnel_',
+  'err_socks_',
   'err_timed_out',
   'err_name_not_resolved',
   'err_ssl_',
