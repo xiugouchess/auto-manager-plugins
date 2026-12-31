@@ -112,8 +112,10 @@ const GOOGLE_YOUTUBE_TURN_ON_WATCH_HISTORY_BTN_PATTERN =
 const GOOGLE_YOUTUBE_CONFIRM_WATCH_HISTORY_BTN_PATTERN =
   '(?i)^\\s*(turn on|启用|开启|開啟|啟用|オンにする|사용|activar|activer|aktivieren|включить)\\s*$';
 
-const GOOGLE_KEEP_ALIVE_SCROLL_DELTA_MIN = 260;
-const GOOGLE_KEEP_ALIVE_SCROLL_DELTA_MAX = 480;
+// Chrome translates wheel deltaY 1:1 in CSS pixels; 1080p viewports (~946px tall)
+// need >50% viewport height to cross YouTube Shorts' mandatory scroll-snap threshold.
+const GOOGLE_KEEP_ALIVE_SCROLL_DELTA_MIN = 560;
+const GOOGLE_KEEP_ALIVE_SCROLL_DELTA_MAX = 820;
 const GOOGLE_KEEP_ALIVE_SCROLL_DURATION_MIN_MS = 80;
 const GOOGLE_KEEP_ALIVE_SCROLL_DURATION_MAX_MS = 160;
 const GOOGLE_KEEP_ALIVE_STUCK_SCROLL_RELOAD_THRESHOLD = 3;
@@ -191,18 +193,21 @@ class GoogleKeepAliveProxyFailover {
   }
 }
 
-function cryptoRandInt(minValue: number, maxValue: number): number {
+export function cryptoRandInt(minValue: number, maxValue: number): number {
   if (maxValue <= minValue) return minValue;
   const span = maxValue - minValue + 1;
   try {
-    const b64 = am.crypto.randomBytes({ size: 4, encoding: 'base64' }).data;
-    const bin = atob(b64);
-    const val =
-      ((bin.charCodeAt(0) << 24) >>> 0) |
-      (bin.charCodeAt(1) << 16) |
-      (bin.charCodeAt(2) << 8) |
-      bin.charCodeAt(3);
-    return minValue + (val % span);
+    const maxUint32 = 0x1_0000_0000;
+    const threshold = maxUint32 - (maxUint32 % span);
+    for (let i = 0; i < 8; i++) {
+      const hex = am.crypto.randomBytes({ size: 4, encoding: 'hex' }).data;
+      const val = Number.parseInt(hex, 16) >>> 0;
+      if (val < threshold) {
+        return minValue + (val % span);
+      }
+    }
+    const hex = am.crypto.randomBytes({ size: 4, encoding: 'hex' }).data;
+    return minValue + ((Number.parseInt(hex, 16) >>> 0) % span);
   } catch {
     return minValue + Math.floor(Math.random() * span);
   }
@@ -483,6 +488,7 @@ function waitGoogleKeepAlivePage(node: ControlNode): GoogleKeepAlivePageObs {
       pollIntervalMs: 500,
       initialTimeoutMs: 15_000,
       retryTimeoutMs: 15_000,
+      fallbackURL: GOOGLE_KEEP_ALIVE_YOUTUBE_SHORTS_URL,
       getState: () => getGoogleBrowserState(node, navRefreshed),
       shouldRefresh: (state) =>
         isPageLoadingOrBlank(state) || isGoogleYouTubeBareShortsURL(String(state.url ?? '')),
