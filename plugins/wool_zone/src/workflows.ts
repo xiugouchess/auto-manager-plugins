@@ -19,7 +19,7 @@ import {
   HANDLER_READ_ACTIVATION,
   HANDLER_REGISTER,
   HANDLER_SUBMIT_LOGIN,
-  MODULE_INTERN,
+  MODULE_WOOL_ZONE,
   NODE_ACTIVATE,
   NODE_CLAIM_GRANT,
   NODE_COMPLETE,
@@ -37,7 +37,7 @@ import {
   SIGNAL_ALREADY_REGISTERED,
   SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
-  WORKFLOW_REGISTRATION,
+  WORKFLOW_INTERN_REGISTRATION,
 } from './contract.ts';
 
 const WORKFLOW_NODES = [
@@ -152,10 +152,12 @@ export function workflows(): WorkflowDefinition[] {
   ];
   return [
     {
-      id: WORKFLOW_REGISTRATION,
-      moduleId: MODULE_INTERN,
-      module: MODULE_INTERN,
-      workflow: WORKFLOW_REGISTRATION,
+      id: WORKFLOW_INTERN_REGISTRATION,
+      moduleId: MODULE_WOOL_ZONE,
+      module: MODULE_WOOL_ZONE,
+      workflow: WORKFLOW_INTERN_REGISTRATION,
+      name: 'intern注册',
+      label: 'intern注册',
       executionKind: 'browser',
       webSessionPersistenceModes: ['account'],
       defaultWebSessionPersistenceMode: 'account',

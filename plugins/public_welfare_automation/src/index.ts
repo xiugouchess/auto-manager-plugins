@@ -9,8 +9,6 @@ import {
   HANDLER_AGENTROUTER_CHECKIN,
   HANDLER_ANY_KEEPALIVE,
   HANDLER_ANY_KEEPALIVE_DONE,
-  HANDLER_BORING_CLOUD_CHECK,
-  HANDLER_BORING_CLOUD_COMPLETE,
   HANDLER_CASA_CHECKIN,
   HANDLER_CASA_COMPLETE,
   HANDLER_CHATFLOWS_CHECKIN,
@@ -21,21 +19,11 @@ import {
   HANDLER_COMPLETE,
   HANDLER_HOTARU_CHECKIN,
   HANDLER_INITIALIZE,
-  HANDLER_KEYRUO_COMPLETE,
-  HANDLER_KEYRUO_CREATE_API_KEYS,
-  HANDLER_KEYRUO_INITIALIZE,
-  HANDLER_KEYRUO_PERSIST,
-  HANDLER_KEYRUO_PUSH_SUB2API,
-  HANDLER_KEYRUO_REGISTER,
   HANDLER_NHH_CHECKIN,
   HANDLER_RUNANYTIME_CHECKIN,
-  HANDLER_TELEAGENT_COMPLETE,
-  HANDLER_TELEAGENT_INITIALIZE,
-  HANDLER_TELEAGENT_KEEPALIVE,
   MODULE_PUBLIC_WELFARE_AUTOMATION,
 } from './contract.ts';
 import {
-  accountPluginFieldDefinitions,
   defaultConfig,
   modules,
   normalizeConfig,
@@ -48,7 +36,6 @@ import { nodeDefinitions } from './definitions.ts';
 import { settingOptions } from './setting_options.ts';
 import { workflows } from './workflows.ts';
 import { type ExecuteNodeRequest } from './runtime.ts';
-import { boringCloudCheck, boringCloudCheckComplete } from './nodes/boring_cloud.ts';
 import { casaCheckIn, casaCheckInComplete } from './nodes/casa_checkin.ts';
 import {
   agentRouterCheckIn,
@@ -64,19 +51,6 @@ import {
   runAnyTimeCheckIn,
 } from './nodes/checkin_sites.ts';
 import { anyKeepAlive, anyKeepAliveComplete } from './nodes/any_keepalive.ts';
-import {
-  teleAgentComplete,
-  teleAgentInitialize,
-  teleAgentKeepAlive,
-} from './nodes/teleagent.ts';
-import {
-  keyruoComplete,
-  keyruoCreateAPIKeys,
-  keyruoInitialize,
-  keyruoPersistRegistration,
-  keyruoPushSub2API,
-  keyruoRegisterAccount,
-} from './nodes/keyruo.ts';
 
 type NodeHandler = (req: ExecuteNodeRequest) => NodeOutcome;
 
@@ -91,20 +65,9 @@ const HANDLERS: Record<string, NodeHandler> = {
   [HANDLER_COMPLETE]: publicWelfareComplete,
   [HANDLER_ANY_KEEPALIVE]: anyKeepAlive,
   [HANDLER_ANY_KEEPALIVE_DONE]: anyKeepAliveComplete,
-  [HANDLER_TELEAGENT_INITIALIZE]: teleAgentInitialize,
-  [HANDLER_TELEAGENT_KEEPALIVE]: teleAgentKeepAlive,
-  [HANDLER_TELEAGENT_COMPLETE]: teleAgentComplete,
   [HANDLER_CHATFLOWS_INITIALIZE]: chatflowsInitialize,
   [HANDLER_CHATFLOWS_CHECKIN]: chatflowsCheckIn,
   [HANDLER_CHATFLOWS_COMPLETE]: chatflowsComplete,
-  [HANDLER_KEYRUO_INITIALIZE]: keyruoInitialize,
-  [HANDLER_KEYRUO_REGISTER]: keyruoRegisterAccount,
-  [HANDLER_KEYRUO_CREATE_API_KEYS]: keyruoCreateAPIKeys,
-  [HANDLER_KEYRUO_PERSIST]: keyruoPersistRegistration,
-  [HANDLER_KEYRUO_PUSH_SUB2API]: keyruoPushSub2API,
-  [HANDLER_KEYRUO_COMPLETE]: keyruoComplete,
-  [HANDLER_BORING_CLOUD_CHECK]: boringCloudCheck,
-  [HANDLER_BORING_CLOUD_COMPLETE]: boringCloudCheckComplete,
   [HANDLER_CASA_CHECKIN]: casaCheckIn,
   [HANDLER_CASA_COMPLETE]: casaCheckInComplete,
 };
@@ -133,7 +96,6 @@ export const publicWelfarePlugin: PluginDefinition = {
       modules: modules(),
       workflows: workflows(),
       nodes: nodeDefinitions(),
-      accountFields: accountPluginFieldDefinitions(),
       metadata: {
         runtime: 'js',
         pluginId: MODULE_PUBLIC_WELFARE_AUTOMATION,

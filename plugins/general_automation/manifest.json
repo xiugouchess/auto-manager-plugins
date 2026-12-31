@@ -3,18 +3,15 @@
   "id": "general_automation",
   "name": "通用自动化",
   "version": "1.0.0",
-  "description": "通用自动化与运行诊断插件：包含 Resin IP 信息采集、hCaptcha 数据集采集、浏览器探测、能力验证、混合会话验证及验证码诊断。",
+  "description": "通用自动化插件：包含 Resin IP 信息采集。",
   "runtime": "js",
   "entry": "plugin.js",
   "audience": "all",
   "capabilities": [
     "http",
-    "protocol",
     "browser",
     "controlNodes",
-    "fs",
     "proxy",
-    "webSession",
     "runtime"
   ],
   "hooks": {

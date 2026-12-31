@@ -11,9 +11,7 @@ import {
 
 const PERSISTENCE_MODES = {
   TASK: 'task',
-  ACCOUNT: 'account',
   BOUND_ACCOUNT: 'bound_account',
-  NONE: 'none',
 } as const;
 type WorkflowRegistration = WorkflowDefinition;
 const RUN_STAT = {
@@ -26,8 +24,6 @@ import {
   HANDLER_AGENTROUTER_CHECKIN,
   HANDLER_ANY_KEEPALIVE,
   HANDLER_ANY_KEEPALIVE_DONE,
-  HANDLER_BORING_CLOUD_CHECK,
-  HANDLER_BORING_CLOUD_COMPLETE,
   HANDLER_CASA_CHECKIN,
   HANDLER_CASA_COMPLETE,
   HANDLER_CHATFLOWS_CHECKIN,
@@ -38,23 +34,12 @@ import {
   HANDLER_COMPLETE,
   HANDLER_HOTARU_CHECKIN,
   HANDLER_INITIALIZE,
-  HANDLER_KEYRUO_COMPLETE,
-  HANDLER_KEYRUO_CREATE_API_KEYS,
-  HANDLER_KEYRUO_INITIALIZE,
-  HANDLER_KEYRUO_PERSIST,
-  HANDLER_KEYRUO_PUSH_SUB2API,
-  HANDLER_KEYRUO_REGISTER,
   HANDLER_NHH_CHECKIN,
   HANDLER_RUNANYTIME_CHECKIN,
-  HANDLER_TELEAGENT_COMPLETE,
-  HANDLER_TELEAGENT_INITIALIZE,
-  HANDLER_TELEAGENT_KEEPALIVE,
   MODULE_PUBLIC_WELFARE_AUTOMATION,
   NODE_AGENTROUTER_CHECKIN,
   NODE_ANY_KEEPALIVE,
   NODE_ANY_KEEPALIVE_DONE,
-  NODE_BORING_CLOUD_CHECK,
-  NODE_BORING_CLOUD_COMPLETE,
   NODE_CASA_CHECKIN,
   NODE_CASA_COMPLETE,
   NODE_CHATFLOWS_CHECKIN,
@@ -65,26 +50,14 @@ import {
   NODE_COMPLETE,
   NODE_HOTARU_CHECKIN,
   NODE_INITIALIZE,
-  NODE_KEYRUO_COMPLETE,
-  NODE_KEYRUO_CREATE_API_KEYS,
-  NODE_KEYRUO_INITIALIZE,
-  NODE_KEYRUO_PERSIST,
-  NODE_KEYRUO_PUSH_SUB2API,
-  NODE_KEYRUO_REGISTER,
   NODE_NHH_CHECKIN,
   NODE_RUNANYTIME_CHECKIN,
-  NODE_TELEAGENT_COMPLETE,
-  NODE_TELEAGENT_INITIALIZE,
-  NODE_TELEAGENT_KEEPALIVE,
   RUNTIME_ACTION_SUBMIT_INFORMATION,
   RUNTIME_SIGNAL_CONTINUE,
   WORKFLOW_ANY_KEEPALIVE,
-  WORKFLOW_BORING_CLOUD_CHECK,
   WORKFLOW_CASA_CHECKIN,
   WORKFLOW_CHATFLOWS_CHECKIN,
-  WORKFLOW_KEYRUO_REGISTRATION,
   WORKFLOW_PUBLIC_WELFARE_CHECKIN,
-  WORKFLOW_TELEAGENT_KEEPALIVE,
 } from './contract.ts';
 
 interface FlowNodeRef {
@@ -107,31 +80,6 @@ function finalEdges(nodeId: string): FlowTransition[] {
     { from: nodeId, signal: NODE_SIGNAL.DEFAULT, endFlow: true },
     { from: nodeId, signal: NODE_SIGNAL.FAILED, endFlow: true, failFlow: true },
   ];
-}
-
-function linearTransitions(nodes: FlowNodeRef[]): FlowTransition[] {
-  const finalNode = nodes[nodes.length - 1].id;
-  const edges: FlowTransition[] = [];
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
-    if (i === nodes.length - 1) {
-      edges.push(...finalEdges(node.id));
-      continue;
-    }
-    const nextNode = nodes[i + 1].id;
-    const skipNodeIds = nodes.slice(i + 1, nodes.length - 1).map((later) => later.id);
-    edges.push(
-      { from: node.id, signal: NODE_SIGNAL.DEFAULT, to: nextNode },
-      {
-        from: node.id,
-        signal: NODE_SIGNAL.FAILED,
-        to: finalNode,
-        skipNodeIds,
-        failFlow: true,
-      },
-    );
-  }
-  return workflowTransitions(edges);
 }
 
 function checkInEdges(from: string, nextNode: string, skipNodeIds: string[]): FlowTransition[] {
@@ -318,108 +266,6 @@ function anyKeepAliveRegistration(): WorkflowRegistration {
   };
 }
 
-function teleAgentKeepAliveRegistration(): WorkflowRegistration {
-  const statistics = [
-    { code: RUN_STAT.SUCCESS, label: '成功', resultCodes: [NODE_RESULT.SUCCESS] },
-    { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
-  ];
-  const nodes: FlowNodeRef[] = [
-    { id: NODE_TELEAGENT_INITIALIZE, handler: HANDLER_TELEAGENT_INITIALIZE },
-    { id: NODE_TELEAGENT_KEEPALIVE, handler: HANDLER_TELEAGENT_KEEPALIVE },
-    { id: NODE_TELEAGENT_COMPLETE, handler: HANDLER_TELEAGENT_COMPLETE },
-  ];
-  return {
-    id: WORKFLOW_TELEAGENT_KEEPALIVE,
-    moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
-    executionKind: EXECUTION_KIND.BROWSER,
-    webSessionPersistenceModes: [PERSISTENCE_MODES.TASK, PERSISTENCE_MODES.BOUND_ACCOUNT],
-    defaultWebSessionPersistenceMode: PERSISTENCE_MODES.TASK,
-    nodes,
-    lifecycle: {
-      initializeNodeId: NODE_TELEAGENT_INITIALIZE,
-      finalizeNodeId: NODE_TELEAGENT_COMPLETE,
-    },
-    transitions: linearTransitions(nodes),
-    runtimeActions: [{ id: RUNTIME_ACTION_SUBMIT_INFORMATION, signal: RUNTIME_SIGNAL_CONTINUE }],
-    runStatistics: statistics,
-    runInfo: runInfoMetricsForStatistics(statistics),
-    runPolicy: {
-      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
-    },
-  };
-}
-
-function keyruoRegistration(): WorkflowRegistration {
-  const statistics = [
-    { code: RUN_STAT.SUCCESS, label: '成功', resultCodes: [NODE_RESULT.SUCCESS] },
-    { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
-  ];
-  const nodes: FlowNodeRef[] = [
-    { id: NODE_KEYRUO_INITIALIZE, handler: HANDLER_KEYRUO_INITIALIZE },
-    { id: NODE_KEYRUO_REGISTER, handler: HANDLER_KEYRUO_REGISTER },
-    { id: NODE_KEYRUO_CREATE_API_KEYS, handler: HANDLER_KEYRUO_CREATE_API_KEYS },
-    { id: NODE_KEYRUO_PERSIST, handler: HANDLER_KEYRUO_PERSIST },
-    { id: NODE_KEYRUO_PUSH_SUB2API, handler: HANDLER_KEYRUO_PUSH_SUB2API },
-    { id: NODE_KEYRUO_COMPLETE, handler: HANDLER_KEYRUO_COMPLETE },
-  ];
-  return {
-    id: WORKFLOW_KEYRUO_REGISTRATION,
-    moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
-    executionKind: EXECUTION_KIND.PROTOCOL,
-    webSessionPersistenceModes: [PERSISTENCE_MODES.ACCOUNT],
-    defaultWebSessionPersistenceMode: PERSISTENCE_MODES.ACCOUNT,
-    nodes,
-    lifecycle: {
-      initializeNodeId: NODE_KEYRUO_INITIALIZE,
-      finalizeNodeId: NODE_KEYRUO_COMPLETE,
-    },
-    transitions: linearTransitions(nodes),
-    runStatistics: statistics,
-    runInfo: runInfoMetricsForStatistics(statistics),
-    runPolicy: {
-      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
-    },
-  };
-}
-
-function boringCloudCheckRegistration(): WorkflowRegistration {
-  const statistics = [
-    { code: RUN_STAT.SUCCESS, label: '成功', resultCodes: [NODE_RESULT.SUCCESS] },
-    { code: RUN_STAT.FAILURE, label: '失败', resultCodes: [NODE_RESULT.FAILURE] },
-  ];
-  const nodes: FlowNodeRef[] = [
-    { id: NODE_BORING_CLOUD_CHECK, handler: HANDLER_BORING_CLOUD_CHECK },
-    { id: NODE_BORING_CLOUD_COMPLETE, handler: HANDLER_BORING_CLOUD_COMPLETE },
-  ];
-  return {
-    id: WORKFLOW_BORING_CLOUD_CHECK,
-    moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
-    executionKind: EXECUTION_KIND.API,
-    nodes,
-    lifecycle: {
-      initializeNodeId: NODE_BORING_CLOUD_CHECK,
-      finalizeNodeId: NODE_BORING_CLOUD_COMPLETE,
-    },
-    transitions: workflowTransitions([
-      { from: NODE_BORING_CLOUD_CHECK, signal: NODE_SIGNAL.DEFAULT, to: NODE_BORING_CLOUD_COMPLETE },
-      {
-        from: NODE_BORING_CLOUD_CHECK,
-        signal: NODE_SIGNAL.FAILED,
-        to: NODE_BORING_CLOUD_COMPLETE,
-        failFlow: true,
-      },
-      ...finalEdges(NODE_BORING_CLOUD_COMPLETE),
-    ]),
-    runStatistics: statistics,
-    runInfo: runInfoMetricsForStatistics(statistics),
-    runPolicy: {
-      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
-      progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
-      progressLogScope: PROGRESS_LOG_SCOPE.NODE_RUN,
-    },
-  };
-}
-
 function casaCheckInRegistration(): WorkflowRegistration {
   const statistics = [
     { code: RUN_STAT.SUCCESS, label: '成功', resultCodes: [NODE_RESULT.SUCCESS] },
@@ -461,9 +307,6 @@ export function workflows(): WorkflowRegistration[] {
     publicWelfareCheckInRegistration(),
     chatflowsCheckInRegistration(),
     anyKeepAliveRegistration(),
-    teleAgentKeepAliveRegistration(),
-    keyruoRegistration(),
-    boringCloudCheckRegistration(),
     casaCheckInRegistration(),
   ];
 }

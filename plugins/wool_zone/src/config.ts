@@ -34,11 +34,11 @@ import {
   INTERN_REGISTRATION_PENDING_ACTIVATION,
   INTERN_REGISTRATION_PENDING_LOGIN,
   INTERN_REGISTRATION_REGISTERED,
-  MODULE_INTERN,
   MODULE_SETTING_REGISTRATION_STATUS_FILTERS,
   MODULE_SETTING_STATUS_FILTER_MODE,
-  TASK_TYPE_INTERN,
-  WORKFLOW_REGISTRATION,
+  MODULE_WOOL_ZONE,
+  TASK_TYPE_WOOL_ZONE,
+  WORKFLOW_INTERN_REGISTRATION,
 } from './contract.ts';
 
 export const ACCOUNT_FILTER_MODE_INCLUDE = 'include';
@@ -62,7 +62,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
   const pools = internAccountPools();
   return [
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_REGISTRATION_STATUS,
       label: '注册状态',
       qualifiedLabel: 'Intern注册状态',
@@ -95,7 +96,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       },
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_API_KEY,
       label: 'API Key',
       qualifiedLabel: 'Intern API Key',
@@ -104,7 +106,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       display: secret,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_USERNAME,
       label: '用户名',
       qualifiedLabel: 'Intern用户名',
@@ -112,7 +115,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: false,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_PASSWORD,
       label: '密码',
       qualifiedLabel: 'Intern密码',
@@ -121,7 +125,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       display: secret,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_SSO_UID,
       label: 'SSO UID',
       qualifiedLabel: 'Intern SSO UID',
@@ -129,7 +134,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: false,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_JWT,
       label: 'JWT',
       qualifiedLabel: 'Intern JWT',
@@ -138,7 +144,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       display: secret,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_KEY_ID,
       label: 'Key ID',
       qualifiedLabel: 'Intern Key ID',
@@ -146,7 +153,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: false,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY,
       label: 'Key 幂等键',
       qualifiedLabel: 'Intern Key 幂等键',
@@ -154,7 +162,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: false,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_REGISTRATION_REQUESTED_AT_UNIX_MILLI,
       label: '注册提交时间',
       qualifiedLabel: 'Intern注册提交时间',
@@ -162,7 +171,8 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       defaultVisible: false,
     }),
     accountField({
-      pluginId: TASK_TYPE_INTERN,
+      pluginId: TASK_TYPE_WOOL_ZONE,
+      group: 'Intern',
       key: ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI,
       label: '注册时间',
       qualifiedLabel: 'Intern注册时间',
@@ -174,11 +184,11 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
 
 export function taskTypeDefinition(): TaskTypeDefinition {
   return {
-    id: TASK_TYPE_INTERN,
-    label: 'Intern',
-    accountPluginId: TASK_TYPE_INTERN,
+    id: TASK_TYPE_WOOL_ZONE,
+    label: '羊毛专区',
+    accountPluginId: TASK_TYPE_WOOL_ZONE,
     accountPluginPools: internAccountPools(),
-    persistenceNamespace: TASK_TYPE_INTERN,
+    persistenceNamespace: TASK_TYPE_WOOL_ZONE,
     runtimePolicy: {
       supportsConcurrency: true,
       sharedScopes: {
@@ -204,15 +214,16 @@ export function modules(): ModuleDefinition[] {
   const tt = taskTypeDefinition();
   return [
     {
-      id: MODULE_INTERN,
-      name: 'Intern',
+      id: MODULE_WOOL_ZONE,
+      name: '羊毛专区',
       type: tt.id,
       typeDefinition: tt,
-      defaultWorkflow: WORKFLOW_REGISTRATION,
+      defaultWorkflow: WORKFLOW_INTERN_REGISTRATION,
       workflows: [
         {
-          id: WORKFLOW_REGISTRATION,
-          label: '注册 + 提取 API Key',
+          id: WORKFLOW_INTERN_REGISTRATION,
+          name: 'intern注册',
+          label: 'intern注册',
           runtimeRequirements: {
             accountPool: true,
             browser: true,
@@ -319,7 +330,7 @@ export function defaultModule(): Record<string, unknown> {
 export function defaultConfig(): TaskConfig {
   return {
     runtime: {
-      workflow: WORKFLOW_REGISTRATION,
+      workflow: WORKFLOW_INTERN_REGISTRATION,
       executionRange: 'full',
     },
     module: defaultModule(),
@@ -434,11 +445,11 @@ export function validateStatusFilterConfig(values: Record<string, unknown>): voi
 
 export function validateConfig(config: unknown): void {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error('Intern 模块配置缺失');
+    throw new Error('羊毛专区模块配置缺失');
   }
   const mod = (config as { module?: unknown }).module;
   if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
-    throw new Error('Intern 模块配置缺失');
+    throw new Error('羊毛专区模块配置缺失');
   }
   validateStatusFilterConfig(mod as Record<string, unknown>);
 }

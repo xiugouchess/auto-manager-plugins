@@ -1,34 +1,19 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
 import {
-  browserGetEnvironmentDiagnostics,
-  browserNetworkCaptureRelease,
   buildProxyRequest,
-  controlNodesFinalizeProtocol,
   controlNodesInitBrowser,
   controlNodesReleaseBrowser,
-  httpRequest,
   proxyReleaseLease,
   proxyReleaseTask,
   proxyResolveBrowser,
   runtimeLog,
-  runtimeLogEvent,
-  runtimeSaveDebugArtifact,
   runtimeStateGet,
   runtimeStateSet,
-  webSessionSave,
   type ControlNode,
 } from '@am/compat';
-import {
-  NEXBROWSER_DEFAULT_API_BASE_URL,
-  NEXBROWSER_DEFAULT_APP_VERSION,
-} from './contract.ts';
 
 export const STATE_BROWSER_NODE = 'general_automation.runtime.browser_node';
 export const STATE_PROXY_BINDING = 'general_automation.runtime.proxy_binding';
-export const STATE_PERSISTENCE_MODE = 'general_automation.runtime.persistence_mode';
-export const STATE_PROTOCOL_SESSION_KEY = 'general_automation.runtime.protocol_session_key';
-export const STATE_PROTOCOL_SNAPSHOT = 'general_automation.runtime.protocol_snapshot';
-export const STATE_HCAPTCHA_CAPTURE_ID = 'general_automation.runtime.hcaptcha_capture_id';
 
 export interface ProxyBinding {
   enabled?: boolean;
@@ -79,10 +64,6 @@ export function setStateString(key: string, value: string): void {
 export function clearRuntimeState(): void {
   setStateString(STATE_BROWSER_NODE, '');
   setStateString(STATE_PROXY_BINDING, '');
-  setStateString(STATE_PERSISTENCE_MODE, '');
-  setStateString(STATE_PROTOCOL_SESSION_KEY, '');
-  setStateString(STATE_PROTOCOL_SNAPSHOT, '');
-  setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
 }
 
 export function appendLog(level: 'info' | 'warn' | 'error', message: string): void {
@@ -108,25 +89,6 @@ export interface ParsedTask {
 
 export function asTaskObj(req: NodeRequest): ParsedTask {
   return (req.task && typeof req.task === 'object' ? req.task : {}) as ParsedTask;
-}
-
-export function appendProgressLog(slot: string, level: 'info' | 'warn' | 'error', message: string): void {
-  runtimeLogEvent({
-    level,
-    message,
-    slot,
-  });
-}
-
-export function saveDebugArtifactJSON(name: string, value: unknown): string {
-  const raw = JSON.stringify(value);
-  const bytes = new TextEncoder().encode(raw);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const res = runtimeSaveDebugArtifact(name, '.json', btoa(binary));
-  return res.fileName || res.url || `${name}.json`;
 }
 
 export function getStoredBrowserNode(): ControlNode {
@@ -263,7 +225,6 @@ export function initializeBrowserRuntime(req: NodeRequest, blockResources: boole
     }
 
     const mode = String(asTaskObj(req).config?.webSession?.persistenceMode ?? 'temporary').trim() || 'temporary';
-    setStateString(STATE_PERSISTENCE_MODE, mode);
     const initRes = controlNodesInitBrowser({
       persistenceMode: mode,
       ...(proxyBinding.enabled ? { proxy: proxyBinding } : {}),
@@ -281,32 +242,8 @@ export function executeCompleteNode(req: NodeRequest): NodeOutcome {
   const cleanupErrors: string[] = [];
 
   try {
-    const protocolKey = getStateString(STATE_PROTOCOL_SESSION_KEY).trim();
-    if (protocolKey) {
-      controlNodesFinalizeProtocol();
-    }
-  } catch (err) {
-    cleanupErrors.push(err instanceof Error ? err.message : String(err));
-  }
-
-  try {
     const node = getOptionalBrowserNode();
     if (node) {
-      const captureId = getStateString(STATE_HCAPTCHA_CAPTURE_ID).trim();
-      if (captureId) {
-        try {
-          browserNetworkCaptureRelease(captureId, node);
-        } catch (err) {
-          cleanupErrors.push(err instanceof Error ? err.message : String(err));
-        } finally {
-          setStateString(STATE_HCAPTCHA_CAPTURE_ID, '');
-        }
-      }
-      const mode = getStateString(STATE_PERSISTENCE_MODE).trim();
-      const protocolKey = getStateString(STATE_PROTOCOL_SESSION_KEY).trim();
-      if (protocolKey && mode && mode !== 'temporary') {
-        webSessionSave(protocolKey, {});
-      }
       controlNodesReleaseBrowser(node);
       setStoredBrowserNode(null);
       appendLog('info', '控制节点已释放。');
@@ -348,41 +285,4 @@ export function executeCompleteNode(req: NodeRequest): NodeOutcome {
     status: 'complete',
     resultCode: 'success',
   };
-}
-
-export function resolveNexRecaptchaDiagnosticSiteKey(): string {
-  const resp = httpRequest({
-    method: 'GET',
-    url: `${NEXBROWSER_DEFAULT_API_BASE_URL}/api/app/config`,
-    headers: {
-      Accept: 'application/json',
-      Origin: 'http://127.0.0.1:45535',
-      Referer: 'http://127.0.0.1:45535/',
-      'User-Agent': `NexBrowser/${NEXBROWSER_DEFAULT_APP_VERSION}`,
-      'X-Device-Name': 'AUTOMANAGER-DIAGNOSTIC',
-    },
-    timeoutMs: 30_000,
-  });
-  const text = resp.text().trim();
-  if (resp.status < 200 || resp.status >= 300) {
-    throw new Error(`NexBrowser 配置请求返回 HTTP ${resp.status}: ${text}`);
-  }
-  const parsed = JSON.parse(text) as {
-    siteKey?: string;
-    data?: { siteKey?: string; recaptchaSiteKey?: string };
-  };
-  const key = (
-    parsed.siteKey ||
-    parsed.data?.siteKey ||
-    parsed.data?.recaptchaSiteKey ||
-    ''
-  ).trim();
-  if (!key) {
-    throw new Error('NexBrowser 配置响应缺少 reCAPTCHA sitekey');
-  }
-  return key;
-}
-
-export function getBrowserEnvironmentDiagnostics(node: ControlNode): Record<string, unknown> {
-  return browserGetEnvironmentDiagnostics(node) as Record<string, unknown>;
 }

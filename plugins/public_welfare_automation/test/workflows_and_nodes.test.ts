@@ -6,22 +6,8 @@ import { withMockAm } from '@am/sdk/testing';
 import {
   HANDLER_ANY_KEEPALIVE,
   HANDLER_ANY_KEEPALIVE_DONE,
-  HANDLER_BORING_CLOUD_CHECK,
-  HANDLER_BORING_CLOUD_COMPLETE,
   HANDLER_CASA_CHECKIN,
   HANDLER_CASA_COMPLETE,
-  HANDLER_KEYRUO_COMPLETE,
-  HANDLER_KEYRUO_CREATE_API_KEYS,
-  HANDLER_KEYRUO_INITIALIZE,
-  HANDLER_KEYRUO_PERSIST,
-  HANDLER_KEYRUO_PUSH_SUB2API,
-  HANDLER_KEYRUO_REGISTER,
-  KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
-  KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
-  KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS,
-  KEYRUO_ACCOUNT_PLUGIN_ID,
-  KEYRUO_REGISTRATION_FAILED,
-  KEYRUO_REGISTRATION_REGISTERED,
   MODULE_PUBLIC_WELFARE_AUTOMATION,
   MODULE_SETTING_ANY_KEEPALIVE_AGENT,
   MODULE_SETTING_ANY_KEEPALIVE_API_KEY,
@@ -29,29 +15,17 @@ import {
   MODULE_SETTING_ANY_KEEPALIVE_MODEL,
   MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL,
   MODULE_SETTING_ANY_KEEPALIVE_SESSION_MODE,
-  MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
-  MODULE_SETTING_BORING_CLOUD_PANEL_URL,
-  MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
   MODULE_SETTING_CASA_EMAIL,
   MODULE_SETTING_CASA_PASSWORD,
   MODULE_SETTING_CHECKIN_PLAN_MODE,
-  MODULE_SETTING_KEYRUO_PASSWORD,
-  MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
-  MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
-  MODULE_SETTING_KEYRUO_SUB2API_URL,
-  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
   MODULE_SETTING_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_LINUXDO_PASSWORD,
   MODULE_SETTING_LINUXDO_USERNAME,
   NODE_ANY_KEEPALIVE_DONE,
-  NODE_BORING_CLOUD_COMPLETE,
   NODE_CASA_CHECKIN,
   NODE_CASA_COMPLETE,
-  NODE_KEYRUO_COMPLETE,
   WORKFLOW_ANY_KEEPALIVE,
-  WORKFLOW_BORING_CLOUD_CHECK,
   WORKFLOW_CASA_CHECKIN,
-  WORKFLOW_KEYRUO_REGISTRATION,
   publicWelfarePlugin,
 } from '../src/index.ts';
 import { resolveAnyKeepAliveProfile } from '../src/nodes/any_keepalive_adapters.ts';
@@ -60,16 +34,7 @@ import {
   ANY_KEEPALIVE_SESSION_TOKEN_LIMIT,
   AnyKeepAliveConversation,
 } from '../src/nodes/any_keepalive_session.ts';
-import {
-  normalizeBoringCloudPanelURL,
-  normalizeBoringCloudTargetURL,
-} from '../src/nodes/boring_cloud.ts';
 import { formatCasaUSD } from '../src/nodes/casa_checkin.ts';
-import {
-  generateKeyruoPassword,
-  generateKeyruoShortID,
-  keyruoMatchTargetGroups,
-} from '../src/nodes/keyruo.ts';
 import {
   chatflowsBadgeState,
   classifyChatflowsLoginLanding,
@@ -246,268 +211,6 @@ describe('public_welfare_automation workflows and pure logic', () => {
           task,
         });
         assert.equal(out2?.resultCode, 'success');
-      },
-    );
-  });
-
-  it('normalizes boring_cloud URLs and executes check + complete flow', async () => {
-    assert.equal(normalizeBoringCloudTargetURL('sub.example.com/path'), 'https://sub.example.com/path');
-    assert.equal(normalizeBoringCloudPanelURL('https://panel.example.com/'), 'https://panel.example.com');
-
-    const state = new Map<string, string>();
-    await withMockAm(
-      {
-        'runtime.stateGet': (p) => {
-          const key = (p as { key: string }).key;
-          return { value: state.get(key) ?? '', exists: state.has(key) };
-        },
-        'runtime.stateSet': (p) => {
-          const { key, value } = p as { key: string; value: string };
-          state.set(key, value);
-          return {};
-        },
-        'runtime.logEvent': () => ({}),
-        'http.request': () => ({
-          status: 200,
-          headers: {},
-          finalUrl: 'https://site.example.com',
-          bodyBase64: toBase64('ok'),
-        }),
-      },
-      () => {
-        const task = {
-          id: 't-boring',
-          executionId: 'e-2',
-          workerId: 'w-2',
-          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
-          config: {
-            runtime: { workflow: WORKFLOW_BORING_CLOUD_CHECK },
-            proxy: { source: 'none' },
-            module: {
-              [MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN]: 'site.example.com',
-              [MODULE_SETTING_BORING_CLOUD_PANEL_URL]: 'https://panel.example.com',
-              [MODULE_SETTING_BORING_CLOUD_ACCESS_HASH]: 'hash-xyz',
-            },
-          },
-          runtime: { nodes: [] },
-        };
-        const out1 = publicWelfarePlugin.executeNode?.({
-          handler: HANDLER_BORING_CLOUD_CHECK,
-          nodeId: 'boring-cloud-check',
-          task,
-        });
-        assert.equal(out1?.status, 'complete');
-
-        const out2 = publicWelfarePlugin.executeNode?.({
-          handler: HANDLER_BORING_CLOUD_COMPLETE,
-          nodeId: NODE_BORING_CLOUD_COMPLETE,
-          task,
-        });
-        assert.equal(out2?.resultCode, 'success');
-      },
-    );
-  });
-
-  it('runs Keyruo helpers and full registration + Sub2API push pipeline', async () => {
-    const state = new Map<string, string>();
-    const pluginDataUpdates: Array<{ key: string; value: unknown }> = [];
-    const sub2apiRequests: Array<{ url: string; body: unknown }> = [];
-
-    await withMockAm(
-      {
-        'runtime.stateGet': (p) => {
-          const key = (p as { key: string }).key;
-          return { value: state.get(key) ?? '', exists: state.has(key) };
-        },
-        'runtime.stateSet': (p) => {
-          const { key, value } = p as { key: string; value: string };
-          state.set(key, value);
-          return {};
-        },
-        'runtime.setRunAccount': () => ({}),
-        'runtime.now': () => ({ unixMs: 1_700_000_000_000 }),
-        'crypto.randomBytes': (p) => {
-          const size = (p as { size?: number }).size ?? 4;
-          return { data: crypto.randomBytes(size).toString('hex'), encoding: 'hex', size };
-        },
-        'accountPool.resolvePool': () => ({
-          account: {
-            id: 'g-1',
-            pool: 'google',
-            email: 'alice@example.com',
-            pluginData: {},
-          },
-        }),
-        'accountPool.setPluginData': (p) => {
-          const req = p as { values?: Record<string, string> };
-          for (const [k, v] of Object.entries(req.values ?? {})) {
-            pluginDataUpdates.push({ key: k, value: v });
-          }
-          return {};
-        },
-        'accountPool.releaseTaskAccounts': () => ({}),
-        'webSession.prepare': () => ({ snapshot: {} }),
-        'webSession.save': () => ({}),
-        'protocol.open': () => ({ handle: 'proto-1' }),
-        'protocol.close': () => ({}),
-        'protocol.snapshot': () => ({ snapshot: { cookies: [] } }),
-        'protocol.replaceWebSession': () => ({}),
-        'protocol.request': (p) => {
-          const req = p as { url?: string };
-          if (req.url?.endsWith('/api/v1/auth/register')) {
-            return {
-              status: 200,
-              bodyBase64: toBase64(JSON.stringify({ code: 0, data: { access_token: 'tok-abc' } })),
-            };
-          }
-          if (req.url?.endsWith('/api/v1/groups/available')) {
-            return {
-              status: 200,
-              bodyBase64: toBase64(
-                JSON.stringify({
-                  code: 0,
-                  data: [
-                    { id: 101, name: 'OpenAI Default', platform: 'openai', status: 'active' },
-                    { id: 202, name: 'Claude Default', platform: 'anthropic', status: 'active' },
-                  ],
-                }),
-              ),
-            };
-          }
-          if (req.url?.endsWith('/api/v1/keys')) {
-            const body = JSON.parse(String((p as { body?: string }).body ?? '{}')) as { name?: string };
-            return {
-              status: 200,
-              bodyBase64: toBase64(
-                JSON.stringify({
-                  code: 0,
-                  data: {
-                    key: body.name === 'openai' ? 'sk-keyruo-openai' : 'sk-keyruo-claude',
-                  },
-                }),
-              ),
-            };
-          }
-          return { status: 404, bodyBase64: toBase64('{}') };
-        },
-        'http.request': (p) => {
-          const req = p as { url?: string; body?: string };
-          sub2apiRequests.push({ url: req.url ?? '', body: JSON.parse(req.body ?? '{}') });
-          if (req.url?.includes('/admin/accounts/batch')) {
-            return {
-              status: 200,
-              headers: {},
-              finalUrl: req.url,
-              bodyBase64: toBase64(
-                JSON.stringify({
-                  code: 0,
-                  data: {
-                    success: 2,
-                    failed: 0,
-                    results: [
-                      { id: 7001, name: 'keyruo-test', success: true },
-                      { id: 7002, name: 'keyruo-test', success: true },
-                    ],
-                  },
-                }),
-              ),
-            };
-          }
-          return {
-            status: 200,
-            headers: {},
-            finalUrl: req.url ?? '',
-            bodyBase64: toBase64(JSON.stringify({ code: 0, data: { failed: 0 } })),
-          };
-        },
-      },
-      () => {
-        const pwd = generateKeyruoPassword();
-        assert.equal(pwd.length, 16);
-        assert.match(generateKeyruoShortID(), /^[a-z][a-z0-9]{7,9}$/);
-        const matched = keyruoMatchTargetGroups([
-          { id: 1, name: 'OAI', platform: 'openai', status: 'active' },
-          { id: 2, name: 'ANT', platform: 'anthropic', status: 'active' },
-        ]);
-        assert.equal(matched.openai.id, 1);
-        assert.equal(matched.claude.id, 2);
-
-        const task = {
-          id: 't-keyruo',
-          executionId: 'e-k',
-          workerId: 'w-k',
-          moduleId: MODULE_PUBLIC_WELFARE_AUTOMATION,
-          config: {
-            runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-            account: { source: 'google', accountSelectionMode: 'auto' },
-            proxy: { source: 'none' },
-            module: {
-              [MODULE_SETTING_KEYRUO_PASSWORD]: 'Passw0rd123!',
-              [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true',
-              [MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]: '12',
-              [MODULE_SETTING_KEYRUO_SUB2API_URL]: 'https://sub2api.example.com',
-              [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: 'admin-key',
-            },
-          },
-          runtime: { nodes: [] },
-        };
-
-        for (const handler of [
-          HANDLER_KEYRUO_INITIALIZE,
-          HANDLER_KEYRUO_REGISTER,
-          HANDLER_KEYRUO_CREATE_API_KEYS,
-          HANDLER_KEYRUO_PERSIST,
-          HANDLER_KEYRUO_PUSH_SUB2API,
-        ]) {
-          const res = publicWelfarePlugin.executeNode?.({
-            handler,
-            nodeId: 'n',
-            task,
-            workerId: 'w-k',
-            executionId: 'e-k',
-            parentTaskId: 'p-k',
-          });
-          assert.equal(res?.status, 'complete', `${handler} failed: ${res?.resultMessage}`);
-        }
-        const done = publicWelfarePlugin.executeNode?.({
-          handler: HANDLER_KEYRUO_COMPLETE,
-          nodeId: NODE_KEYRUO_COMPLETE,
-          task,
-          workerId: 'w-k',
-          executionId: 'e-k',
-          parentTaskId: 'p-k',
-        });
-        assert.equal(done?.resultCode, 'success');
-        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_OPENAI_KEY && u.value === 'sk-keyruo-openai'));
-        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY && u.value === 'sk-keyruo-claude'));
-        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_REGISTERED));
-        assert.equal(sub2apiRequests.length, 2);
-
-        // Also validate account marked failed if prior node failed
-        const taskFailed = {
-          ...task,
-          runtime: { nodes: [{ id: 'keyruo-register', order: 1, status: 'failed', resultCode: 'failure', resultMessage: 'boom' }] },
-        };
-        const initFailed = publicWelfarePlugin.executeNode?.({
-          handler: HANDLER_KEYRUO_INITIALIZE,
-          nodeId: 'keyruo-initialize',
-          task: taskFailed,
-          workerId: 'w-k',
-          executionId: 'e-k',
-          parentTaskId: 'p-k',
-        });
-        assert.equal(initFailed?.status, 'complete');
-        const doneFailed = publicWelfarePlugin.executeNode?.({
-          handler: HANDLER_KEYRUO_COMPLETE,
-          nodeId: NODE_KEYRUO_COMPLETE,
-          task: taskFailed,
-          workerId: 'w-k',
-          executionId: 'e-k',
-          parentTaskId: 'p-k',
-        });
-        assert.equal(doneFailed?.resultCode, 'failure');
-        assert.ok(pluginDataUpdates.some((u) => u.key === KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS && u.value === KEYRUO_REGISTRATION_FAILED));
-        assert.ok(KEYRUO_ACCOUNT_PLUGIN_ID === 'keyruo');
       },
     );
   });

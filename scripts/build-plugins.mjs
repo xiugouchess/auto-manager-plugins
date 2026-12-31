@@ -19,19 +19,20 @@ const DOS_DATE_2020_01_01 = ((2020 - 1980) << 9) | (1 << 5) | 1; // 0x5021
 const UNIX_REGULAR_FILE_ATTRS = (0o100644 << 16) >>> 0;
 
 /**
- * Canonical 14 official plugins (`dir -> id`, plus optional `uiDir`).
+ * Canonical 15 official plugins (`dir -> id`, plus optional `uiDir`).
  */
 export const OFFICIAL_PLUGINS = [
   { dir: 'workbuddy', id: 'workbuddy' },
   { dir: 'whatsapp', id: 'whatsapp' },
   { dir: 'x', id: 'x' },
   { dir: 'oracle', id: 'oracle' },
-  { dir: 'intern', id: 'intern' },
+  { dir: 'wool_zone', id: 'wool_zone' },
   { dir: 'mirasim', id: 'mirasim' },
   { dir: 'grok', id: 'grok' },
   { dir: 'microsoft', id: 'microsoft' },
   { dir: 'nodefetch', id: 'node_fetch' },
   { dir: 'general_automation', id: 'general_automation' },
+  { dir: 'runtime_diagnostics', id: 'runtime_diagnostics' },
   { dir: 'public_welfare_automation', id: 'public_welfare_automation' },
   { dir: 'umgc', id: 'umgc' },
   { dir: 'openai', id: 'openai' },

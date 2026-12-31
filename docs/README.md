@@ -43,7 +43,7 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 
 ---
 
-## 官方插件索引（14 个）
+## 官方插件索引（15 个）
 
 | 插件 ID | 源码目录 | 目标受众 | 核心能力与特性 | 插件说明 |
 |---------|----------|----------|----------------|----------|
@@ -51,13 +51,14 @@ AutoManager 插件运行于平台提供的 **JavaScript ES2020 运行时**：
 | `whatsapp` | `plugins/whatsapp` | `all` | `whatsapp.*` + `sms.*` 驱动 wa-app 注册与接码 | [plugins/whatsapp/README.md](../plugins/whatsapp/README.md) |
 | `x` | `plugins/x` | `all` | 多模式代理切换、邮箱收码与 X 自动注册 | [plugins/x/README.md](../plugins/x/README.md) |
 | `oracle` | `plugins/oracle` | `all` | 云账号注册（hCaptcha / 账单区号）与免费实例 API 自动开机（资源缓存、多 AD 防并发、本地防重复开机与成功回灌） | [plugins/oracle/README.md](../plugins/oracle/README.md) |
-| `intern` | `plugins/intern` | `all` | 注册激活、邮件链接解析与 API Key 提取 | [plugins/intern/README.md](../plugins/intern/README.md) |
+| `wool_zone` | `plugins/wool_zone` | `all` | 羊毛专区：Intern 账号注册激活、邮件链接解析与 API Key 提取 | [plugins/wool_zone/README.md](../plugins/wool_zone/README.md) |
 | `mirasim` | `plugins/mirasim` | `all` | 注册后由插件经 `http.request` 自行对接平台 | [plugins/mirasim/README.md](../plugins/mirasim/README.md) |
 | `grok` | `plugins/grok` | `all` | 协议/浏览器注册、`authorizeGrokSSO` 与 Turnstile 诊断 | [plugins/grok/README.md](../plugins/grok/README.md) |
 | `microsoft` | `plugins/microsoft` | `all` | Outlook OAuth 刷新、别名创建、`updateOutlookToken` | [plugins/microsoft/README.md](../plugins/microsoft/README.md) |
 | `node_fetch` | `plugins/nodefetch` | `all` | Resin 节点同步、`nexbrowser` 额度领取与持久化计数 | [plugins/nodefetch/README.md](../plugins/nodefetch/README.md) |
-| `general_automation` | `plugins/general_automation` | `all` | Resin IP 采集、浏览器能力矩阵、混合会话诊断与 `hcaptcha_dataset_collection`（`adminOnly` 宿主机落盘采集） | [plugins/general_automation/README.md](../plugins/general_automation/README.md) |
-| `public_welfare_automation` | `plugins/public_welfare_automation` | `all` | 多站点自动签到保活，并由插件经 `http.request` 自行对接平台 | [plugins/public_welfare_automation/README.md](../plugins/public_welfare_automation/README.md) |
+| `general_automation` | `plugins/general_automation` | `all` | 通用自动化：Resin IP 信息采集（IPPure / ping0 评分与纯净度聚合） | [plugins/general_automation/README.md](../plugins/general_automation/README.md) |
+| `runtime_diagnostics` | `plugins/runtime_diagnostics` | `all` | 运行诊断：浏览器与控制节点探测、GPU 队列、能力验证、混合会话诊断、验证码诊断、`hcaptcha_dataset_collection`（`adminOnly` 宿主机落盘采集）与 hCaptcha 测试 3X3 | [plugins/runtime_diagnostics/README.md](../plugins/runtime_diagnostics/README.md) |
+| `public_welfare_automation` | `plugins/public_welfare_automation` | `all` | 公益站签到：多站点公益签到、ChatFlows 签到、Casa 签到与兼容 API 保活 | [plugins/public_welfare_automation/README.md](../plugins/public_welfare_automation/README.md) |
 | `umgc` | `plugins/umgc` | `all` | UMGC 申请、本地 QR 解码与 `totp.generate` 绑定、选课 | [plugins/umgc/README.md](../plugins/umgc/README.md) |
 | `openai` | `plugins/openai` | `all` | 注册/登录、Sentinel `sandbox.eval` PoW、工作空间字段合并 | [plugins/openai/README.md](../plugins/openai/README.md) |
 | `google` | `plugins/google` | `all` | 多工作流、模拟器 Gemini、Blob 流式资源、`onTick` 与 5 页工作台 | [plugins/google/README.md](../plugins/google/README.md) |

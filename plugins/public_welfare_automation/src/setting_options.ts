@@ -1,5 +1,4 @@
 import {
-  getString,
   httpRequest,
   proxyReleaseLease,
   proxyReleaseTask,
@@ -9,14 +8,10 @@ import {
   type TaskSettingItem,
 } from '@am/compat';
 import {
-  KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE,
   MODULE_PUBLIC_WELFARE_AUTOMATION,
   MODULE_SETTING_ANY_KEEPALIVE_API_KEY,
   MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL,
-  MODULE_SETTING_KEYRUO_SUB2API_URL,
-  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
 } from './contract.ts';
-import { listSub2APIProxies } from './sub2api_client.ts';
 import { isPlainRecord, normalizeRawText, normalizeSingleLineText, normalizeTextList } from './config.ts';
 import { MODEL_OPTIONS_SOURCE } from './keepalive_profile.ts';
 
@@ -61,26 +56,6 @@ export function anyKeepAliveModelsEndpoint(rawInput: string): string {
   parsed.search = '';
   parsed.hash = '';
   return parsed.toString();
-}
-
-function keyruoSub2APIProxyOptions(taskConfig: TaskConfig): SettingOption[] {
-  const moduleConfig = isPlainRecord(taskConfig?.module) ? taskConfig.module : {};
-  const url = getString(moduleConfig, MODULE_SETTING_KEYRUO_SUB2API_URL);
-  const adminKey = getString(moduleConfig, MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY);
-  const proxies = listSub2APIProxies({ url, adminKey });
-  const options: SettingOption[] = [{ value: '', label: '不使用代理' }];
-  for (const item of proxies ?? []) {
-    const id = typeof item.id === 'number' ? Math.trunc(item.id) : 0;
-    if (id <= 0) {
-      throw new Error('Sub2API 代理池 ID 无效');
-    }
-    const label = String(item.name ?? '').trim();
-    if (label === '') {
-      throw new Error(`Sub2API 代理池名称为空: ${id}`);
-    }
-    options.push({ value: String(id), label });
-  }
-  return options;
 }
 
 function buildTempProxyRequest(scope: string, taskConfig: TaskConfig): Record<string, unknown> {
@@ -220,8 +195,6 @@ export function settingOptions(
   switch (source) {
     case MODEL_OPTIONS_SOURCE:
       return { options: anyKeepAliveModelOptions(taskConfig), handled: true };
-    case KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE:
-      return { options: keyruoSub2APIProxyOptions(taskConfig), handled: true };
     default:
       return { options: [], handled: false };
   }

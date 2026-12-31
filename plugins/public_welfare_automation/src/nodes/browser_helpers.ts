@@ -259,20 +259,6 @@ export function browserNodeClick(
   return browserClick(request, node) as BrowserActionResult;
 }
 
-export function browserNodeClickPoint(
-  node: ControlNodeRef,
-  request: { x: number; y: number; method?: string; coordinateSpace?: string },
-): BrowserActionResult {
-  return am.browser.clickPoint({ node, request }) as BrowserActionResult;
-}
-
-export function browserNodeHoverPoint(
-  node: ControlNodeRef,
-  request: { x: number; y: number; durationMs?: number },
-): { ok?: boolean; message?: string } {
-  return am.browser.hoverPoint({ node, request }) as { ok?: boolean; message?: string };
-}
-
 export interface BrowserElementResult {
   url: string;
   tagName: string;

@@ -9,7 +9,6 @@ import {
   browserGetState,
   buildProxyRequest,
   controlNodesInitBrowser,
-  controlNodesInitProtocol,
   controlNodesReleaseBrowser,
   NODE_RESULT,
   proxyReleaseLease,
@@ -23,7 +22,6 @@ import {
   runtimeStateGet,
   runtimeStateSet,
   runtimeWaitSignal,
-  type AccountPoolBinding,
   type ControlNode,
   type TaskConfig,
 } from '@am/compat';
@@ -87,18 +85,10 @@ export const RUNTIME_STATE_ANY_KEEPALIVE_OUTCOME =
   'public_welfare_automation.any_keepalive.outcome';
 export const RUNTIME_STATE_CHATFLOWS_OUTCOME =
   'public_welfare_automation.chatflows.outcome';
-export const RUNTIME_STATE_TELEAGENT_OUTCOME =
-  'public_welfare_automation.teleagent.outcome';
-export const RUNTIME_STATE_BORING_CLOUD_OUTCOME =
-  'public_welfare_automation.boring_cloud_check.outcome';
 
 export interface PersistedResources {
-  account?: AccountPoolBinding;
   proxy?: ProxyBinding;
   node?: ControlNodeRef;
-  protocolSessionId?: string;
-  protocolAccountId?: string;
-  protocolPersistenceMode?: string;
   state: Record<string, string>;
 }
 
@@ -107,12 +97,8 @@ export class RuntimeResourceStore {
 
   constructor(initial?: Partial<PersistedResources>) {
     this.data = {
-      account: initial?.account,
       proxy: initial?.proxy,
       node: initial?.node,
-      protocolSessionId: initial?.protocolSessionId,
-      protocolAccountId: initial?.protocolAccountId,
-      protocolPersistenceMode: initial?.protocolPersistenceMode,
       state: initial?.state ? { ...initial.state } : {},
     };
   }
@@ -229,27 +215,6 @@ export function initializeBrowserNode(
   });
   resources.data.node = res.node;
   return res.node;
-}
-
-export function initializeProtocolRuntime(
-  req: ExecuteNodeRequest,
-  resources: RuntimeResourceStore,
-  proxyBinding: ProxyBinding,
-  accountRef?: { pool: string; id: string },
-): string {
-  const persistenceMode = taskWebSessionPersistenceMode(req, 'task');
-  const res = controlNodesInitProtocol({
-    taskId: taskWorkerId(req),
-    moduleId: req.task?.moduleId,
-    persistenceMode,
-    accountRef,
-    proxy: proxyBinding,
-  });
-  const key = String(res.webSessionKey ?? '');
-  resources.data.protocolSessionId = key;
-  resources.data.protocolAccountId = accountRef?.id ?? '';
-  resources.data.protocolPersistenceMode = persistenceMode;
-  return key;
 }
 
 export function cleanupRuntimeResources(

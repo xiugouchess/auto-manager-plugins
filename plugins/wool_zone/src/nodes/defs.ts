@@ -34,7 +34,7 @@ import {
   NODE_REGISTER,
   NODE_RESULT_QUOTA_BLOCKED,
   NODE_SUBMIT_LOGIN,
-  TASK_TYPE_INTERN,
+  TASK_TYPE_WOOL_ZONE,
 } from '../contract.ts';
 
 function buildNodeDefinition(id: string, name: string, handler: string): TaskNodeRegistration {
@@ -110,7 +110,7 @@ function buildNodeDefinition(id: string, name: string, handler: string): TaskNod
   }
 
   return nodeDefinition({
-    taskType: TASK_TYPE_INTERN,
+    taskType: TASK_TYPE_WOOL_ZONE,
     id,
     name,
     group: 'Intern 注册',

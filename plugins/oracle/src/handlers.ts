@@ -29,11 +29,6 @@ import {
   HANDLER_CHECK_RESULT,
   HANDLER_CLOSE_PAYMENT,
   HANDLER_COMPLETE,
-  HANDLER_DIAGNOSTIC_COMPLETE,
-  HANDLER_DIAGNOSTIC_FILL_IDENTITY,
-  HANDLER_DIAGNOSTIC_INITIALIZE,
-  HANDLER_DIAGNOSTIC_OPEN_SIGNUP,
-  HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA,
   HANDLER_FILL_ACCOUNT,
   HANDLER_FILL_ADDRESS,
   HANDLER_FILL_IDENTITY,
@@ -333,63 +328,6 @@ function executeSolveCaptcha(): NodeOutcome {
   return outcomeComplete();
 }
 
-function executeDiagnosticSolveCaptcha(): NodeOutcome {
-  const node = requireBrowserNode();
-  const page = browserGetState(node);
-  if (!isSignupOrigin(String(page.url ?? ''))) {
-    throw new AmError('INVALID_ORIGIN', '当前页面不是 Oracle 注册站点');
-  }
-  const result = browserSolveHcaptcha(
-    { pageMode: 'current_page', pageUrl: page.url },
-    node,
-  );
-  const phase = String(result?.phase ?? '').trim();
-  const token = String(result?.token ?? '').trim();
-  if (!result || phase !== 'passed' || token === '') {
-    const msg =
-      String(result?.message ?? '').trim() ||
-      String(result?.rejectReason ?? '').trim() ||
-      (phase ? `hCaptcha phase=${phase}` : 'hCaptcha 未返回 token');
-    throw new AmError('CAPTCHA_UNSOLVED', msg);
-  }
-  am.log.info('Oracle 注册诊断已通过 hCaptcha 并拿到 token，立即结束');
-  return outcomeComplete(
-    { phase, tokenLength: token.length },
-    { resultCode: 'success', resultMessage: 'Oracle 注册诊断：已通过 hCaptcha 并拿到 token' },
-  );
-}
-
-function executeDiagnosticInitialize(task: TaskLike): NodeOutcome {
-  validateIdentityInput(task);
-  if (loadBrowserNode()) {
-    throw new AmError('BROWSER_ALREADY_INITIALIZED', 'Oracle 诊断浏览器已初始化，请先停止任务再重新初始化');
-  }
-  clearRuntimeResources();
-  const account = resolveAccountPool(buildAccountPoolRequest(task));
-  saveRuntimeAccount(account);
-  runtimeSetRunAccount(accountRefOf(account.account), account.account.email);
-
-  const proxyCfg = (task.config?.proxy as Record<string, unknown> | undefined) ?? {};
-  const proxySource = configHelpers.getString(proxyCfg, 'source', 'none').toLowerCase() || 'none';
-  let binding: ProxyBinding = {};
-  if (proxySource !== 'none') {
-    binding = proxyResolveBrowser(buildProxyRequest(task)) as ProxyBinding;
-    if (!binding.enabled) {
-      throw new AmError('MISSING_PROXY', 'Oracle 诊断未获取到配置的代理');
-    }
-    saveRuntimeProxy(binding);
-    runtimeSetRunProxy(binding as Record<string, unknown>);
-  }
-  const webSessionCfg = (task.config?.webSession as Record<string, unknown> | undefined) ?? {};
-  const initResp = controlNodesInitBrowser({
-    persistenceMode: String(webSessionCfg.persistenceMode ?? 'temporary').trim() || 'temporary',
-    accountRef: accountRefOf(account.account),
-    proxy: binding,
-  });
-  saveBrowserNode(initResp.node);
-  return outcomeComplete();
-}
-
 function executeSendVerification(): NodeOutcome {
   const node = requireBrowserNode();
   const page = browserGetState(node);
@@ -662,11 +600,6 @@ const HANDLER_MAP: Record<string, (task: TaskLike) => NodeOutcome> = {
   [HANDLER_CHECK_RESULT]: wrapOracleHandler(() => executeCheckResult()),
   [HANDLER_WAIT_FOR_INSPECTION]: wrapOracleHandler(() => executeWaitForInspection()),
   [HANDLER_COMPLETE]: wrapOracleHandler(executeComplete),
-  [HANDLER_DIAGNOSTIC_INITIALIZE]: wrapOracleHandler(executeDiagnosticInitialize),
-  [HANDLER_DIAGNOSTIC_OPEN_SIGNUP]: wrapOracleHandler(() => executeOpenSignup()),
-  [HANDLER_DIAGNOSTIC_FILL_IDENTITY]: wrapOracleHandler(executeFillIdentity),
-  [HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA]: wrapOracleHandler(() => executeDiagnosticSolveCaptcha()),
-  [HANDLER_DIAGNOSTIC_COMPLETE]: wrapOracleHandler(executeComplete),
   [HANDLER_LAUNCH_INITIALIZE]: wrapOracleHandler(executeLaunchInitialize),
   [HANDLER_LAUNCH_ACQUIRE_PROXY]: wrapOracleHandler(executeLaunchAcquireProxy),
   [HANDLER_LAUNCH_DISCOVER_RESOURCES]: wrapOracleHandler(executeLaunchDiscoverResources),

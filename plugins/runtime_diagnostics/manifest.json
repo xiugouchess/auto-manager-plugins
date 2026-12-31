@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "runtime_diagnostics",
+  "name": "运行诊断",
+  "version": "1.0.0",
+  "description": "运行诊断插件：包含浏览器与控制节点探测、GPU 队列、能力验证、混合会话验证、验证码诊断、hCaptcha 数据集采集与 hCaptcha 测试 3X3。",
+  "runtime": "js",
+  "entry": "plugin.js",
+  "audience": "all",
+  "capabilities": [
+    "http",
+    "protocol",
+    "browser",
+    "controlNodes",
+    "accountPool",
+    "fs",
+    "proxy",
+    "webSession",
+    "runtime"
+  ],
+  "hooks": {
+    "tickIntervalSeconds": 0,
+    "onTaskFinished": false
+  }
+}

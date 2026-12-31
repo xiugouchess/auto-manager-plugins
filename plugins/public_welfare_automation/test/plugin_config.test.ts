@@ -4,21 +4,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { withMockAm } from '@am/sdk/testing';
 import {
-  ACCOUNT_FIELD_PROXY_IDENTITY,
-  ACCOUNT_FIELD_PROXY_SOURCE,
-  ACCOUNT_SELECTION_GENERATE,
   ANYROUTER_LOGIN_DISABLED,
   ANYROUTER_LOGIN_PASSWORD,
-  BORING_CLOUD_DEFAULT_PANEL_URL,
   CHECKIN_SIGNAL_SITE_EXCEPTION,
   CIALLO_LOGIN_DISABLED,
   CIALLO_LOGIN_LINUXDO,
-  KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
-  KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
-  KEYRUO_ACCOUNT_FIELD_PASSWORD,
-  KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS,
-  KEYRUO_REGISTRATION_PENDING,
-  KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE,
   LINUXDO_LOGIN_DISABLED,
   LINUXDO_LOGIN_PASSWORD,
   MODEL_OPTIONS_SOURCE,
@@ -28,33 +18,23 @@ import {
   MODULE_SETTING_ANY_KEEPALIVE_MODEL,
   MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL,
   MODULE_SETTING_ANYROUTER_LOGIN_METHOD,
-  MODULE_SETTING_BORING_CLOUD_ACCESS_HASH,
-  MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN,
   MODULE_SETTING_CASA_EMAIL,
   MODULE_SETTING_CASA_PASSWORD,
   MODULE_SETTING_CHATFLOWS_PASSWORD,
   MODULE_SETTING_CHATFLOWS_USERNAME,
+  MODULE_SETTING_CHECKIN_PLAN_MODE,
   MODULE_SETTING_CIALLO_LOGIN_METHOD,
-  MODULE_SETTING_KEYRUO_SUB2API_ENABLED,
-  MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID,
-  MODULE_SETTING_KEYRUO_SUB2API_URL,
-  MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY,
   MODULE_SETTING_LINUXDO_LOGIN_METHOD,
   MODULE_SETTING_LINUXDO_PASSWORD,
   MODULE_SETTING_LINUXDO_USERNAME,
-  MODULE_SETTING_TELEAGENT_PASSWORD,
-  MODULE_SETTING_TELEAGENT_USERNAME,
   NODE_CHECKIN,
   NODE_COMPLETE,
   NODE_HOTARU_CHECKIN,
   NODE_INITIALIZE,
   WORKFLOW_ANY_KEEPALIVE,
-  WORKFLOW_BORING_CLOUD_CHECK,
   WORKFLOW_CASA_CHECKIN,
   WORKFLOW_CHATFLOWS_CHECKIN,
-  WORKFLOW_KEYRUO_REGISTRATION,
   WORKFLOW_PUBLIC_WELFARE_CHECKIN,
-  WORKFLOW_TELEAGENT_KEEPALIVE,
   anyKeepAliveModelsEndpoint,
   codexVersionFromAgent,
   defaultConfig,
@@ -77,32 +57,32 @@ function readPluginSourceFiles(dir: string): string[] {
 }
 
 describe('public_welfare_automation manifest, describe & config', () => {
-  it('uses js runtime with all required capabilities and pure ES2020 src', () => {
+  it('uses js runtime with 7 required capabilities, Chinese name, and pure ES2020 src', () => {
     const manifestPath = path.resolve(import.meta.dirname, '../manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
       id: string;
+      name: string;
       runtime: string;
       entry: string;
       audience: string;
       capabilities: string[];
     };
     assert.equal(manifest.id, MODULE_PUBLIC_WELFARE_AUTOMATION);
+    assert.equal(manifest.name, '公益站签到');
     assert.equal(manifest.runtime, 'js');
     assert.equal(manifest.entry, 'plugin.js');
     assert.equal(manifest.audience, 'all');
-    for (const cap of [
+    assert.deepEqual(manifest.capabilities, [
       'http',
       'browser',
       'controlNodes',
       'proxy',
-      'protocol',
-      'accountPool',
-      'persistentData',
       'webSession',
+      'persistentData',
       'runtime',
-    ]) {
-      assert.ok(manifest.capabilities.includes(cap), `missing capability ${cap}`);
-    }
+    ]);
+    assert.ok(!manifest.capabilities.includes('protocol'), 'unexpected protocol capability');
+    assert.ok(!manifest.capabilities.includes('accountPool'), 'unexpected accountPool capability');
     assert.ok(!manifest.capabilities.includes('captchaVlm'), 'unexpected captchaVlm capability');
 
     const srcRoot = path.resolve(import.meta.dirname, '../src');
@@ -115,27 +95,36 @@ describe('public_welfare_automation manifest, describe & config', () => {
     }
   });
 
-  it('describes 1 module, 7 workflows, 26 nodes, keyruo account fields, and result_code stats', () => {
+  it('describes 1 module, 4 workflows, 15 nodes, no accountFields, and result_code stats', () => {
     const desc = publicWelfarePlugin.describe();
+    assert.equal(desc.taskTypes?.length, 1);
+    assert.equal(desc.taskTypes?.[0].label, '公益站签到');
+    assert.equal(desc.taskTypes?.[0].accountPluginId, undefined);
+    assert.equal(desc.taskTypes?.[0].accountPluginPools, undefined);
     assert.equal(desc.modules?.length, 1);
     assert.equal(desc.modules?.[0].id, MODULE_PUBLIC_WELFARE_AUTOMATION);
+    assert.equal(desc.modules?.[0].name, '公益站签到');
     assert.equal(desc.modules?.[0].defaultWorkflow, WORKFLOW_PUBLIC_WELFARE_CHECKIN);
-    assert.equal(desc.workflows?.length, 7);
-    assert.equal(desc.nodes?.length, 26);
+    assert.equal(desc.workflows?.length, 4);
+    assert.equal(desc.nodes?.length, 15);
     assert.deepEqual(
       desc.workflows?.map((w) => w.id),
       [
         WORKFLOW_PUBLIC_WELFARE_CHECKIN,
         WORKFLOW_CHATFLOWS_CHECKIN,
         WORKFLOW_ANY_KEEPALIVE,
-        WORKFLOW_TELEAGENT_KEEPALIVE,
-        WORKFLOW_KEYRUO_REGISTRATION,
-        WORKFLOW_BORING_CLOUD_CHECK,
         WORKFLOW_CASA_CHECKIN,
       ],
     );
+    const modWorkflowById = new Map((desc.modules?.[0].workflows ?? []).map((wf) => [wf.id, wf]));
+    assert.equal(modWorkflowById.get(WORKFLOW_ANY_KEEPALIVE)?.label, 'any保活');
+    assert.equal(
+      (modWorkflowById.get(WORKFLOW_PUBLIC_WELFARE_CHECKIN)?.runtimeRequirements as { protocol?: boolean } | undefined)
+        ?.protocol,
+      undefined,
+    );
     const byId = new Map((desc.workflows ?? []).map((wf) => [wf.id, wf]));
-    for (const id of [WORKFLOW_PUBLIC_WELFARE_CHECKIN, WORKFLOW_CHATFLOWS_CHECKIN, WORKFLOW_TELEAGENT_KEEPALIVE]) {
+    for (const id of [WORKFLOW_PUBLIC_WELFARE_CHECKIN, WORKFLOW_CHATFLOWS_CHECKIN]) {
       assert.deepEqual(byId.get(id)?.webSessionPersistenceModes, ['task', 'bound_account'], `${id} persistence modes`);
     }
     for (const wf of desc.workflows ?? []) {
@@ -170,22 +159,13 @@ describe('public_welfare_automation manifest, describe & config', () => {
         ),
     );
 
-    assert.deepEqual(
-      desc.accountFields?.map((f) => f.key),
-      [
-        KEYRUO_ACCOUNT_FIELD_REGISTRATION_STATUS,
-        KEYRUO_ACCOUNT_FIELD_PASSWORD,
-        KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
-        KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
-        ACCOUNT_FIELD_PROXY_SOURCE,
-        ACCOUNT_FIELD_PROXY_IDENTITY,
-      ],
-    );
+    assert.equal(desc.accountFields, undefined);
   });
 
   it('normalizes and validates each workflow configuration', () => {
     const def = defaultConfig();
     assert.equal(def.runtime.workflow, WORKFLOW_PUBLIC_WELFARE_CHECKIN);
+    assert.equal('account' in def, false);
     assert.equal(def.module[MODULE_SETTING_ANYROUTER_LOGIN_METHOD], ANYROUTER_LOGIN_DISABLED);
     assert.ok(ANYROUTER_LOGIN_PASSWORD);
 
@@ -206,35 +186,6 @@ describe('public_welfare_automation manifest, describe & config', () => {
     assert.equal(normalized.module[MODULE_SETTING_ANY_KEEPALIVE_PLATFORM_URL], 'https://api.example.com');
     assert.equal(normalized.module[MODULE_SETTING_ANY_KEEPALIVE_API_KEY], 'sk-test-1\nsk-test-2');
 
-    // validateConfig checks Keyruo structural constraints cleanly
-    assert.throws(() =>
-      publicWelfarePlugin.validateConfig?.({
-        config: {
-          runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-          account: { source: 'outlook' },
-          module: {},
-        },
-      }),
-    );
-    assert.throws(() =>
-      publicWelfarePlugin.validateConfig?.({
-        config: {
-          runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-          account: { source: 'google' },
-          module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: true },
-        },
-      }),
-    );
-    assert.throws(() =>
-      publicWelfarePlugin.validateConfig?.({
-        config: {
-          runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-          account: { source: 'google' },
-          module: { [MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID]: 'not-a-number' },
-        },
-      }),
-    );
-
     assert.equal(CIALLO_LOGIN_LINUXDO, 'linuxdo');
     assert.equal(CIALLO_LOGIN_DISABLED, 'disabled');
     assert.equal(LINUXDO_LOGIN_DISABLED, 'disabled');
@@ -243,7 +194,7 @@ describe('public_welfare_automation manifest, describe & config', () => {
     assert.equal(MODULE_SETTING_CIALLO_LOGIN_METHOD, 'cialloLoginMethod');
     assert.equal(MODULE_SETTING_LINUXDO_LOGIN_METHOD, 'linuxDoLoginMethod');
 
-    // Valid teleagent & chatflows & boring_cloud configs
+    // Valid chatflows config
     assert.doesNotThrow(() =>
       publicWelfarePlugin.validateConfig?.({
         config: {
@@ -255,77 +206,23 @@ describe('public_welfare_automation manifest, describe & config', () => {
         },
       }),
     );
-    assert.doesNotThrow(() =>
-      publicWelfarePlugin.validateConfig?.({
-        config: {
-          runtime: { workflow: WORKFLOW_TELEAGENT_KEEPALIVE },
-          module: {
-            [MODULE_SETTING_TELEAGENT_USERNAME]: 'user',
-            [MODULE_SETTING_TELEAGENT_PASSWORD]: 'pass',
-          },
-        },
-      }),
-    );
-    assert.doesNotThrow(() =>
-      publicWelfarePlugin.validateConfig?.({
-        config: {
-          runtime: { workflow: WORKFLOW_BORING_CLOUD_CHECK },
-          module: {
-            [MODULE_SETTING_BORING_CLOUD_SITE_DOMAIN]: 'example.com',
-            [MODULE_SETTING_BORING_CLOUD_ACCESS_HASH]: 'hash-123',
-          },
-        },
-      }),
-    );
 
-    // Dynamic settingConfigValues & runtimeRequirements
-    const normalizedKeyruo = (
-      publicWelfarePlugin.normalizeConfig?.({
-        module: MODULE_PUBLIC_WELFARE_AUTOMATION,
-        config: {
-          runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-          module: {
-            [MODULE_SETTING_KEYRUO_SUB2API_URL]: ' https://sub2api.example.com/// ',
-            [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: ' admin-key ',
-          },
-        },
-      }) as { config: ReturnType<typeof defaultConfig> }
-    ).config;
-    assert.equal(normalizedKeyruo.module[MODULE_SETTING_KEYRUO_SUB2API_URL], 'https://sub2api.example.com');
-    assert.equal(normalizedKeyruo.module[MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY], 'admin-key');
     const vals = publicWelfarePlugin.settingConfigValues?.({
-      config: normalizedKeyruo,
-      key: `module.${MODULE_SETTING_KEYRUO_SUB2API_ENABLED}`,
+      config: def,
+      key: `module.${MODULE_SETTING_CHECKIN_PLAN_MODE}`,
     }) as { values: string[]; handled: boolean };
     assert.equal(vals.handled, true);
-    assert.deepEqual(vals.values, ['false']);
-
-    const reqGen = publicWelfarePlugin.runtimeRequirements?.({
-      config: {
-        runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-        account: { accountSelectionMode: ACCOUNT_SELECTION_GENERATE },
-        module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true' },
-      },
-    }) as { requirements: { accountPool?: boolean }; handled: boolean };
-    assert.equal(reqGen.handled, true);
-    assert.equal(reqGen.requirements.accountPool, false);
-
-    const reqPool = publicWelfarePlugin.runtimeRequirements?.({
-      config: {
-        runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-        account: { accountSelectionMode: 'auto' },
-        module: { [MODULE_SETTING_KEYRUO_SUB2API_ENABLED]: 'true' },
-      },
-    }) as { requirements: { accountPool?: boolean }; handled: boolean };
-    assert.equal(reqPool.requirements.accountPool, true);
+    assert.deepEqual(vals.values, ['true']);
 
     const reqCheckIn = publicWelfarePlugin.runtimeRequirements?.({
       config: {
         runtime: { workflow: WORKFLOW_PUBLIC_WELFARE_CHECKIN },
         module: {},
       },
-    }) as { requirements: { browser?: boolean; hcaptchaSolver?: boolean }; handled: boolean };
+    }) as { requirements: { browser?: boolean; protocol?: boolean; proxy?: boolean; hcaptchaSolver?: boolean }; handled: boolean };
     assert.equal(reqCheckIn.requirements.browser, true);
+    assert.equal(reqCheckIn.requirements.protocol, undefined);
+    assert.equal(reqCheckIn.requirements.proxy, true);
     assert.equal(reqCheckIn.requirements.hcaptchaSolver, true);
 
     const normalizedCasa = (
@@ -353,8 +250,6 @@ describe('public_welfare_automation manifest, describe & config', () => {
     assert.equal(reqCasa.handled, true);
     assert.ok(!reqCasa.requirements.browser);
     assert.equal(reqCasa.requirements.proxy, true);
-
-    assert.equal(BORING_CLOUD_DEFAULT_PANEL_URL, 'https://la2-cp.lxd.pp.ua');
   });
 
   it('infers keepalive client profile and normalizes API keys/endpoints', () => {
@@ -389,7 +284,7 @@ describe('public_welfare_automation manifest, describe & config', () => {
     assert.equal(claudeProfile.endpoint, 'https://relay.example.com/v1/messages?beta=true');
   });
 
-  it('resolves dynamic settingOptions for models (with temp proxy release) and Sub2API proxies', async () => {
+  it('resolves dynamic settingOptions for models with temp proxy release', async () => {
     await withMockAm(
       {
         'crypto.randomBytes': () => ({ data: 'deadbeefcafebabe00112233', encoding: 'hex', size: 12 }),
@@ -398,11 +293,6 @@ describe('public_welfare_automation manifest, describe & config', () => {
         'proxy.releaseTask': () => ({ released: true }),
         'http.request': (p) => {
           const params = p as { url?: string; proxy?: string };
-          if (params.url?.endsWith('/api/v1/admin/proxies/all')) {
-            const request = p as { headers?: Record<string, string> };
-            assert.equal(request.headers?.['x-api-key'], 'admin-key');
-            return { status: 200, headers: {}, finalUrl: params.url, bodyBase64: Buffer.from(JSON.stringify({ code: 0, data: [{ id: 12, name: 'HK-Relay' }, { id: 34, name: 'US-Resin' }] })).toString('base64') };
-          }
           assert.equal(params.url, 'https://api.example.com/v1/models');
           assert.equal(params.proxy, 'http://proxy.example.com:8080');
           return {
@@ -441,57 +331,10 @@ describe('public_welfare_automation manifest, describe & config', () => {
         assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseLease'));
         assert.ok(ctrl.calls.some((c) => c.cap === 'proxy.releaseTask'));
 
-        assert.throws(() => publicWelfarePlugin.settingOptions?.({
-          module: MODULE_PUBLIC_WELFARE_AUTOMATION,
-          config: { runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION }, module: {} },
-          item: { key: `module.${MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID}`, label: 'Sub2API代理', controlType: 'select', optionsSource: KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE },
-        }));
-
-        const proxyRes = publicWelfarePlugin.settingOptions?.({
-          module: MODULE_PUBLIC_WELFARE_AUTOMATION,
-          config: {
-            runtime: { workflow: WORKFLOW_KEYRUO_REGISTRATION },
-            module: {
-              [MODULE_SETTING_KEYRUO_SUB2API_URL]: 'https://sub2api.example.com',
-              [MODULE_SETTING_KEYRUO_SUB2API_ADMIN_KEY]: 'admin-key',
-            },
-          },
-          item: {
-            key: `module.${MODULE_SETTING_KEYRUO_SUB2API_PROXY_ID}`,
-            label: 'Sub2API代理',
-            controlType: 'select',
-            optionsSource: KEYRUO_SUB2API_PROXY_OPTIONS_SOURCE,
-          },
-        }) as { options: Array<{ value: string; label: string }>; handled: boolean };
-        assert.equal(proxyRes.handled, true);
-        assert.deepEqual(proxyRes.options, [
-          { value: '', label: '不使用代理' },
-          { value: '12', label: 'HK-Relay' },
-          { value: '34', label: 'US-Resin' },
-        ]);
-
-        // Also validate LinuxDo + Keyruo constants remain reachable
-        assert.equal(KEYRUO_REGISTRATION_PENDING, 'pending');
+        // Also validate LinuxDo constants remain reachable
         assert.equal(LINUXDO_LOGIN_PASSWORD, 'password');
         assert.ok(MODULE_SETTING_LINUXDO_USERNAME && MODULE_SETTING_LINUXDO_PASSWORD);
       },
     );
-  });
-
-  it('marks sensitive Keyruo account fields hidden and password-masked', async () => {
-    const { accountPluginFieldDefinitions } = await import('../src/config.ts');
-    const fields = accountPluginFieldDefinitions();
-    const byKey = new Map(fields.map((f) => [f.key, f]));
-    for (const key of [
-      KEYRUO_ACCOUNT_FIELD_PASSWORD,
-      KEYRUO_ACCOUNT_FIELD_OPENAI_KEY,
-      KEYRUO_ACCOUNT_FIELD_CLAUDE_KEY,
-    ]) {
-      assert.equal(byKey.get(key)?.defaultVisible, false, `${key} should default hidden`);
-      assert.equal((byKey.get(key)?.display as { type?: string } | undefined)?.type, 'password', `${key} should use password display`);
-    }
-    for (const key of [ACCOUNT_FIELD_PROXY_SOURCE, ACCOUNT_FIELD_PROXY_IDENTITY]) {
-      assert.equal(byKey.get(key)?.defaultVisible, false, `${key} should default hidden`);
-    }
   });
 });

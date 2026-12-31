@@ -14,7 +14,7 @@ npm ci
 npm run typecheck
 npm test
 
-# 构建并打包全部 14 个官方插件到 dist/<pluginId>.amplugin
+# 构建并打包全部 15 个官方插件到 dist/<pluginId>.amplugin
 bash ./build-plugins.sh
 ```
 

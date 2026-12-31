@@ -1,6 +1,6 @@
-# Public Welfare Automation (`public_welfare_automation`)
+# 公益站签到 (`public_welfare_automation`)
 
-面向公益 API / 站点账号的自动化巡检、签到、协议保活与 Keyruo 批量注册插件（Pure ES2020 JS 运行时）。
+面向公益站点与兼容 API 账号的自动签到、ChatFlows 签到、Casa 签到与兼容 API 保活插件（Pure ES2020 JS 运行时）。
 
 ---
 
@@ -8,16 +8,13 @@
 
 ### 1. 模块与工作流总览
 
-插件注册单一任务类型 `public_welfare_automation` 与单一模块 `public_welfare_automation`，包含 **7 条工作流** 与 **26 个节点**，统一采用 `statsAggregationStrategy: "result_code"`（基于终态节点 `resultCode` 聚合任务成功 / 失败 / 异常计数）：
+插件注册单一任务类型 `public_welfare_automation` 与单一模块 `public_welfare_automation`（展示名均为「公益站签到」），包含 **4 条工作流** 与 **15 个节点**，统一采用 `statsAggregationStrategy: "result_code"`（基于终态节点 `resultCode` 聚合任务成功 / 失败 / 异常计数）：
 
 | 工作流 ID | 名称 / 用途 | 执行模式 (`executionKind`) | 会话持久化模式 (`webSessionPersistenceModes`) |
 |---|---|---|---|
 | `public_welfare_checkin` *(默认)* | 多站点公益签到 | `browser` | `task` / `bound_account` |
 | `chatflows_checkin` | ChatFlows 公益签到 | `browser` | `task` / `bound_account` |
-| `any_keepalive` | OpenAI / Claude 兼容协议保活 | `api` | `—` |
-| `teleagent_keepalive` | 星辰体电脑（TeleAgent）云电脑保活 | `browser` | `task` / `bound_account` |
-| `keyruo_registration` | Keyruo 注册 + Key 生成 + Sub2API 推送 | `protocol` | `account` |
-| `boring_cloud_check` | 无聊云站点巡检与容器自动重启 | `api` | `—` |
+| `any_keepalive` | OpenAI / Claude 兼容协议保活（`any保活`） | `api` | `—` |
 | `casa_checkin` | Casa (`apikey.casa`) 协议每日签到 | `api` | `—` |
 
 ### 2. 节点清单与信号流转
@@ -48,30 +45,8 @@ agentrouter-checkin ─[default | site_exception]▶ complete
 #### (3) `any_keepalive`
 `any-keepalive` ─▶ `any-keepalive-complete`；使用 `progressLogProjectionStrategy: "replace_by_slot"`（按节点槽位替换实时进度日志）。
 
-#### (4) `teleagent_keepalive`
-`teleagent-initialize` ─▶ `teleagent-keepalive` ─▶ `teleagent-complete`；支持 `submit_information` (`continue`)。优先尝试复用已保存浏览器态发起协议保活，失效时自动回退浏览器 iframe 登录、心跳保活与云电脑页面悬停。
-
-#### (5) `keyruo_registration`
-`keyruo-initialize` ─▶ `keyruo-register` ─▶ `keyruo-create-api-keys` ─▶ `keyruo-persist` ─▶ `keyruo-push-sub2api` ─▶ `keyruo-complete`；线性失败短路至 `keyruo-complete`。若使用账号池且前置失败或正在停止，收尾节点回写 `registrationStatus = "failed"`（已成功落库时保持 `"registered"`）并释放账号租约。
-
-#### (6) `boring_cloud_check`
-`boring-cloud-check` ─▶ `boring-cloud-complete`。
-
-#### (7) `casa_checkin`
+#### (4) `casa_checkin`
 `casa-checkin` ─▶ `casa-complete`；纯 HTTP 协议登录 `https://apikey.casa`（`POST /api/v1/auth/login`）、检查并执行 `/api/v1/redeem/checkin` 每日签到、回读 `/api/v1/auth/me` 最新余额。
-
-### 3. 账号侧载字段（`accountFields`）
-
-挂载于 Google (`google`) 账号池，命名空间 `pluginId = "keyruo"`：
-
-| 字段 Key | 显示名称 | 分组 | 默认可见 | 取值集合 / 说明 |
-|---|---|---|---|---|
-| `registrationStatus` | 注册状态（`Keyruo注册状态`） | `Keyruo` | 是 | `pending`（未注册）、`registered`（已注册）、`failed`（失败） |
-| `password` | 密码（`Keyruo密码`） | `Keyruo` | 否 | `password` 遮罩展示，注册使用的登录密码 |
-| `openaiKey` | OpenAI Key（`Keyruo OpenAI Key`） | `Keyruo` | 否 | `password` 遮罩展示，自动创建的 OpenAI 分组 API Key |
-| `claudeKey` | Claude Key（`Keyruo Claude Key`） | `Keyruo` | 否 | `password` 遮罩展示，自动创建的 Anthropic/Claude 分组 API Key |
-| `lastProxySource` | 最后代理来源（`Keyruo最后代理来源`） | `Keyruo` | 否 | 最近成功执行绑定的代理来源标识（`none` / `manual` / `resin` / `nex`） |
-| `lastProxyIdentity` | 最后代理标识（`Keyruo最后代理标识`） | `Keyruo` | 否 | 最近成功执行绑定的代理节点标识 |
 
 ---
 
@@ -92,17 +67,11 @@ agentrouter-checkin ─[default | site_exception]▶ complete
   - `module.anyKeepAliveClaude1MContext`：为 Claude 启用 `context-1m-2025-08-07` 与 `?beta=true`。
   - `module.anyKeepAliveSessionMode`：`per_run`（每次新会话）或 `persistent`（通过 `persistentData` 缓存单会话并在累计 `>= 100,000` tokens 后自动轮换）。
   - `module.anyKeepAliveMessages` / `anyKeepAliveRandomMessage` / `anyKeepAliveTryUntilSuccess` / `anyKeepAliveRandomAppendText`。
-- **TeleAgent 保活 (`teleagent_keepalive`)**：`module.teleAgentUsername`、`module.teleAgentPassword`。
-- **Keyruo 批量注册 (`keyruo_registration`)**：
-  - `account`：来源支持 `google` 账号池或 `manual`；支持 `auto` / `generate`（临时随机邮箱生成，不写入本地数据库，但强制开启 Sub2API 推送）。
-  - `module.keyruoSub2ApiUrl`、`module.keyruoSub2ApiAdminKey`、`module.keyruoRegistrationStatusFilters`、`module.keyruoPassword`、`module.keyruoSub2APIEnabled`、`module.keyruoSub2APIProxyId`（动态选项源 `keyruoSub2ApiProxy`，依赖平台地址与管理员密钥）。Keyruo 通过插件私有 HTTP 客户端访问 Sub2API。
-- **无聊云检测 (`boring_cloud_check`)**：`module.boringCloudSiteDomain`、`module.boringCloudPanelUrl`（默认 `https://la2-cp.lxd.pp.ua`）、`module.boringCloudAccessHash`。
 - **Casa 签到 (`casa_checkin`)**：`module.casaEmail`、`module.casaPassword` 与可选代理设置。
 
 ### 2. 外部依赖与运行时需求
 
-- 所需能力声明（`manifest.json`）：`http`、`browser`、`controlNodes`、`proxy`、`protocol`、`accountPool`、`persistentData`、`webSession`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
-- 动态运行需求（`runtimeRequirements`）：`keyruo_registration` 依据 `account.accountSelectionMode === "generate"` 及 `keyruoSub2APIEnabled` 动态启用账号池需求。
+- 所需能力声明（`manifest.json`，7 项）：`http`、`browser`、`controlNodes`、`proxy`、`webSession`、`persistentData`、`runtime`（受控命名空间；默认开放能力仅含 `crypto`、`compress`、`blob`、`html`、`domain`、`sandbox` 及 `runtime.now`/`sleep`/`readAsset`）。
 - 浏览器依赖：签到站点与 LinuxDo OAuth 使用宿主机 `browser.solveTurnstile` 完成 Turnstile 验证；LinuxDo 登录页优先调用 `browser.solveHcaptcha` 处理 hCaptcha，无法自动通过时在非计划模式下等待人工处理并提交继续。
 
 ### 3. 测试与构建验证
@@ -117,7 +86,7 @@ node ./scripts/build-plugins.mjs public_welfare_automation
 
 ## 三、节点与对外调用契约
 
-所有节点由宿主传入 `NodeRequest`（`handler` 与任务配置 `task`），运行期状态通过 `runtime.stateGet/stateSet` 键 `__pwa_runtime_resources`（以及 Keyruo 状态键 `public_welfare_automation.keyruo.registration`）跨节点传递，均按 `NodeOutcome` 返回 `status` / `signal` / `resultCode` / `resultMessage`。
+所有节点由宿主传入 `NodeRequest`（`handler` 与任务配置 `task`），运行期状态通过 `runtime.stateGet/stateSet` 键 `__pwa_runtime_resources` 跨节点传递，均按 `NodeOutcome` 返回 `status` / `signal` / `resultCode` / `resultMessage`。
 
 | 节点 ID (`node.id`) | Handler 标识 (`handler`) | 声明能力 | 输出信号 (`signal`) | 结果码 (`resultCode`) |
 |---|---|---|---|---|
@@ -134,16 +103,5 @@ node ./scripts/build-plugins.mjs public_welfare_automation
 | `chatflows-complete` | `public_welfare_automation.chatflows.complete` | `browser` | `default` / `failed` | `success` / `failure` |
 | `any-keepalive` | `public_welfare_automation.any_keepalive.call` | `—` | `default` / `failed` | `failure` |
 | `any-keepalive-complete` | `public_welfare_automation.any_keepalive.complete` | `—` | `default` / `failed` | `success` / `failure` |
-| `teleagent-initialize` | `public_welfare_automation.teleagent.initialize` | `browser`, `proxy` | `default` / `failed` | `failure` |
-| `teleagent-keepalive` | `public_welfare_automation.teleagent.keepalive` | `browser`, `protocol`, `proxy` | `default` / `failed` | `failure` |
-| `teleagent-complete` | `public_welfare_automation.teleagent.complete` | `browser`, `protocol`, `proxy` | `default` / `failed` | `success` / `failure` |
-| `keyruo-initialize` | `public_welfare_automation.keyruo.initialize` | `account_pool`, `protocol`, `proxy`, `web_session` | `default` / `failed` | `failure` |
-| `keyruo-register` | `public_welfare_automation.keyruo.register` | `protocol` | `default` / `failed` | `failure` |
-| `keyruo-create-api-keys` | `public_welfare_automation.keyruo.create_api_keys` | `protocol` | `default` / `failed` | `failure` |
-| `keyruo-persist` | `public_welfare_automation.keyruo.persist` | `account_pool` | `default` / `failed` | `failure` |
-| `keyruo-push-sub2api` | `public_welfare_automation.keyruo.push_sub2api` | `http` | `default` / `failed` | `failure` |
-| `keyruo-complete` | `public_welfare_automation.keyruo.complete` | `account_pool`, `protocol`, `proxy`, `web_session` | `default` / `failed` | `success` / `failure` |
-| `boring-cloud-check` | `public_welfare_automation.boring_cloud_check.check` | `—` | `default` / `failed` | `failure` |
-| `boring-cloud-complete` | `public_welfare_automation.boring_cloud_check.complete` | `—` | `default` / `failed` | `success` / `failure` |
 | `casa-checkin` | `public_welfare_automation.casa.checkin` | `—` | `default` / `failed` | `failure` |
 | `casa-complete` | `public_welfare_automation.casa.complete` | `—` | `default` / `failed` | `success` / `failure` |

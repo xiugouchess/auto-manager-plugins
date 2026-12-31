@@ -511,7 +511,7 @@ async function main() {
     }
   }
 
-  assert.equal(loadedPlugins.length, 14, `expected 14 official plugins, got ${loadedPlugins.length}`);
+  assert.equal(loadedPlugins.length, 15, `expected 15 official plugins, got ${loadedPlugins.length}`);
   if (errors.length > 0) {
     console.error(`Contract verification FAILED (${errors.length} errors):`);
     for (const e of errors) console.error(`  - ${e}`);

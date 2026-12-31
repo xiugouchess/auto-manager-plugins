@@ -40,7 +40,7 @@ import {
   SIGNAL_ALREADY_REGISTERED,
   SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
-  TASK_TYPE_INTERN,
+  TASK_TYPE_WOOL_ZONE,
 } from '../contract.ts';
 import * as openxlab from '../openxlab.ts';
 import {
@@ -82,7 +82,7 @@ const REGISTER_RETRY_MAX_DELAY_MS = 20_000;
 const ACTIVATION_URL_PATTERN = /https:\/\/[A-Za-z0-9.-]*openxlab\.org\.cn[^\s<>"']*/g;
 
 function accountPluginDataMap(account: { pluginData?: Record<string, Record<string, string>> }): Record<string, string> {
-  return account.pluginData?.[TASK_TYPE_INTERN] ?? {};
+  return account.pluginData?.[TASK_TYPE_WOOL_ZONE] ?? {};
 }
 
 export function accountNeedsActivationOnly(data: Record<string, string> | undefined): boolean {
@@ -120,7 +120,7 @@ export function saveAccountPluginData(
   try {
     setAccountPluginData(
       { pool: String(binding.account.pool ?? '').trim(), id: String(binding.account.id ?? '').trim() },
-      TASK_TYPE_INTERN,
+      TASK_TYPE_WOOL_ZONE,
       clean,
     );
   } catch (err) {
@@ -217,7 +217,7 @@ export function buildAccountPoolRequest(task: TaskDescriptor): Record<string, un
     if (values.length > 0) {
       req.pluginDataFilters = [
         {
-          pluginId: TASK_TYPE_INTERN,
+          pluginId: TASK_TYPE_WOOL_ZONE,
           key: ACCOUNT_FIELD_REGISTRATION_STATUS,
           operator: 'equal',
           values,
@@ -238,7 +238,7 @@ function buildProxyRequest(task: TaskDescriptor, account: AccountPoolBinding['ac
     taskId: workerId,
     parentTaskId: parentTaskId(task),
     workerId,
-    allocationScope: TASK_TYPE_INTERN,
+    allocationScope: TASK_TYPE_WOOL_ZONE,
     proxyConfig: prx,
     preferredProxySource: pluginData.proxySource || source,
     preferredProxyIdentity: pluginData.proxyIdentity || '',

@@ -1,9 +1,7 @@
 import { registerPlugin, type QuickFillRequest } from '@am/sdk';
 import {
-  defaultDiagnosticConfig,
   defaultConfig,
   describe,
-  MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
   normalizeConfig,
   quickFill,
   runtimeRequirements,
@@ -17,11 +15,7 @@ export const oraclePlugin = registerPlugin({
   describe() {
     return describe();
   },
-  defaultConfig(req) {
-    const moduleId = String((req as { module?: unknown } | undefined)?.module ?? '').trim();
-    if (moduleId === MODULE_ORACLE_REGISTRATION_DIAGNOSTIC) {
-      return defaultDiagnosticConfig();
-    }
+  defaultConfig() {
     return defaultConfig();
   },
   normalizeConfig(req) {

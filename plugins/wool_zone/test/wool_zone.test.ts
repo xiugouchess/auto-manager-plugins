@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WorkflowDefinition } from '@am/sdk';
 import { withMockAm, type MockHandlers } from '@am/sdk/testing';
-import internPlugin from '../src/index.ts';
+import woolZonePlugin from '../src/index.ts';
 import {
   ACCOUNT_FIELD_API_KEY,
   ACCOUNT_FIELD_JWT,
@@ -29,12 +29,27 @@ import {
   INTERN_REGISTRATION_PENDING_ACTIVATION,
   INTERN_REGISTRATION_PENDING_LOGIN,
   INTERN_REGISTRATION_REGISTERED,
+  MODULE_WOOL_ZONE,
+  NODE_ACTIVATE,
+  NODE_CLAIM_GRANT,
   NODE_COMPLETE,
+  NODE_CREATE_KEY,
   NODE_INITIALIZE,
+  NODE_OPEN_LOGIN,
+  NODE_OPEN_REGISTER,
+  NODE_PERSIST_ACCOUNT,
+  NODE_READ_ACTIVATION,
+  NODE_REGISTER,
   NODE_RESULT_QUOTA_BLOCKED,
+  RUNTIME_STATE_ACCOUNT,
+  RUNTIME_STATE_BROWSER_NODE,
+  RUNTIME_STATE_PROXY,
+  RUNTIME_STATE_REGISTRATION,
   SIGNAL_ALREADY_REGISTERED,
   SIGNAL_PENDING_ACTIVATION,
   SIGNAL_QUOTA_BLOCKED,
+  TASK_TYPE_WOOL_ZONE,
+  WORKFLOW_INTERN_REGISTRATION,
 } from '../src/contract.ts';
 import * as openxlab from '../src/openxlab.ts';
 import { activationLink, activationMailMatches, usernameFromAccountEmail } from '../src/nodes/setup.ts';
@@ -77,23 +92,73 @@ function baseRuntimeHandlers(extra: MockHandlers = {}): MockHandlers {
   };
 }
 
-test('intern describe exposes contract, accountFields, and workflow transitions', () => {
-  const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../manifest.json'), 'utf8')) as { capabilities: string[] };
-  assert.equal(manifest.capabilities.includes('controlNodes'), true);
-  const desc = internPlugin.describe();
+test('wool_zone manifest and describe expose contract, accountFields, and workflow transitions', () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.resolve(import.meta.dirname, '../manifest.json'), 'utf8'),
+  ) as {
+    id: string;
+    name: string;
+    audience: string;
+    capabilities: string[];
+  };
+  assert.equal(manifest.id, 'wool_zone');
+  assert.equal(manifest.name, '羊毛专区');
+  assert.equal(manifest.audience, 'all');
+  assert.deepEqual(manifest.capabilities, [
+    'accountPool',
+    'browser',
+    'controlNodes',
+    'mail',
+    'proxy',
+    'webSession',
+    'runtime',
+  ]);
+
+  const desc = woolZonePlugin.describe();
+  assert.equal(desc.metadata?.id, 'wool_zone');
+  assert.equal(desc.metadata?.name, '羊毛专区');
   assert.equal(desc.taskTypes?.length, 1);
+  assert.equal(desc.taskTypes![0].id, TASK_TYPE_WOOL_ZONE);
+  assert.equal(desc.taskTypes![0].label, '羊毛专区');
+  assert.equal(desc.taskTypes![0].accountPluginId, TASK_TYPE_WOOL_ZONE);
+  assert.equal(desc.taskTypes![0].persistenceNamespace, TASK_TYPE_WOOL_ZONE);
+
   assert.equal(desc.modules?.length, 1);
+  assert.equal(desc.modules![0].id, MODULE_WOOL_ZONE);
+  assert.equal(desc.modules![0].name, '羊毛专区');
+  assert.equal(desc.modules![0].defaultWorkflow, WORKFLOW_INTERN_REGISTRATION);
+
   assert.equal(desc.workflows?.length, 1);
   assert.equal(desc.nodes?.length, 13);
   assert.equal(desc.accountFields?.length, 10);
 
+  for (const field of desc.accountFields!) {
+    assert.equal(field.pluginId, 'wool_zone');
+    assert.equal(field.group, 'Intern');
+  }
+  for (const node of desc.nodes!) {
+    assert.equal(node.taskType, TASK_TYPE_WOOL_ZONE);
+    assert.equal(node.group, 'Intern 注册');
+    assert.ok(node.id.startsWith('intern-'));
+    assert.ok(String(node.handler).startsWith('wool_zone.intern_registration.'));
+  }
+
   const wf = desc.workflows![0];
+  assert.equal(wf.id, WORKFLOW_INTERN_REGISTRATION);
+  assert.equal(wf.moduleId, MODULE_WOOL_ZONE);
+  assert.equal((wf as Record<string, unknown>).module, MODULE_WOOL_ZONE);
+  assert.equal((wf as Record<string, unknown>).workflow, WORKFLOW_INTERN_REGISTRATION);
+  assert.equal(wf.name, 'intern注册');
+  assert.equal(wf.label, 'intern注册');
   assert.equal(wf.executionKind, 'browser');
   const lifecycle = wf.lifecycle as Record<string, unknown>;
   assert.equal(lifecycle.initializeNodeId, NODE_INITIALIZE);
   assert.equal(lifecycle.finalizeNodeId, NODE_COMPLETE);
 
   const modWf = desc.modules![0].workflows![0] as WorkflowDefinition;
+  assert.equal(modWf.id, WORKFLOW_INTERN_REGISTRATION);
+  assert.equal(modWf.name, 'intern注册');
+  assert.equal(modWf.label, 'intern注册');
   const rr = modWf.runtimeRequirements!;
   assert.equal(rr.accountPool, true);
   assert.equal(rr.browser, true);
@@ -105,23 +170,24 @@ test('intern describe exposes contract, accountFields, and workflow transitions'
   const pendingActJump = transitions.find(
     (t) => t.from === NODE_INITIALIZE && t.signal === SIGNAL_PENDING_ACTIVATION,
   );
-  assert.equal(pendingActJump?.to, 'read-activation');
-  assert.deepEqual(pendingActJump?.skipNodeIds, ['open-register', 'register']);
+  assert.equal(pendingActJump?.to, NODE_READ_ACTIVATION);
+  assert.deepEqual(pendingActJump?.skipNodeIds, [NODE_OPEN_REGISTER, NODE_REGISTER]);
 
   const jumpEdge = transitions.find(
     (t) => t.from === NODE_INITIALIZE && t.signal === SIGNAL_ALREADY_REGISTERED,
   );
-  assert.equal(jumpEdge?.to, 'open-login');
+  assert.equal(jumpEdge?.to, NODE_OPEN_LOGIN);
   assert.deepEqual(jumpEdge?.skipNodeIds, [
-    'open-register',
-    'register',
-    'read-activation',
-    'activate',
+    NODE_OPEN_REGISTER,
+    NODE_REGISTER,
+    NODE_READ_ACTIVATION,
+    NODE_ACTIVATE,
   ]);
 });
 
-test('intern config defaults, normalize, validate, and settingConfigValues', () => {
-  const def = internPlugin.defaultConfig!({ module: 'intern' }) as Record<string, unknown>;
+test('wool_zone config defaults, normalize, validate, and settingConfigValues', () => {
+  const def = woolZonePlugin.defaultConfig!({ module: MODULE_WOOL_ZONE }) as Record<string, unknown>;
+  assert.equal((def.runtime as Record<string, unknown>).workflow, WORKFLOW_INTERN_REGISTRATION);
   assert.equal((def.account as Record<string, unknown>).source, 'outlook');
   assert.equal((def.account as Record<string, unknown>).emailCodeTimeoutSeconds, 90);
   assert.deepEqual(
@@ -133,8 +199,8 @@ test('intern config defaults, normalize, validate, and settingConfigValues', () 
     ],
   );
 
-  const norm = internPlugin.normalizeConfig!({
-    module: 'intern',
+  const norm = woolZonePlugin.normalizeConfig!({
+    module: MODULE_WOOL_ZONE,
     config: {
       module: {
         statusFilterMode: ' EXCLUDE ',
@@ -147,30 +213,44 @@ test('intern config defaults, normalize, validate, and settingConfigValues', () 
     INTERN_REGISTRATION_PENDING_LOGIN,
     INTERN_REGISTRATION_REGISTERED,
   ]);
-  internPlugin.validateConfig!({ module: 'intern', config: norm });
+  woolZonePlugin.validateConfig!({ module: MODULE_WOOL_ZONE, config: norm });
 
+  assert.throws(
+    () => woolZonePlugin.validateConfig!({ module: MODULE_WOOL_ZONE, config: null }),
+    /羊毛专区模块配置缺失/,
+  );
   assert.throws(() =>
-    internPlugin.validateConfig!({
-      module: 'intern',
+    woolZonePlugin.validateConfig!({
+      module: MODULE_WOOL_ZONE,
       config: { module: { statusFilterMode: 'invalid' } },
     }),
   );
   assert.throws(() =>
-    internPlugin.validateConfig!({
-      module: 'intern',
+    woolZonePlugin.validateConfig!({
+      module: MODULE_WOOL_ZONE,
       config: { module: { internRegistrationStatusFilters: ['bogus'] } },
     }),
   );
 
-  const vis = internPlugin.settingConfigValues!({
-    module: 'intern',
+  const vis = woolZonePlugin.settingConfigValues!({
+    module: MODULE_WOOL_ZONE,
     config: norm,
     key: 'module.statusFilterMode',
   });
   assert.deepEqual(vis, { values: ['exclude'], handled: true });
   assert.deepEqual(
-    internPlugin.settingConfigValues!({ module: 'intern', config: norm, key: 'account.source' }),
+    woolZonePlugin.settingConfigValues!({ module: MODULE_WOOL_ZONE, config: norm, key: 'account.source' }),
     { values: [], handled: false },
+  );
+
+  assert.throws(
+    () =>
+      woolZonePlugin.executeNode!({
+        task: { id: 't_unknown', moduleId: MODULE_WOOL_ZONE },
+        nodeId: 'unknown',
+        handler: 'wool_zone.unknown',
+      }),
+    /wool_zone 节点未注册处理函数/,
   );
 });
 
@@ -286,24 +366,31 @@ test('activation mail filtering and HTML link extraction', async () => {
 
 test('initialize, register quota_blocked, activation, persist, and complete lifecycle', async () => {
   let capturedProxyValidationTargets: string[] = [];
+  let capturedProxyAllocationScope = '';
+  let capturedFilterPluginId = '';
   const savedPluginData: Array<Record<string, string>> = [];
   let browserReleased = false;
   let accountReleased = false;
 
   const handlers = baseRuntimeHandlers({
-    'accountPool.resolvePool': () => ({
-      pool: 'outlook',
-      account: {
-        id: 'acc_1',
+    'accountPool.resolvePool': (params) => {
+      const req = (params as { request?: { pluginDataFilters?: Array<{ pluginId?: string }> } }).request;
+      capturedFilterPluginId = req?.pluginDataFilters?.[0]?.pluginId ?? '';
+      return {
         pool: 'outlook',
-        email: 'alice123@outlook.com',
-        status: 'normal',
-        pluginData: {},
-      },
-    }),
+        account: {
+          id: 'acc_1',
+          pool: 'outlook',
+          email: 'alice123@outlook.com',
+          status: 'normal',
+          pluginData: {},
+        },
+      };
+    },
     'proxy.resolveBrowser': (params) => {
-      const req = (params as { request: { validationTargets?: string[] } }).request;
+      const req = (params as { request: { validationTargets?: string[]; allocationScope?: string } }).request;
       capturedProxyValidationTargets = req.validationTargets ?? [];
+      capturedProxyAllocationScope = req.allocationScope ?? '';
       return {
         enabled: true,
         source: 'resin',
@@ -355,12 +442,12 @@ test('initialize, register quota_blocked, activation, persist, and complete life
 
   const task = {
     id: 'task_1',
-    moduleId: 'intern',
+    moduleId: MODULE_WOOL_ZONE,
     executionId: 'task_1',
     workerId: 'task_1',
     parentTaskId: 'task_1',
     config: {
-      runtime: { workflow: 'registration' },
+      runtime: { workflow: WORKFLOW_INTERN_REGISTRATION },
       module: {
         statusFilterMode: 'include',
         internRegistrationStatusFilters: [INTERN_REGISTRATION_PENDING],
@@ -371,28 +458,30 @@ test('initialize, register quota_blocked, activation, persist, and complete life
   };
 
   await withMockAm(handlers, () => {
-    const initOut = internPlugin.executeNode!({
+    const initOut = woolZonePlugin.executeNode!({
       task,
       nodeId: NODE_INITIALIZE,
       handler: HANDLER_INITIALIZE,
     });
     assert.equal(initOut.status, 'complete');
+    assert.equal(capturedFilterPluginId, 'wool_zone');
+    assert.equal(capturedProxyAllocationScope, 'wool_zone');
     assert.deepEqual(capturedProxyValidationTargets, [
       'https://sso.openxlab.org.cn/login',
       openxlab.TOKEN_PLAN_URL,
       'https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js',
     ]);
 
-    const regOut = internPlugin.executeNode!({
+    const regOut = woolZonePlugin.executeNode!({
       task,
-      nodeId: 'register',
+      nodeId: NODE_REGISTER,
       handler: HANDLER_REGISTER,
     });
     assert.equal(regOut.signal, SIGNAL_QUOTA_BLOCKED);
     assert.equal(regOut.resultCode, NODE_RESULT_QUOTA_BLOCKED);
     assert.equal(savedPluginData.length, 0);
 
-    const completeOut = internPlugin.executeNode!({
+    const completeOut = woolZonePlugin.executeNode!({
       task,
       nodeId: NODE_COMPLETE,
       handler: HANDLER_COMPLETE,
@@ -403,7 +492,7 @@ test('initialize, register quota_blocked, activation, persist, and complete life
   });
 });
 
-test('initialize jumps to open-login when account status is pending_login', async () => {
+test('initialize jumps to intern-open-login when account status is pending_login', async () => {
   await withMockAm(
     baseRuntimeHandlers({
       'accountPool.resolvePool': () => ({
@@ -414,7 +503,7 @@ test('initialize jumps to open-login when account status is pending_login', asyn
           email: 'bob@outlook.com',
           status: 'normal',
           pluginData: {
-            intern: {
+            wool_zone: {
               [ACCOUNT_FIELD_REGISTRATION_STATUS]: INTERN_REGISTRATION_PENDING_LOGIN,
               [ACCOUNT_FIELD_USERNAME]: 'bob',
               [ACCOUNT_FIELD_PASSWORD]: 'Secret#12345',
@@ -431,10 +520,10 @@ test('initialize jumps to open-login when account status is pending_login', asyn
       }),
     }),
     () => {
-      const out = internPlugin.executeNode!({
+      const out = woolZonePlugin.executeNode!({
         task: {
           id: 'task_2',
-          moduleId: 'intern',
+          moduleId: MODULE_WOOL_ZONE,
           executionId: 'task_2',
           workerId: 'task_2',
           parentTaskId: 'task_2',
@@ -470,11 +559,12 @@ test('loginJWTCandidates filters expired and mismatched domain cookies', () => {
   assert.deepEqual(candidates, ['valid-jwt']);
 });
 
-test('activate, claim_grant, create_key, and persist_account save pluginData accurately', async () => {
-  const pluginWrites: Array<Record<string, string>> = [];
+test('activate, claim_grant, create_key, and persist_account save wool_zone pluginData accurately', async () => {
+  const pluginWrites: Array<{ pluginId: string; values: Record<string, string> }> = [];
   const handlers = baseRuntimeHandlers({
     'accountPool.setPluginData': (params) => {
-      pluginWrites.push((params as { values: Record<string, string> }).values);
+      const p = params as { pluginId: string; values: Record<string, string> };
+      pluginWrites.push({ pluginId: p.pluginId, values: p.values });
       return {};
     },
     'html.parse': () => ({
@@ -536,22 +626,22 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
 
   await withMockAm(handlers, () => {
     am.runtime.stateSet({
-      key: 'intern.runtime.account',
+      key: RUNTIME_STATE_ACCOUNT,
       value: JSON.stringify({
         pool: 'outlook',
         account: { id: 'acc_3', pool: 'outlook', email: 'carol@outlook.com', status: 'normal' },
       }),
     });
     am.runtime.stateSet({
-      key: 'intern.runtime.proxy',
+      key: RUNTIME_STATE_PROXY,
       value: JSON.stringify({ enabled: true, source: 'resin', identity: 'res-jp-1' }),
     });
     am.runtime.stateSet({
-      key: 'intern.runtime.browserNode',
+      key: RUNTIME_STATE_BROWSER_NODE,
       value: JSON.stringify({ id: 'node_3' }),
     });
     am.runtime.stateSet({
-      key: 'intern.registration.runtime',
+      key: RUNTIME_STATE_REGISTRATION,
       value: JSON.stringify({
         accountEmail: 'carol@outlook.com',
         username: 'carol',
@@ -564,11 +654,11 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
 
     const task = {
       id: 'task_3',
-      moduleId: 'intern',
+      moduleId: MODULE_WOOL_ZONE,
       config: { account: { emailCodeTimeoutSeconds: 30 } },
     };
 
-    internPlugin.executeNode!({ task, nodeId: 'read-activation', handler: HANDLER_READ_ACTIVATION });
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_READ_ACTIVATION, handler: HANDLER_READ_ACTIVATION });
     handlers['browser.getState'] = () => ({
       url: 'https://sso.openxlab.org.cn/register',
       readyState: 'complete',
@@ -578,8 +668,9 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
       headers: {},
       text: JSON.stringify({ success: true, data: {} }),
     });
-    internPlugin.executeNode!({ task, nodeId: 'activate', handler: HANDLER_ACTIVATE });
-    assert.equal(pluginWrites[0][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_PENDING_LOGIN);
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_ACTIVATE, handler: HANDLER_ACTIVATE });
+    assert.equal(pluginWrites[0].pluginId, 'wool_zone');
+    assert.equal(pluginWrites[0].values[ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_PENDING_LOGIN);
 
     handlers['browser.getState'] = () => ({
       url: 'https://discovery.intern-ai.org.cn/token-plan/home',
@@ -602,18 +693,20 @@ test('activate, claim_grant, create_key, and persist_account save pluginData acc
       return { status: 200, headers: {}, text: '{}' };
     };
 
-    internPlugin.executeNode!({ task, nodeId: 'claim-grant', handler: HANDLER_CLAIM_GRANT });
-    internPlugin.executeNode!({ task, nodeId: 'create-key', handler: HANDLER_CREATE_KEY });
-    assert.ok(pluginWrites[1][ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY]);
-    internPlugin.executeNode!({ task, nodeId: 'persist-account', handler: HANDLER_PERSIST_ACCOUNT });
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_CLAIM_GRANT, handler: HANDLER_CLAIM_GRANT });
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_CREATE_KEY, handler: HANDLER_CREATE_KEY });
+    assert.equal(pluginWrites[1].pluginId, 'wool_zone');
+    assert.ok(pluginWrites[1].values[ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY]);
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_PERSIST_ACCOUNT, handler: HANDLER_PERSIST_ACCOUNT });
 
-    assert.equal(pluginWrites[2][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED);
-    assert.equal(pluginWrites[2][ACCOUNT_FIELD_API_KEY], 'sk-real-key');
-    assert.equal(pluginWrites[2][ACCOUNT_FIELD_KEY_ID], 'key_9');
-    assert.equal(pluginWrites[2][ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY], '');
-    assert.equal(pluginWrites[2][ACCOUNT_FIELD_JWT], 'jwt_token_value');
-    assert.equal(pluginWrites[2].proxySource, 'resin');
-    assert.equal(pluginWrites[2].proxyIdentity, 'res-jp-1');
+    assert.equal(pluginWrites[2].pluginId, 'wool_zone');
+    assert.equal(pluginWrites[2].values[ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_REGISTERED);
+    assert.equal(pluginWrites[2].values[ACCOUNT_FIELD_API_KEY], 'sk-real-key');
+    assert.equal(pluginWrites[2].values[ACCOUNT_FIELD_KEY_ID], 'key_9');
+    assert.equal(pluginWrites[2].values[ACCOUNT_FIELD_KEY_IDEMPOTENCY_KEY], '');
+    assert.equal(pluginWrites[2].values[ACCOUNT_FIELD_JWT], 'jwt_token_value');
+    assert.equal(pluginWrites[2].values.proxySource, 'resin');
+    assert.equal(pluginWrites[2].values.proxyIdentity, 'res-jp-1');
   });
 
   assert.equal(INTERN_REGISTRATION_FAILED, 'failed');
@@ -627,7 +720,7 @@ test('task identity helpers require execution, worker, and parent identities', a
   assert.throws(() => runtime.parentTaskId(task), /missing required task identity: parentTaskId/);
 });
 
-test('register persists pending_activation and initialize resumes at read-activation', async () => {
+test('register persists pending_activation and initialize resumes at intern-read-activation', async () => {
   const savedWrites: Array<Record<string, string>> = [];
   let openedRegister = false;
   const handlers = baseRuntimeHandlers({
@@ -669,7 +762,7 @@ test('register persists pending_activation and initialize resumes at read-activa
 
   const task = {
     id: 'task_pa',
-    moduleId: 'intern',
+    moduleId: MODULE_WOOL_ZONE,
     executionId: 'task_pa',
     workerId: 'task_pa',
     parentTaskId: 'task_pa',
@@ -687,8 +780,8 @@ test('register persists pending_activation and initialize resumes at read-activa
   };
 
   await withMockAm(handlers, () => {
-    internPlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
-    internPlugin.executeNode!({ task, nodeId: 'register', handler: HANDLER_REGISTER });
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
+    woolZonePlugin.executeNode!({ task, nodeId: NODE_REGISTER, handler: HANDLER_REGISTER });
     assert.equal(savedWrites.length, 1);
     assert.equal(savedWrites[0][ACCOUNT_FIELD_REGISTRATION_STATUS], INTERN_REGISTRATION_PENDING_ACTIVATION);
     assert.equal(savedWrites[0][ACCOUNT_FIELD_SSO_UID], 'sso_999');
@@ -704,7 +797,7 @@ test('register persists pending_activation and initialize resumes at read-activa
           pool: 'outlook',
           email: 'pa@outlook.com',
           status: 'normal',
-          pluginData: { intern: savedWrites[0] },
+          pluginData: { wool_zone: savedWrites[0] },
         },
       }),
       'proxy.resolveBrowser': () => ({ enabled: false }),
@@ -725,10 +818,10 @@ test('register persists pending_activation and initialize resumes at read-activa
       'accountPool.setPluginData': () => ({}),
     }),
     () => {
-      const initOut = internPlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
+      const initOut = woolZonePlugin.executeNode!({ task, nodeId: NODE_INITIALIZE, handler: HANDLER_INITIALIZE });
       assert.equal(initOut.signal, SIGNAL_PENDING_ACTIVATION);
       am.runtime.stateSet({
-        key: 'intern.registration.runtime',
+        key: RUNTIME_STATE_REGISTRATION,
         value: JSON.stringify({
           accountEmail: 'pa@outlook.com',
           username: 'pa',
@@ -737,7 +830,7 @@ test('register persists pending_activation and initialize resumes at read-activa
           activationUrl: 'https://sso.openxlab.org.cn/active?token=t1&sign=s1',
         }),
       });
-      internPlugin.executeNode!({ task, nodeId: 'activate', handler: HANDLER_ACTIVATE });
+      woolZonePlugin.executeNode!({ task, nodeId: NODE_ACTIVATE, handler: HANDLER_ACTIVATE });
       assert.equal(openedRegister, true);
     },
   );
@@ -784,19 +877,19 @@ test('readActivation retries transient mail errors and fails fast on permanent e
     }),
     () => {
       am.runtime.stateSet({
-        key: 'intern.runtime.account',
+        key: RUNTIME_STATE_ACCOUNT,
         value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_m', pool: 'outlook', email: 'm@outlook.com' } }),
       });
       am.runtime.stateSet({
-        key: 'intern.registration.runtime',
+        key: RUNTIME_STATE_REGISTRATION,
         value: JSON.stringify({
           accountEmail: 'm@outlook.com',
           registrationRequestedAtUnixMilli: 1_700_000_000_000,
         }),
       });
-      const out = internPlugin.executeNode!({
-        task: { id: 't_m', moduleId: 'intern', config: { account: { emailCodeTimeoutSeconds: 10 } } },
-        nodeId: 'read-activation',
+      const out = woolZonePlugin.executeNode!({
+        task: { id: 't_m', moduleId: MODULE_WOOL_ZONE, config: { account: { emailCodeTimeoutSeconds: 10 } } },
+        nodeId: NODE_READ_ACTIVATION,
         handler: HANDLER_READ_ACTIVATION,
       });
       assert.equal(out.status, 'complete');
@@ -814,19 +907,19 @@ test('readActivation retries transient mail errors and fails fast on permanent e
     }),
     () => {
       am.runtime.stateSet({
-        key: 'intern.runtime.account',
+        key: RUNTIME_STATE_ACCOUNT,
         value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_m', pool: 'outlook', email: 'm@outlook.com' } }),
       });
       am.runtime.stateSet({
-        key: 'intern.registration.runtime',
+        key: RUNTIME_STATE_REGISTRATION,
         value: JSON.stringify({
           accountEmail: 'm@outlook.com',
           registrationRequestedAtUnixMilli: 1_700_000_000_000,
         }),
       });
-      const out = internPlugin.executeNode!({
-        task: { id: 't_m2', moduleId: 'intern', config: { account: { emailCodeTimeoutSeconds: 10 } } },
-        nodeId: 'read-activation',
+      const out = woolZonePlugin.executeNode!({
+        task: { id: 't_m2', moduleId: MODULE_WOOL_ZONE, config: { account: { emailCodeTimeoutSeconds: 10 } } },
+        nodeId: NODE_READ_ACTIVATION,
         handler: HANDLER_READ_ACTIVATION,
       });
       assert.equal(out.status, 'failed');
@@ -857,24 +950,24 @@ test('createKey reuses persisted idempotency key from pluginData', async () => {
     }),
     () => {
       am.runtime.stateSet({
-        key: 'intern.runtime.account',
+        key: RUNTIME_STATE_ACCOUNT,
         value: JSON.stringify({ pool: 'outlook', account: { id: 'acc_k', pool: 'outlook', email: 'k@outlook.com' } }),
       });
       am.runtime.stateSet({
-        key: 'intern.runtime.browserNode',
+        key: RUNTIME_STATE_BROWSER_NODE,
         value: JSON.stringify({ id: 'node_k' }),
       });
       am.runtime.stateSet({
-        key: 'intern.registration.runtime',
+        key: RUNTIME_STATE_REGISTRATION,
         value: JSON.stringify({
           accountEmail: 'k@outlook.com',
           jwt: 'jwt_k',
           createKeyIdempotencyKey: 'fixed-idem-key-123',
         }),
       });
-      const out = internPlugin.executeNode!({
-        task: { id: 't_k', moduleId: 'intern' },
-        nodeId: 'create-key',
+      const out = woolZonePlugin.executeNode!({
+        task: { id: 't_k', moduleId: MODULE_WOOL_ZONE },
+        nodeId: NODE_CREATE_KEY,
         handler: HANDLER_CREATE_KEY,
       });
       assert.equal(out.status, 'complete');
@@ -884,9 +977,11 @@ test('createKey reuses persisted idempotency key from pluginData', async () => {
 });
 
 test('marks internApiKey account field hidden by default with password display', () => {
-  const fields = internPlugin.describe().accountFields ?? [];
+  const fields = woolZonePlugin.describe().accountFields ?? [];
   const apiKeyField = fields.find((f) => f.key === 'internApiKey');
   assert.ok(apiKeyField);
+  assert.equal(apiKeyField.pluginId, 'wool_zone');
+  assert.equal(apiKeyField.group, 'Intern');
   assert.equal(apiKeyField.defaultVisible, false);
   assert.equal((apiKeyField.display as { type?: string } | undefined)?.type, 'password');
 });
@@ -966,7 +1061,7 @@ test('initialize always passes validationTargets for none, omitted, and explicit
       'runtime.stateSet': (params) => {
         const p = (params ?? {}) as { key?: string; value?: string };
         stateMap.set(String(p.key ?? ''), String(p.value ?? ''));
-        if (p.key === 'intern.runtime.proxy') {
+        if (p.key === RUNTIME_STATE_PROXY) {
           storedProxyRaw = String(p.value ?? '');
         }
         return {};
@@ -1020,10 +1115,10 @@ test('initialize always passes validationTargets for none, omitted, and explicit
     }
 
     await withMockAm(handlers, () => {
-      const out = internPlugin.executeNode!({
+      const out = woolZonePlugin.executeNode!({
         task: {
           id: 'task_t',
-          moduleId: 'intern',
+          moduleId: MODULE_WOOL_ZONE,
           executionId: 'task_t',
           workerId: 'task_t',
           parentTaskId: 'task_t',
@@ -1084,18 +1179,18 @@ test('persistAccount excludes proxy fields for adminDefault and records them for
       }),
       () => {
         am.runtime.stateSet({
-          key: 'intern.runtime.account',
+          key: RUNTIME_STATE_ACCOUNT,
           value: JSON.stringify({
             pool: 'outlook',
             account: { id: 'acc_p', pool: 'outlook', email: 'p@outlook.com', status: 'normal' },
           }),
         });
         am.runtime.stateSet({
-          key: 'intern.runtime.proxy',
+          key: RUNTIME_STATE_PROXY,
           value: JSON.stringify(tc.proxy),
         });
         am.runtime.stateSet({
-          key: 'intern.registration.runtime',
+          key: RUNTIME_STATE_REGISTRATION,
           value: JSON.stringify({
             accountEmail: 'p@outlook.com',
             username: 'puser',
@@ -1106,9 +1201,9 @@ test('persistAccount excludes proxy fields for adminDefault and records them for
             keyId: 'k_p',
           }),
         });
-        const out = internPlugin.executeNode!({
-          task: { id: 't_p', moduleId: 'intern' },
-          nodeId: 'persist-account',
+        const out = woolZonePlugin.executeNode!({
+          task: { id: 't_p', moduleId: MODULE_WOOL_ZONE },
+          nodeId: NODE_PERSIST_ACCOUNT,
           handler: HANDLER_PERSIST_ACCOUNT,
         });
         assert.equal(out.status, 'complete', tc.name);

@@ -17,7 +17,7 @@ import {
 import { executeNodeHandler, nodeDefinitions } from './nodes/index.ts';
 import { workflows } from './workflows.ts';
 
-const internPlugin: PluginDefinition = {
+const woolZonePlugin: PluginDefinition = {
   describe(): DescribeResponse {
     return {
       taskTypes: taskTypes(),
@@ -25,7 +25,7 @@ const internPlugin: PluginDefinition = {
       workflows: workflows(),
       nodes: nodeDefinitions(),
       accountFields: accountPluginFieldDefinitions(),
-      metadata: { id: 'intern', name: 'Intern', version: '1.0.0' },
+      metadata: { id: 'wool_zone', name: '羊毛专区', version: '1.0.0' },
     };
   },
 
@@ -51,6 +51,7 @@ const internPlugin: PluginDefinition = {
   },
 };
 
-registerPlugin(internPlugin);
+registerPlugin(woolZonePlugin);
 
-export default internPlugin;
+export { woolZonePlugin };
+export default woolZonePlugin;

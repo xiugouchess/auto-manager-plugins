@@ -41,7 +41,7 @@ export function executeNodeHandler(req: NodeRequest): NodeOutcome {
   const handlerName = String(req.handler ?? '').trim();
   const fn = HANDLER_MAP[handlerName];
   if (!fn) {
-    throw new Error(`Intern 节点未注册处理函数: ${handlerName || req.nodeId}`);
+    throw new Error(`wool_zone 节点未注册处理函数: ${handlerName || req.nodeId}`);
   }
   return fn(req);
 }

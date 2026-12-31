@@ -39,11 +39,6 @@ import {
   HANDLER_CHECK_RESULT,
   HANDLER_CLOSE_PAYMENT,
   HANDLER_COMPLETE,
-  HANDLER_DIAGNOSTIC_COMPLETE,
-  HANDLER_DIAGNOSTIC_FILL_IDENTITY,
-  HANDLER_DIAGNOSTIC_INITIALIZE,
-  HANDLER_DIAGNOSTIC_OPEN_SIGNUP,
-  HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA,
   HANDLER_FILL_ACCOUNT,
   HANDLER_FILL_ADDRESS,
   HANDLER_FILL_IDENTITY,
@@ -74,7 +69,6 @@ import {
   LAUNCH_SHAPE_TYPE_AMD,
   LAUNCH_SHAPE_TYPE_ARM,
   MODULE_ORACLE,
-  MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
   MODULE_SETTING_ADDRESS1,
   MODULE_SETTING_BILLING_COUNTRY,
   MODULE_SETTING_CARD_CVN,
@@ -118,11 +112,6 @@ import {
   NODE_CHECK_RESULT,
   NODE_CLOSE_PAYMENT,
   NODE_COMPLETE,
-  NODE_DIAGNOSTIC_COMPLETE,
-  NODE_DIAGNOSTIC_FILL_IDENTITY,
-  NODE_DIAGNOSTIC_INITIALIZE,
-  NODE_DIAGNOSTIC_OPEN_SIGNUP,
-  NODE_DIAGNOSTIC_SOLVE_CAPTCHA,
   NODE_FILL_ACCOUNT,
   NODE_FILL_ADDRESS,
   NODE_FILL_IDENTITY,
@@ -150,16 +139,12 @@ import {
   SIGNAL_REGISTRATION_REJECTED,
   SIGNAL_RETRY_LATER,
   TASK_TYPE_ORACLE,
-  TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
   WORKFLOW_LAUNCH_INSTANCE,
   WORKFLOW_REGISTRATION,
-  WORKFLOW_REGISTRATION_DIAGNOSTIC,
 } from './contract.ts';
 import { LAUNCH_OS_PRESETS } from './launch.ts';
 import { ociConfigToQuickFillValues } from './oci_config_parser.ts';
 import { billingCountryOptions, homeRegionOptions } from './options.ts';
-
-export { MODULE_ORACLE_REGISTRATION_DIAGNOSTIC } from './contract.ts';
 
 export const ORACLE_ACCOUNT_POOLS: string[] = [
   POOL.OUTLOOK,
@@ -389,134 +374,6 @@ export function registrationWorkflow(): WorkflowDefinition {
       progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
       progressLogScope: PROGRESS_LOG_SCOPE.TASK_RUN,
     },
-  };
-}
-
-export function registrationDiagnosticSettingsSchema(): TaskSettingSection[] {
-  const billingCountry = settingItem(
-    MODULE_SETTING_BILLING_COUNTRY,
-    '账单国家/地区',
-    SETTING_CONTROL.SELECT,
-    'medium',
-    1,
-    billingCountryOptions(),
-  );
-  billingCountry.meta = {
-    ...(billingCountry.meta ?? {}),
-    searchable: true,
-    searchPlaceholder: '搜索国家',
-  };
-  return [
-    settingsSection({
-      id: 'account',
-      label: '账号',
-      block: SETTING_BLOCK.ACCOUNT,
-      layout: 'inline',
-      items: [
-        settingsField({
-          key: 'account.source',
-          label: '账号来源',
-          controlType: SETTING_CONTROL.SELECT,
-          capability: CAPABILITY.ACCOUNT_POOL,
-          options: [
-            { value: POOL.OUTLOOK, label: 'Outlook' },
-            { value: POOL.OUTLOOK_ALIAS, label: 'Outlook 别名' },
-            { value: POOL.QQ, label: 'QQ' },
-            { value: POOL.QQ_ALIAS, label: 'QQ 别名' },
-            { value: POOL.GOOGLE, label: 'Google' },
-            { value: POOL.CLOUDFLARE, label: 'Cloudflare' },
-            { value: POOL.ICLOUD, label: 'iCloud' },
-            { value: ACCOUNT_SOURCE_MANUAL, label: '手动填写' },
-          ],
-        }),
-      ],
-    }),
-    settingsSection({
-      id: 'proxy',
-      label: '代理设置',
-      block: SETTING_BLOCK.PROXY,
-    }),
-    settingsSection({
-      id: 'oracle_diagnostic_identity',
-      label: '注册资料',
-      layout: 'grouped-inline',
-      items: [
-        billingCountry,
-        settingItem(MODULE_SETTING_FIRST_NAME, 'First Name', SETTING_CONTROL.INPUT, 'medium', 1),
-        settingItem(MODULE_SETTING_LAST_NAME, 'Last Name', SETTING_CONTROL.INPUT, 'medium', 1),
-      ],
-    }),
-  ];
-}
-
-const REGISTRATION_DIAGNOSTIC_NODES = [
-  { id: NODE_DIAGNOSTIC_INITIALIZE, handler: HANDLER_DIAGNOSTIC_INITIALIZE },
-  { id: NODE_DIAGNOSTIC_OPEN_SIGNUP, handler: HANDLER_DIAGNOSTIC_OPEN_SIGNUP },
-  { id: NODE_DIAGNOSTIC_FILL_IDENTITY, handler: HANDLER_DIAGNOSTIC_FILL_IDENTITY },
-  { id: NODE_DIAGNOSTIC_SOLVE_CAPTCHA, handler: HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA },
-  { id: NODE_DIAGNOSTIC_COMPLETE, handler: HANDLER_DIAGNOSTIC_COMPLETE },
-] as const;
-
-export function registrationDiagnosticWorkflow(): WorkflowDefinition {
-  const transitionList: Array<Record<string, unknown>> = [];
-  for (let i = 0; i < REGISTRATION_DIAGNOSTIC_NODES.length; i += 1) {
-    const node = REGISTRATION_DIAGNOSTIC_NODES[i];
-    if (node.id === NODE_DIAGNOSTIC_COMPLETE) {
-      transitionList.push({ from: node.id, signal: 'default', endFlow: true });
-      transitionList.push({ from: node.id, signal: 'failed', endFlow: true, failFlow: true });
-      continue;
-    }
-    transitionList.push({ from: node.id, to: REGISTRATION_DIAGNOSTIC_NODES[i + 1].id, signal: 'default' });
-    transitionList.push({
-      from: node.id,
-      to: NODE_DIAGNOSTIC_COMPLETE,
-      signal: 'failed',
-      intent: 'failed',
-      skipNodeIds: REGISTRATION_DIAGNOSTIC_NODES.slice(i + 1, -1).map((n) => n.id),
-      failFlow: true,
-    });
-  }
-  const statistics = [
-    { code: 'success', label: '成功', resultCodes: ['success'] },
-    { code: 'failure', label: '失败', resultCodes: ['failure'] },
-  ];
-  return {
-    id: WORKFLOW_REGISTRATION_DIAGNOSTIC,
-    moduleId: MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
-    name: '3X3测试(Oracle)',
-    label: '3X3测试(Oracle)',
-    executionKind: EXECUTION_KIND.BROWSER,
-    runtimeRequirements: {
-      accountPool: true,
-      browser: true,
-      hcaptchaSolver: true,
-      proxy: true,
-    },
-    settingsSchema: registrationDiagnosticSettingsSchema(),
-    nodes: REGISTRATION_DIAGNOSTIC_NODES.map((n) => ({ id: n.id, handler: n.handler })),
-    lifecycle: {
-      initializeNodeId: NODE_DIAGNOSTIC_INITIALIZE,
-      finalizeNodeId: NODE_DIAGNOSTIC_COMPLETE,
-    },
-    transitions: workflowTransitions(transitionList as never),
-    runStatistics: statistics,
-    runInfo: statistics.map((stat) => ({ code: stat.code, label: stat.label })),
-    runPolicy: {
-      statsAggregationStrategy: STATS_AGGREGATION_STRATEGY.RESULT_CODE,
-      progressLogProjectionStrategy: PROGRESS_LOG_PROJECTION.REPLACE_BY_SLOT,
-      progressLogScope: PROGRESS_LOG_SCOPE.TASK_RUN,
-    },
-  };
-}
-
-export function registrationDiagnosticTaskTypeDefinition(): TaskTypeDefinition {
-  return {
-    id: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-    label: 'hCAPTCHA',
-    accountPluginId: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-    accountPluginPools: [...ORACLE_ACCOUNT_POOLS],
-    persistenceNamespace: MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
-    observations: oracleTaskObservations(),
   };
 }
 
@@ -896,7 +753,6 @@ export function launchInstanceWorkflow(): WorkflowDefinition {
 
 export function modules(): ModuleDefinition[] {
   const tt = taskTypeDefinition();
-  const diagnosticTT = registrationDiagnosticTaskTypeDefinition();
   return [
     {
       id: MODULE_ORACLE,
@@ -905,14 +761,6 @@ export function modules(): ModuleDefinition[] {
       typeDefinition: tt,
       defaultWorkflow: WORKFLOW_REGISTRATION,
       workflows: [registrationWorkflow(), launchInstanceWorkflow()],
-    },
-    {
-      id: MODULE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: 'hCAPTCHA',
-      type: diagnosticTT.id,
-      typeDefinition: diagnosticTT,
-      defaultWorkflow: WORKFLOW_REGISTRATION_DIAGNOSTIC,
-      workflows: [registrationDiagnosticWorkflow()],
     },
   ];
 }
@@ -1038,81 +886,14 @@ export function nodes(): TaskNodeRegistration[] {
     makeOracleNodeDef(NODE_WAIT_FOR_INSPECTION, '疑似成功，保留现场等待手动停止', HANDLER_WAIT_FOR_INSPECTION),
     makeOracleNodeDef(NODE_COMPLETE, '结束注册', HANDLER_COMPLETE),
     ...launchNodes(),
-    nodeDefinition({
-      id: NODE_DIAGNOSTIC_INITIALIZE,
-      taskType: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: '初始化 Oracle 注册诊断',
-      group: '运行诊断',
-      handler: HANDLER_DIAGNOSTIC_INITIALIZE,
-      capabilities: [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY],
-      observations: [observation(OBSERVATION_SOURCE.BROWSER_STATE, ['control_node'])],
-      dataContract: { resultCodes: [{ code: 'failure', label: '失败' }] },
-    }),
-    nodeDefinition({
-      id: NODE_DIAGNOSTIC_OPEN_SIGNUP,
-      taskType: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: '打开 Oracle 注册页',
-      group: '运行诊断',
-      handler: HANDLER_DIAGNOSTIC_OPEN_SIGNUP,
-      capabilities: [CAPABILITY.BROWSER],
-      observations: [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['oracle_signup'])],
-      dataContract: { resultCodes: [{ code: 'failure', label: '失败' }] },
-    }),
-    nodeDefinition({
-      id: NODE_DIAGNOSTIC_FILL_IDENTITY,
-      taskType: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: '填写注册身份',
-      group: '运行诊断',
-      handler: HANDLER_DIAGNOSTIC_FILL_IDENTITY,
-      capabilities: [CAPABILITY.BROWSER],
-      observations: [observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['oracle_signup'])],
-      dataContract: { resultCodes: [{ code: 'failure', label: '失败' }] },
-    }),
-    nodeDefinition({
-      id: NODE_DIAGNOSTIC_SOLVE_CAPTCHA,
-      taskType: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: '通过 hCaptcha 并拿到 token',
-      group: '运行诊断',
-      handler: HANDLER_DIAGNOSTIC_SOLVE_CAPTCHA,
-      capabilities: [CAPABILITY.BROWSER],
-      observations: [
-        observation(OBSERVATION_SOURCE.BROWSER_PAGE, ['oracle_signup']),
-        observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['oracle_registration']),
-      ],
-      dataContract: {
-        resultCodes: [
-          { code: 'success', label: '拿到 token' },
-          { code: 'failure', label: '失败' },
-        ],
-        dataFields: [
-          { key: 'phase', label: '阶段' },
-          { key: 'tokenLength', label: 'token 长度' },
-        ],
-      },
-    }),
-    nodeDefinition({
-      id: NODE_DIAGNOSTIC_COMPLETE,
-      taskType: TASK_TYPE_ORACLE_REGISTRATION_DIAGNOSTIC,
-      name: '结束 Oracle 注册诊断',
-      group: '运行诊断',
-      handler: HANDLER_DIAGNOSTIC_COMPLETE,
-      capabilities: [CAPABILITY.ACCOUNT_POOL, CAPABILITY.BROWSER, CAPABILITY.PROXY],
-      observations: [observation(OBSERVATION_SOURCE.INTERNAL_CALCULATION, ['finalize_runtime'])],
-      dataContract: {
-        resultCodes: [
-          { code: 'success', label: '成功' },
-          { code: 'failure', label: '失败' },
-        ],
-      },
-    }),
   ];
 }
 
 export function describe(): DescribeResponse {
   return {
     modules: modules(),
-    taskTypes: [taskTypeDefinition(), registrationDiagnosticTaskTypeDefinition()],
-    workflows: [registrationWorkflow(), launchInstanceWorkflow(), registrationDiagnosticWorkflow()],
+    taskTypes: [taskTypeDefinition()],
+    workflows: [registrationWorkflow(), launchInstanceWorkflow()],
     nodes: nodes(),
   };
 }
@@ -1190,33 +971,6 @@ export function defaultConfig(): TaskConfig {
   };
 }
 
-export function defaultDiagnosticConfig(): TaskConfig {
-  return {
-    runtime: {
-      workflow: WORKFLOW_REGISTRATION_DIAGNOSTIC,
-      executionRange: 'full',
-    },
-    account: {
-      source: POOL.OUTLOOK,
-      accountSelectionMode: ACCOUNT_SELECTION_AUTO,
-      statusFilters: ['normal'],
-      emailCodeTimeoutSeconds: DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS,
-    },
-    proxy: {
-      source: 'none',
-      rotationInterval: 1,
-    },
-    webSession: {
-      persistenceMode: 'temporary',
-    },
-    module: {
-      [MODULE_SETTING_BILLING_COUNTRY]: 'Japan',
-      [MODULE_SETTING_FIRST_NAME]: '',
-      [MODULE_SETTING_LAST_NAME]: '',
-    },
-  };
-}
-
 function selectedWorkflowId(rawObj: Record<string, unknown>): string {
   const runtime =
     rawObj.runtime && typeof rawObj.runtime === 'object' && !Array.isArray(rawObj.runtime)
@@ -1247,7 +1001,7 @@ function normalizeNumberSetting(val: unknown, fallback: number): number {
   return fallback;
 }
 
-export function normalizeConfig(rawCfg: unknown, moduleId?: string): TaskConfig {
+export function normalizeConfig(rawCfg: unknown, _moduleId?: string): TaskConfig {
   const rawObj =
     rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? (rawCfg as Record<string, unknown>) : {};
   const rawMod =
@@ -1255,25 +1009,6 @@ export function normalizeConfig(rawCfg: unknown, moduleId?: string): TaskConfig 
       ? (rawObj.module as Record<string, unknown>)
       : {};
   const workflow = selectedWorkflowId(rawObj);
-
-  const requestedModule = String(moduleId ?? rawObj.moduleId ?? '').trim();
-  if (requestedModule === MODULE_ORACLE_REGISTRATION_DIAGNOSTIC || workflow === WORKFLOW_REGISTRATION_DIAGNOSTIC) {
-    const cfg = normalizeCommonConfig(rawCfg, defaultDiagnosticConfig());
-    cfg.runtime = { ...(cfg.runtime ?? {}), workflow: WORKFLOW_REGISTRATION_DIAGNOSTIC };
-    const moduleOut: Record<string, unknown> = {
-      [MODULE_SETTING_BILLING_COUNTRY]: 'Japan',
-      [MODULE_SETTING_FIRST_NAME]: '',
-      [MODULE_SETTING_LAST_NAME]: '',
-    };
-    for (const key of Object.keys(moduleOut)) {
-      if (rawMod[key] !== undefined) {
-        const v = rawMod[key];
-        moduleOut[key] = typeof v === 'string' ? v.trim() : v;
-      }
-    }
-    cfg.module = moduleOut;
-    return cfg;
-  }
 
   if (workflow === WORKFLOW_LAUNCH_INSTANCE) {
     const launchDefault: TaskConfig = {
@@ -1407,23 +1142,11 @@ export function settingConfigValues(
 
 export function runtimeRequirements(
   rawCfg?: unknown,
-  moduleId?: string,
+  _moduleId?: string,
 ): { requirements: RuntimeRequirements; handled: boolean } {
   const cfg =
     rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg) ? (rawCfg as Record<string, unknown>) : {};
   const workflow = selectedWorkflowId(cfg);
-  const requestedModule = String(moduleId ?? cfg.moduleId ?? '').trim();
-  if (requestedModule === MODULE_ORACLE_REGISTRATION_DIAGNOSTIC || workflow === WORKFLOW_REGISTRATION_DIAGNOSTIC) {
-    return {
-      requirements: {
-        accountPool: true,
-        browser: true,
-        hcaptchaSolver: true,
-        proxy: true,
-      },
-      handled: true,
-    };
-  }
   if (workflow === WORKFLOW_LAUNCH_INSTANCE) {
     return {
       requirements: {

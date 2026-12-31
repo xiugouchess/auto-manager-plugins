@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "id": "intern",
-  "name": "Intern",
+  "id": "wool_zone",
+  "name": "羊毛专区",
   "version": "1.0.0",
   "runtime": "js",
   "entry": "plugin.js",
   "audience": "all",
-  "description": "Intern 账号注册、邮箱激活与 API Key 提取",
+  "description": "羊毛专区：包含 Intern 账号注册、邮箱激活与 API Key 提取工作流。",
   "capabilities": [
     "accountPool",
     "browser",
