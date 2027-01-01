@@ -1,5 +1,27 @@
-import { AmError, type PersistentDataUpdateParams, type SMSCodeResult, type TaskRecord, type TaskStartOptions } from '@am/sdk';
+import {
+  AmError,
+  type BrowserProxy,
+  type PersistentDataUpdateParams,
+  type ProxyFailoverParams,
+  type ProxyFailoverResult,
+  type ProxyNetworkFaultPolicy,
+  type ProxyProbeParams,
+  type ProxyProbeResult,
+  type ProxyRuntimeState,
+  type SMSCodeResult,
+  type TaskRecord,
+  type TaskStartOptions,
+} from '@am/sdk';
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
+
+export type {
+  ProxyFailoverParams,
+  ProxyFailoverResult,
+  ProxyNetworkFaultPolicy,
+  ProxyProbeParams,
+  ProxyProbeResult,
+  ProxyRuntimeState,
+} from '@am/sdk';
 
 export function fsMkdir(path: string): { path: string; created: boolean } {
   return am.fs.mkdir({ path });
@@ -203,6 +225,18 @@ export function proxyListResinCountries(): Array<Record<string, unknown>> {
 
 export function proxyListResinSubscriptions(): Array<Record<string, unknown>> {
   return (am.proxy.listResinSubscriptions({}) as Array<Record<string, unknown>>) ?? [];
+}
+
+export function proxyProbe(params?: ProxyProbeParams): ProxyProbeResult {
+  return am.proxy.probe(params ?? {});
+}
+
+export function proxyFailover(params?: ProxyFailoverParams): ProxyFailoverResult {
+  return am.proxy.failover(params ?? {});
+}
+
+export function proxyRuntimeState(): ProxyRuntimeState {
+  return am.proxy.runtimeState({});
 }
 
 // --- TOTP ---
@@ -754,8 +788,13 @@ export function runtimeSetRunProxy(binding: Record<string, unknown>): void {
   am.runtime.setRunProxy({ binding });
 }
 
-export function runtimeSetLastProxy(binding: Record<string, unknown>): void {
-  am.runtime.setLastProxy({ binding });
+export function runtimeSetLastProxy(
+  binding: BrowserProxy,
+  options?: { explicit?: boolean },
+): void {
+  am.runtime.setLastProxy(
+    options?.explicit === undefined ? { binding } : { binding, explicit: options.explicit },
+  );
 }
 
 export function runtimeSetPhoneVerification(phoneNumber: string, code: string): void {

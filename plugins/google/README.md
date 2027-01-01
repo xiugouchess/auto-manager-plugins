@@ -51,9 +51,14 @@
 - 风控与安全：`status`、`security_status`、`security_risk_status`、`gmail_status`
 - 服务状态与凭证：`antigravity_status`、`antigravity_verification_status`、`gcp_verification_status`、`antigravity_rt`（默认隐藏，`password`）、`colab_rt`（默认隐藏，`password`）、`antigravity_ban_count`、`antigravity_banned_at`、`antigravity_appeal_submitted_at`、`appeal_submitted_at`
 - 家庭组与区域：`family_role`、`family_group`、`family_plan`、`account_plan`、`family_joined_at`、`family_history`、`play_region`、`account_region`、`contact_email`
-- 代理记忆：`proxySource`、`proxyIdentity`（仅记录显式代理；来自管理员默认出网的 `adminDefault` 绑定在 `finalizeProxy` 中跳过回写与相应日志，保留个人偏好，仍正常释放租约与任务占用）
+- 代理记忆：`proxySource`、`proxyIdentity`（仅记录显式代理；仅当本次执行**真正进入登录流程**——如打开登录交互/填写账号密码/二次验证、MuMu 新增账号或 Gemini 登录新增账号——且任务成功时，才在 `finalizeProxy` 中写回账号粘性代理，复用已有 WebSession 直达已登录时**不更新**账号原有粘性代理；来自管理员默认出网的 `adminDefault` 与 `startup_env` 绑定跳过回写，仍正常释放租约与任务占用；若油管保活开启并发生代理故障热切，按 `keepAliveYouTubeStickyProxyPolicy` 通过 `preserveProxyBinding: true` 显式选择更新为热切后最新 IP `use_latest` 或保留登录初始 IP `keep_initial`）
 
-任务初始化 `resolveProxyForTask` 无条件向宿主透传 `googleProxyValidationTargets()`（包含任务代理为 `none` 或省略的情况），由宿主决定走默认出网策略或返回直连 `{ enabled: false }`；直连时 `executeInitialize` 正常完成且不调用 `runtime.setRunProxy` 或持久化有效绑定。`emulatorProxySpecFromBinding` 在启用时透传封缄引用 `key`（仅宿主解封），且在 `adminDefault` 绑定遇 `mode="none"` 时按 `transparent` 交接同一绑定避免丢弃后重复分配。上述行为由 `test/google_cleanup.test.ts` 合成用例覆盖。
+代理故障处理与业务切换边界：
+- 非保活节点（登录、查地区、改语言、改国家、查家庭组、查 GCP、反重力申诉等）不内置隐式故障热切：初始化阶段选好可用代理，任务运行期的通用自动故障热切统一由任务代理设置「网络故障处理（`proxy.networkFaultPolicy`）」在安全边界内控制。
+- 确定性业务主动切换（扫码验证页临时切换 Resin 香港代理并切回、家庭组按目标区切换代理）与故障转移完全解耦并照常保留；扫码临时香港代理仅作用于当前浏览器会话，切回原代理且绝不写入账号粘性 IP。
+- 油管保活节点支持独立开关 `keepAliveYouTubeNetworkFaultSwitch`，接入底座统一 `proxy.failover` 原语（明确代理/连接错误直接热切；页面加载超时、`get_state timed out` 等模糊超时必须先经 `probeCurrentFirst: true` 探活，仅证实当前代理确实不通时才切换，探活连通正常则如实报错）。
+
+任务初始化 `resolveProxyForTask` 无条件向宿主透传 `googleProxyValidationTargets()`（包含任务代理为 `none` 或省略的情况），由宿主决定走默认出网策略或返回直连 `{ enabled: false }`；直连时 `executeInitialize` 正常完成且不调用 `runtime.setRunProxy` 或持久化有效绑定。`emulatorProxySpecFromBinding` 在启用时透传封缄引用 `key`（仅宿主解封），且在 `adminDefault` 绑定遇 `mode="none"` 时按 `transparent` 交接同一绑定避免丢弃后重复分配。上述行为由 `test/google_cleanup.test.ts` 与 `test/keep_alive_and_proxy.test.ts` 合成用例覆盖。
 
 工作台任务档案键（`taskWebSessionKey`）只使用运行期 `parentTaskId` 或本机 `task.id` 搭配模块标识交由宿主解析命名空间，不再回退 `syncUid`；站点文档继续保留 `taskSyncUid` 用于跨节点关联与筛选当前 `google` 模块的绑定任务（`findIntakeSiteTask` 不再吞掉任务列表读取错误）。上号站点列表（`safeIntakeSiteView` / `handleIntakeSitesListWithState`）仅在 `webSessionLoad` 返回 `found` 且含真实会话数据时报告 `hasSession: true`（无任务、缺档、仅初始环境均为 `false`，不再凭站点 `READY` 状态推断），加载错误原样向上抛出，列表读取不调用 `Prepare` / `Save`。站点删除（`handleIntakeSitesDelete`）统一在站点锁下读取原始未补齐文档并按 `taskSyncUid`（无该标识时仅核对本模块 `persistentData.intakeSiteId`）调用宿主 `documents.deleteWithTask`（已删除站点仍以 `expected: null` 触发待清日志重放），仅确认删除后清理检查与冷却状态并记录操作日志；站点修改（`handleIntakeSitesSave`）先完成参数校验与下一份文档构造，用户名变更时不再提前删档，而是调用 `documents.replaceAndClearTaskProfile` 同事务替换文档并清除旧任务会话（同名与新增仍走普通保存）。轮询、检查、状态更新与摘要刷新均在持有站点锁后重读最新文档。上述行为由 `test/workbench_ui_logic.test.ts` 合成用例覆盖。
 
@@ -95,7 +100,7 @@ Gemini 支付卡片按执行序号选择：`src/gemini/cards.ts` 通过无状态
   - `oauthEnabled`、`antigravityAuthEnabled`、`antigravitySkipAccountVerification`、`colabAuthEnabled`
   - `workBuddyAuthEnabled`、`workBuddyGatewayUrl`、`workBuddyApiToken`、`workBuddyRegion`
   - `autoProvisionEnabled`、`autoProvisionGatewayUrl`、`autoProvisionCardLine`、`autoProvisionVerifyAntigravity`
-  - `keepAliveYouTubeEnabled`、`keepAliveYouTubeDurationMinutes`、`keepAliveYouTubeAllowSMS`
+  - `keepAliveYouTubeEnabled`、`keepAliveYouTubeDurationMinutes`、`keepAliveYouTubeAllowSMS`、`keepAliveYouTubeNetworkFaultSwitch`（刷油管节点独立网络故障切换代理开关，仅在代理源可轮换时生效，并与任务代理设置 `proxy.networkFaultPolicy: "auto_switch"` 联动）、`keepAliveYouTubeStickyProxyPolicy`（`use_latest` 默认 / `keep_initial`，在启用刷油管且开启本节点故障切换或任务级 `proxy.networkFaultPolicy` 为 `auto_switch` 时可见）
 - **家庭组与 Gemini / Workspace 工作账号**：
   - 家庭组：`familyMemberAccounts`、`familyJoinFailureMode`（`off` / `delete_payments` / `switch_play_country`）、`familyPaymentCard`
   - Gemini：`geminiRoute`、`geminiCards`、`geminiTrialSku`、`geminiExpectAmount`

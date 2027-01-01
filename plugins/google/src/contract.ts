@@ -212,6 +212,8 @@ export const MODULE_SETTING_AUTO_PROVISION_VERIFY_ANTIGRAVITY = 'autoProvisionVe
 export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED = 'keepAliveYouTubeEnabled';
 export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES = 'keepAliveYouTubeDurationMinutes';
 export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS = 'keepAliveYouTubeAllowSMS';
+export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH = 'keepAliveYouTubeNetworkFaultSwitch';
+export const MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY = 'keepAliveYouTubeStickyProxyPolicy';
 export const MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS = 'familyMemberAccounts';
 export const MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE = 'familyJoinFailureMode';
 export const MODULE_SETTING_FAMILY_PAYMENT_CARD = 'familyPaymentCard';
@@ -281,6 +283,8 @@ export const MANUAL_ADD_OAUTH_MODE_MANUAL = 'manual';
 export const OAUTH_CLIENT_OPTIONS_SOURCE = 'googleOAuthClient';
 
 export const DEFAULT_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES = 600;
+export const KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST = 'use_latest';
+export const KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL = 'keep_initial';
 
 export const SIGNAL_CONTINUE = 'continue';
 export const SIGNAL_IDENTIFIER_REQUIRED = 'identifier_required';

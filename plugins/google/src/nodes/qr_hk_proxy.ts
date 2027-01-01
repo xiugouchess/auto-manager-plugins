@@ -13,6 +13,7 @@ import {
   getProxyBinding,
   googleModuleBool,
   googleProxyValidationTargets,
+  proxyRuntimeStateSafe,
   stateValue,
   STATE_QR_SWITCH_HK_PROXY,
   taskModuleConfig,
@@ -157,7 +158,7 @@ export function tryGoogleQRSwitchHKProxy(
     throw new Error('Resin 返回的香港临时代理不可用');
   }
 
-  const origProxy = getProxyBinding();
+  const origProxy = (proxyRuntimeStateSafe()?.currentProxy as ProxyBinding | undefined) ?? getProxyBinding();
   try {
     browserSetProxy(hkProxy as Record<string, unknown>, node);
   } catch (err) {

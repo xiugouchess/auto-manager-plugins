@@ -43,6 +43,7 @@ import {
   STATE_TWO_FACTOR_SECRET,
   clearRuntimeResources,
   getAccountBinding,
+  markGoogleEnteredLoginFlow,
   setAccountBinding,
   setStateString,
   type GoogleAccountRecord,
@@ -841,6 +842,7 @@ describe('O3 R36 family queue & execution run plan handoff', () => {
       { owner: 'user-a', parentTaskId: 'parent-complete-b', executionId: 'exec-complete-b' },
       () => {
         setFamilyRunPlan(taskBrowser, emptyPlan);
+        markGoogleEnteredLoginFlow();
         setStateString(
           STATE_PROXY_BINDING,
           JSON.stringify({ enabled: true, identity: 'proxy-1', source: 'manual' }),
@@ -882,6 +884,7 @@ describe('O3 R36 family queue & execution run plan handoff', () => {
       { owner: 'user-a', parentTaskId: 'parent-complete-p', executionId: 'exec-complete-p' },
       () => {
         setFamilyRunPlan(taskProtocol, emptyPlan);
+        markGoogleEnteredLoginFlow();
         setStateString(
           STATE_PROXY_BINDING,
           JSON.stringify({ enabled: true, identity: 'proxy-2', source: 'manual' }),

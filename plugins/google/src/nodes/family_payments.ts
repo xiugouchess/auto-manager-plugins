@@ -3,6 +3,7 @@ import {
   browserClickAndFollow,
   browserFill,
   browserQueryElements,
+  browserSetProxy,
   findGoogleByEmail,
   proxyResolveBrowser,
   runtimeSetRunProxy,
@@ -33,10 +34,13 @@ import {
   getBrowserNode,
   getProxyBinding,
   proxyRequestForTask,
+  replaceProtocolProxy,
   requireBrowserNode,
   setGooglePlayRegion,
   setGooglePlayRegionNone,
   setProxyBinding,
+  stateValue,
+  STATE_PROTOCOL_HANDLE,
   taskModuleConfig,
   type ProxyBinding,
   type RuntimeTask,
@@ -47,7 +51,6 @@ import {
   getGoogleBrowserState,
   openGoogleURLWithNetworkProtocolRetry,
 } from './navigation_error.ts';
-import { applyGoogleSwitchedProxy } from './open_login_page.ts';
 import { resolveGoogleMaintenanceIdentityChallenge } from './maintenance.ts';
 import { isGoogleAccountsHost } from './login_page_probe.ts';
 import { attemptGoogleFamilyJoinOnCurrentPage } from './family_setup.ts';
@@ -669,6 +672,30 @@ export function isResinProxyTask(task: RuntimeTask): boolean {
   return src.toLowerCase() === 'resin';
 }
 
+function applyGoogleFamilySwitchedProxy(node: ControlNode, nextProxy: ProxyBinding): void {
+  const targetNode = node.id ? node : getBrowserNode();
+  if (targetNode?.id) {
+    try {
+      browserSetProxy(nextProxy as Record<string, unknown>, targetNode);
+    } catch (err) {
+      throw new Error(`更新浏览器代理失败: ${errorMessage(err)}`);
+    }
+  }
+  if (stateValue(STATE_PROTOCOL_HANDLE) !== '') {
+    try {
+      replaceProtocolProxy({}, nextProxy);
+    } catch (err) {
+      throw new Error(`更新协议客户端代理失败: ${errorMessage(err)}`);
+    }
+  }
+  setProxyBinding(nextProxy);
+  try {
+    runtimeSetRunProxy(nextProxy as Record<string, unknown>);
+  } catch {
+    // optional
+  }
+}
+
 function switchGoogleFamilyResinProxy(task: RuntimeTask, targetRegion: string): void {
   if (!isResinProxyTask(task)) {
     throw new Error('当前代理来源不是 resin，不触发自动换代理');
@@ -704,7 +731,7 @@ function switchGoogleFamilyResinProxy(task: RuntimeTask, targetRegion: string): 
   if (!nextProxy?.enabled) {
     throw new Error('新的 Resin 代理不可用');
   }
-  applyGoogleSwitchedProxy(node, nextProxy);
+  applyGoogleFamilySwitchedProxy(node, nextProxy);
   setProxyBinding(nextProxy);
   try {
     runtimeSetRunProxy({ ...nextProxy, proxyId: nextProxy.proxyId });

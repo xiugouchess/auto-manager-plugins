@@ -7,6 +7,7 @@ import {
   browserGetNetworkState,
   browserGetState,
   browserQueryElements,
+  proxyProbe,
   runtimeNow,
   runtimeSleep,
   type BrowserElement,
@@ -28,12 +29,12 @@ import {
   clearGoogleFirstVerificationRequiredIfNeeded,
   errorMessage,
   failedOutcome,
-  firstNonEmptyString,
   getStateString,
   GOOGLE_ERROR_CODE,
   googleErrorWithCode,
   googleModuleBool,
   googleNextMaintenanceSignalAfter,
+  googleProxyValidationTargets,
   googleSavedGcpVerificationStatus,
   requireBrowserNode,
   setGoogleAntigravityStatus,
@@ -66,18 +67,12 @@ import {
   probeGoogleLoginPageWithNavRetry,
   type GoogleLoginPageProbe,
 } from './login_page_probe.ts';
-import { probeGoogleCurrentProxyHealth } from './maintenance.ts';
 import {
   getGoogleBrowserState,
   googleNavigationErrorFromState,
   openGoogleURLWithNetworkProtocolRetry,
   recoverGoogleNavigationError,
 } from './navigation_error.ts';
-import {
-  canRotateGoogleProxy,
-  isGoogleProxySwitchableError,
-  switchGoogleLoginProxy,
-} from './open_login_page.ts';
 import { verifyGoogleLoginNewPhone, verifyGoogleOriginalOrBoundPhone } from './phone_verification.ts';
 
 const GOOGLE_CLOUD_CONSOLE_URL = 'https://console.cloud.google.com/?hl=en';
@@ -563,6 +558,13 @@ function findGoogleCloudShellActivateSelector(node: ControlNode): string {
   );
 }
 
+function assertGoogleCloudProxyReachable(): void {
+  const res = proxyProbe({ targets: googleProxyValidationTargets() });
+  if (!res.reachable) {
+    throw new Error(`代理连通性探活失败${res.error ? `: ${res.error}` : ''}`);
+  }
+}
+
 function openGoogleCloudShell(node: ControlNode): void {
   try {
     openGoogleURLWithNetworkProtocolRetry(node, GOOGLE_CLOUD_CONSOLE_URL);
@@ -607,7 +609,7 @@ function openGoogleCloudShell(node: ControlNode): void {
         appendLog('info', `Google Cloud 控制台仍在加载中（${loadingReason}），继续等待。`);
       }
       if (clock.shouldProbeProxy(now, GOOGLE_CLOUD_PROXY_PROBE_INTERVAL_MS)) {
-        probeGoogleCurrentProxyHealth();
+        assertGoogleCloudProxyReachable();
       }
     } else {
       lastLoadingReason = '';
@@ -964,7 +966,7 @@ function waitGoogleCloudShellVerification(node: ControlNode): boolean {
         appendLog('info', `Google Cloud Shell 仍在加载中（${loadingReason}），继续等待。`);
       }
       if (clock.shouldProbeProxy(now, GOOGLE_CLOUD_PROXY_PROBE_INTERVAL_MS)) {
-        probeGoogleCurrentProxyHealth();
+        assertGoogleCloudProxyReachable();
       }
     } else {
       lastLoadingReason = '';
@@ -983,44 +985,6 @@ function waitGoogleCloudShellVerification(node: ControlNode): boolean {
     }
 
     runtimeSleep(GOOGLE_CLOUD_SHELL_POLL_INTERVAL_MS);
-  }
-}
-
-function openAndWaitGoogleCloudShellWithProxyFailover(task: RuntimeTask, node: ControlNode): boolean {
-  const canSwitch = canRotateGoogleProxy(task);
-  let stallSwitches = 0;
-  for (let switchAttempt = 0; ; switchAttempt++) {
-    let stepErr: unknown = null;
-    let needsVerify = false;
-    try {
-      openGoogleCloudShell(node);
-      needsVerify = waitGoogleCloudShellVerification(node);
-    } catch (err) {
-      stepErr = err;
-    }
-    if (!stepErr) return needsVerify;
-
-    const isProxyErr = isGoogleProxySwitchableError(stepErr);
-    const isStallErr = stepErr instanceof GoogleCloudShellStallTimeoutError && stallSwitches < 1;
-    if (!canSwitch || switchAttempt >= 2 || (!isProxyErr && !isStallErr)) {
-      throw stepErr;
-    }
-    if (!isProxyErr && isStallErr) stallSwitches++;
-    let nextProxy;
-    try {
-      nextProxy = switchGoogleLoginProxy(undefined, task, node);
-    } catch (switchErr) {
-      appendLog('warn', `Google Cloud / Cloud Shell 异常后切换新代理失败: ${errorMessage(switchErr)}。`);
-      throw stepErr;
-    }
-    appendLog(
-      'info',
-      `Google Cloud / Cloud Shell 异常（${errorMessage(stepErr)}），已切换新代理（出口:${firstNonEmptyString(
-        nextProxy.ipAddress,
-        nextProxy.label,
-        nextProxy.host,
-      )}）重试（第 ${switchAttempt + 1}/2 次切换）。`,
-    );
   }
 }
 
@@ -1356,7 +1320,8 @@ export function executeCheckGCP(req: NodeRequest): NodeOutcome {
     appendLog('info', '正在打开 Google Cloud 控制台并唤出 Cloud Shell。');
     let needsVerify = false;
     try {
-      needsVerify = openAndWaitGoogleCloudShellWithProxyFailover(task, node);
+      openGoogleCloudShell(node);
+      needsVerify = waitGoogleCloudShellVerification(node);
     } catch (err) {
       return failedOutcome(err);
     }

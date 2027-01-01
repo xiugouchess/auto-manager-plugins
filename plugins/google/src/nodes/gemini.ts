@@ -48,6 +48,7 @@ import {
   googleInlineManualAccountForRun,
   googleRuntimeAccountDetails,
   googleTwoFASecretsEqual,
+  markGoogleEnteredLoginFlow,
   releaseTaskAccountLeases,
   resolveGoogleAccountForRun,
   resolveProxyForTask,
@@ -466,6 +467,9 @@ export function executeGeminiSignIn(req: NodeRequest): NodeOutcome {
     status = signInGoogle(emuNode, { email, password }, acquire2FA, appendLog);
   } catch (err) {
     return failedOutcome(err);
+  }
+  if (status === 'added') {
+    markGoogleEnteredLoginFlow();
   }
 
   try {

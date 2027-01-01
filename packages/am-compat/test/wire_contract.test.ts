@@ -58,17 +58,26 @@ import {
   fsMkdir,
   fsWriteFile,
   persistentDataUpdate,
+  proxyFailover,
+  proxyProbe,
   proxyReportResult,
+  proxyRuntimeState,
   runtimeClaimRunIndex,
   runtimePatchModuleSettings,
   runtimeReadAssetBytes,
   runtimeSaveDebugArtifact,
+  runtimeSetLastProxy,
   runtimeStepOutputGet,
+  setAccountPluginData,
   smsWaitCode,
   tasksStartTask,
   type BrowserElementSnapshot,
   type BrowserState,
+  type ProxyFailoverResult,
+  type ProxyNetworkFaultPolicy,
+  type ProxyProbeResult,
   type ProxyResultRequest,
+  type ProxyRuntimeState,
 } from '../src/index.ts';
 import type { SMSCodeResult, TaskRecord, TaskStartOptions } from '@am/sdk';
 
@@ -561,11 +570,11 @@ test('mock capability surface matches the host wire contract', () => {
     return count + countMethods(methods);
   }, 0);
   assert.equal(namespaces.length, 26);
-  assert.equal(capabilityCount, 249);
+  assert.equal(capabilityCount, 252);
   assert.equal('accountPool' in mock.am, true);
 });
 
-test('SDK declarations exactly cover the 26 mock capabilities and 249 methods', () => {
+test('SDK declarations exactly cover the 26 mock capabilities and 252 methods', () => {
   const declarationPath = resolve(import.meta.dirname, '../../am-sdk/amplugin.d.ts');
   const source = ts.createSourceFile(
     declarationPath,
@@ -622,7 +631,7 @@ test('SDK declarations exactly cover the 26 mock capabilities and 249 methods', 
   runtimeMethods.delete('log.info');
   runtimeMethods.delete('log.warn');
   runtimeMethods.delete('log.error');
-  assert.equal(declaredMethods.size, 249);
+  assert.equal(declaredMethods.size, 252);
   assert.deepEqual([...declaredMethods.keys()].sort(), [...runtimeMethods].sort());
 
   const dynamicReturns = new Set([
@@ -1006,4 +1015,208 @@ test('runtimeClaimRunIndex forwards params, preserves 0 and -1, supports peek, a
       assert.throws(() => runtimeClaimRunIndex('family_member_cursor', 2), /claim failed/);
     },
   );
+});
+
+test('proxyProbe, proxyFailover, and proxyRuntimeState preserve wire contracts and types', async () => {
+  const bindingOld = {
+    enabled: true,
+    source: 'resin',
+    label: 'US-1',
+    scheme: 'http',
+    host: '127.0.0.1',
+    port: 8080,
+    username: '',
+    password: '',
+    countryCode: 'US',
+    regionPlaceId: '',
+    cityPlaceId: '',
+    manualTimezone: '',
+    identity: '1.1.1.1',
+    ipAddress: '1.1.1.1',
+    key: 'resin:1.1.1.1',
+    messages: [],
+    preferredProxySource: '',
+    preferredProxyIdentity: '',
+    preferredProxyUsed: false,
+    trustedProxy: false,
+    adminDefault: false,
+    hideGatewayDetail: false,
+    sanitizedRegion: '',
+  };
+  const bindingNew = {
+    ...bindingOld,
+    label: 'US-2',
+    identity: '2.2.2.2',
+    ipAddress: '2.2.2.2',
+    key: 'resin:2.2.2.2',
+  };
+  const probeOk = {
+    reachable: true,
+    target: 'https://www.gstatic.com/generate_204',
+    statusCode: 204,
+    latencyMs: 42,
+    proxyIdentity: '1.1.1.1',
+  } satisfies ProxyProbeResult;
+  const probeFailed = {
+    reachable: false,
+    target: 'https://www.gstatic.com/generate_204',
+    latencyMs: 6000,
+    error: 'dial timeout',
+    proxyIdentity: '1.1.1.1',
+  } satisfies ProxyProbeResult;
+  const failoverSwitched = {
+    switched: true,
+    reason: 'connection_reset',
+    previousProxy: bindingOld,
+    proxy: bindingNew,
+    probe: probeFailed,
+    faultSwitchCount: 1,
+  } satisfies ProxyFailoverResult;
+  const failoverHealthy = {
+    switched: false,
+    reason: 'current_proxy_healthy',
+    probe: probeOk,
+    faultSwitchCount: 0,
+  } satisfies ProxyFailoverResult;
+  const policy: ProxyNetworkFaultPolicy = 'auto_switch';
+  const runtimeStateReply = {
+    networkFaultPolicy: policy,
+    rotatable: true,
+    initialProxy: bindingOld,
+    currentProxy: bindingNew,
+    faultSwitchCount: 1,
+    switchedByFault: true,
+    temporaryOverride: false,
+  } satisfies ProxyRuntimeState;
+
+  const calls: Array<{ cap: string; params: unknown }> = [];
+  let failoverIdx = 0;
+  await withMockAm(
+    {
+      'proxy.probe': (params) => {
+        calls.push({ cap: 'proxy.probe', params });
+        return probeOk;
+      },
+      'proxy.failover': (params) => {
+        calls.push({ cap: 'proxy.failover', params });
+        failoverIdx += 1;
+        return failoverIdx === 1 ? failoverSwitched : failoverHealthy;
+      },
+      'proxy.runtimeState': (params) => {
+        calls.push({ cap: 'proxy.runtimeState', params });
+        return runtimeStateReply;
+      },
+    },
+    () => {
+      assert.deepEqual(proxyProbe(), probeOk);
+      assert.deepEqual(
+        proxyProbe({
+          targets: ['https://www.gstatic.com/generate_204'],
+          timeoutMs: 3000,
+          proxy: { source: 'resin', identity: '1.1.1.1' },
+        }),
+        probeOk,
+      );
+      assert.deepEqual(proxyFailover(), failoverSwitched);
+      assert.deepEqual(
+        proxyFailover({
+          reason: 'timeout',
+          validationTargets: ['https://accounts.google.com/generate_204'],
+          probeCurrentFirst: true,
+          timeoutMs: 5000,
+        }),
+        failoverHealthy,
+      );
+      const state: ProxyRuntimeState = proxyRuntimeState();
+      assert.deepEqual(state, runtimeStateReply);
+    },
+  );
+
+  assert.deepEqual(calls, [
+    { cap: 'proxy.probe', params: {} },
+    {
+      cap: 'proxy.probe',
+      params: {
+        targets: ['https://www.gstatic.com/generate_204'],
+        timeoutMs: 3000,
+        proxy: { source: 'resin', identity: '1.1.1.1' },
+      },
+    },
+    { cap: 'proxy.failover', params: {} },
+    {
+      cap: 'proxy.failover',
+      params: {
+        reason: 'timeout',
+        validationTargets: ['https://accounts.google.com/generate_204'],
+        probeCurrentFirst: true,
+        timeoutMs: 5000,
+      },
+    },
+    { cap: 'proxy.runtimeState', params: {} },
+  ]);
+
+  await withMockAm(
+    {
+      'proxy.probe': () => {
+        throw new Error('probe error');
+      },
+      'proxy.failover': () => {
+        throw new Error('no alternative proxy');
+      },
+      'proxy.runtimeState': () => {
+        throw new Error('runtime state unavailable');
+      },
+    },
+    () => {
+      assert.throws(() => proxyProbe(), /probe error/);
+      assert.throws(() => proxyFailover({ reason: 'dead' }), /no alternative proxy/);
+      assert.throws(() => proxyRuntimeState(), /runtime state unavailable/);
+    },
+  );
+});
+
+test('runtimeSetLastProxy and setAccountPluginData preserve default payloads and forward explicit/preserveProxyBinding options', async () => {
+  const calls: Array<{ cap: string; params: Record<string, unknown> }> = [];
+  const binding = { enabled: true, source: 'resin', identity: '1.2.3.4' };
+  const account = { pool: 'google', id: 'acct_1' };
+  const values = { proxySource: 'resin', proxyIdentity: '1.2.3.4' };
+
+  await withMockAm(
+    {
+      'runtime.setLastProxy': (params) => {
+        calls.push({ cap: 'runtime.setLastProxy', params: params as Record<string, unknown> });
+        return null;
+      },
+      'accountPool.setPluginData': (params) => {
+        calls.push({ cap: 'accountPool.setPluginData', params: params as Record<string, unknown> });
+        return null;
+      },
+    },
+    () => {
+      runtimeSetLastProxy(binding);
+      runtimeSetLastProxy(binding, {});
+      runtimeSetLastProxy(binding, { explicit: true });
+      runtimeSetLastProxy(binding, { explicit: false });
+
+      setAccountPluginData(account, 'google', values);
+      setAccountPluginData(account, 'google', values, {});
+      setAccountPluginData(account, 'google', values, { preserveProxyBinding: true });
+      setAccountPluginData(account, 'google', values, { preserveProxyBinding: false });
+    },
+  );
+
+  assert.deepEqual(calls, [
+    { cap: 'runtime.setLastProxy', params: { binding } },
+    { cap: 'runtime.setLastProxy', params: { binding } },
+    { cap: 'runtime.setLastProxy', params: { binding, explicit: true } },
+    { cap: 'runtime.setLastProxy', params: { binding, explicit: false } },
+    { cap: 'accountPool.setPluginData', params: { account, pluginId: 'google', values } },
+    { cap: 'accountPool.setPluginData', params: { account, pluginId: 'google', values } },
+    { cap: 'accountPool.setPluginData', params: { account, pluginId: 'google', values, preserveProxyBinding: true } },
+    { cap: 'accountPool.setPluginData', params: { account, pluginId: 'google', values, preserveProxyBinding: false } },
+  ]);
+  assert.equal('explicit' in calls[0].params, false);
+  assert.equal('explicit' in calls[1].params, false);
+  assert.equal('preserveProxyBinding' in calls[4].params, false);
+  assert.equal('preserveProxyBinding' in calls[5].params, false);
 });

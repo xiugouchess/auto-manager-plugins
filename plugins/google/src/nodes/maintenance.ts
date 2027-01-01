@@ -1,7 +1,6 @@
 import type { NodeOutcome } from '@am/sdk';
 import {
   browserGetState,
-  httpRequest,
   type ControlNode,
 } from '@am/compat';
 import {
@@ -24,17 +23,14 @@ import {
   appendLog,
   errorMessage,
   failedOutcome,
-  getProxyBinding,
   googleDeviceSignoutStageLabel,
   googleModuleBool,
   googleModuleString,
   googleNextMaintenanceSignalAfter,
-  googleProxyValidationTargets,
   nodeOrder,
   requireAccountBinding,
   requireBrowserNode,
   taskModuleConfig,
-  type ProxyBinding,
   type RuntimeTask,
   type TaskNodeItem,
 } from '../runtime.ts';
@@ -80,38 +76,6 @@ import {
 import { runBrowserTransition, BROWSER_TRANSITION_PENDING, BROWSER_TRANSITION_REACHED } from './transition.ts';
 
 export const GOOGLE_IDENTITY_VERIFICATION_MESSAGE = 'Google 无法验证您的身份，请稍后再试';
-
-function proxyURLFromBinding(binding: ProxyBinding | null): string {
-  if (!binding?.enabled || !binding.host || !binding.port) return '';
-  const scheme = String(binding.scheme ?? 'http').trim() || 'http';
-  let auth = '';
-  if (binding.username || binding.password) {
-    auth = `${encodeURIComponent(String(binding.username ?? ''))}:${encodeURIComponent(String(binding.password ?? ''))}@`;
-  }
-  return `${scheme}://${auth}${binding.host}:${binding.port}`;
-}
-
-export function probeGoogleCurrentProxyHealth(extraTargets: string[] = []): void {
-  const binding = getProxyBinding();
-  if (!binding?.enabled) return;
-  const proxy = proxyURLFromBinding(binding);
-  const targets = [...googleProxyValidationTargets(), ...extraTargets];
-  for (const target of targets) {
-    try {
-      const res = httpRequest({
-        method: 'GET',
-        url: target,
-        proxy: proxy || undefined,
-        timeoutMs: 8000,
-        followRedirects: true,
-      });
-      if (res.status > 0) return;
-    } catch {
-      // try next target
-    }
-  }
-  throw new Error('代理连通性探活失败');
-}
 
 export function waitGoogleMaintenanceNavigationCommitted(node: ControlNode, targetURL: string): void {
   const targetPath = googleLoginURLPath(targetURL).replace(/\/+$/, '');
@@ -170,16 +134,7 @@ export function openGoogleMaintenancePage(
   } catch (err) {
     throw new Error(`打开 Google 维护页面失败: ${errorMessage(err)}`);
   }
-  try {
-    waitGoogleMaintenanceNavigationCommitted(node, targetURL);
-  } catch (err) {
-    try {
-      probeGoogleCurrentProxyHealth();
-    } catch (probeErr) {
-      throw new Error(`等待 Google 维护页面跳转提交失败（${errorMessage(probeErr)}）`);
-    }
-    throw err;
-  }
+  waitGoogleMaintenanceNavigationCommitted(node, targetURL);
   const { probe, page } = waitGoogleLoginPage(node);
   return { node, probe, page };
 }

@@ -147,8 +147,13 @@ export function setAccountPluginData(
   account: AccountRef,
   pluginId: string,
   values: Record<string, string>,
+  options?: { preserveProxyBinding?: boolean },
 ): void {
-  am.accountPool.setPluginData({ account, pluginId, values });
+  am.accountPool.setPluginData(
+    options?.preserveProxyBinding === undefined
+      ? { account, pluginId, values }
+      : { account, pluginId, values, preserveProxyBinding: options.preserveProxyBinding },
+  );
 }
 
 export function touchAccount(account: AccountRef): void {

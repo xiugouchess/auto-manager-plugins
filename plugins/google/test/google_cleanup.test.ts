@@ -1,7 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { withMockAm } from '@am/sdk/testing';
-import { RUNTIME_SIGNAL_CONTINUE } from '../src/contract.ts';
+import {
+  KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
+  RUNTIME_SIGNAL_CONTINUE,
+} from '../src/contract.ts';
 import { googlePasswordChanged } from '../src/nodes/change_password.ts';
 import {
   GOOGLE_GCP_VERIFY_MAX_DURATION_MS,
@@ -28,6 +34,7 @@ import {
 import { classifyAntigravityDeleteButtonTransition } from '../src/nodes/revoke_antigravity.ts';
 import {
   STATE_ACCOUNT_BINDING,
+  STATE_ENTERED_LOGIN_FLOW,
   STATE_PROXY_BINDING,
   accountPluginProxyValues,
   finalizeProxy,
@@ -430,6 +437,7 @@ describe('google cleanup pure logic', () => {
 
     const makeFinalizeTest = async (binding: Record<string, unknown>, expectAccountWrite: boolean) => {
       const state = new Map<string, string>([
+        [STATE_ENTERED_LOGIN_FLOW, 'true'],
         [STATE_PROXY_BINDING, JSON.stringify(binding)],
         [STATE_ACCOUNT_BINDING, JSON.stringify({ pool: 'google', account: { id: 'acc-1', pool: 'google', email: 'u@example.test' } })],
       ]);
@@ -454,10 +462,11 @@ describe('google cleanup pure logic', () => {
         },
         (mock) => {
           finalizeProxy({ task }, task, true);
-          assert.equal(
-            mock.calls.filter((c) => c.cap === 'accountPool.setPluginData').length,
-            expectAccountWrite ? 1 : 0,
-          );
+          const writes = mock.calls.filter((c) => c.cap === 'accountPool.setPluginData');
+          assert.equal(writes.length, expectAccountWrite ? 1 : 0);
+          if (expectAccountWrite) {
+            assert.equal((writes[0]?.params as Record<string, unknown>)?.preserveProxyBinding, true);
+          }
           assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseLease').length, 1);
           assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseTask').length, 1);
         },
@@ -466,5 +475,194 @@ describe('google cleanup pure logic', () => {
 
     await makeFinalizeTest({ enabled: true, source: 'admin_default', adminDefault: true, identity: 'hidden' }, false);
     await makeFinalizeTest({ enabled: true, source: 'resin', identity: '198.51.100.1' }, true);
+  });
+
+  it('finalizeProxy enforces STATE_ENTERED_LOGIN_FLOW gate, sticky policy on failover, and ignores temporary HK override', async () => {
+    const initialProxy = { enabled: true, source: 'resin', identity: '198.51.100.10', ipAddress: '198.51.100.10' };
+    const failoverProxy = { enabled: true, source: 'resin', identity: '198.51.100.20', ipAddress: '198.51.100.20' };
+    const hkTempProxy = { enabled: true, source: 'resin', identity: '203.0.113.88', ipAddress: '203.0.113.88' };
+
+    const runFinalizeCase = async (opts: {
+      enteredLoginFlow: boolean;
+      moduleCfg?: Record<string, unknown>;
+      localProxy?: Record<string, unknown>;
+      rtState: Record<string, unknown>;
+    }) => {
+      const state = new Map<string, string>([
+        [
+          STATE_ACCOUNT_BINDING,
+          JSON.stringify({
+            pool: 'google',
+            account: { id: 'acc-1', pool: 'google', email: 'u@example.test' },
+          }),
+        ],
+      ]);
+      if (opts.enteredLoginFlow) {
+        state.set(STATE_ENTERED_LOGIN_FLOW, 'true');
+      }
+      if (opts.localProxy) {
+        state.set(STATE_PROXY_BINDING, JSON.stringify(opts.localProxy));
+      }
+      const task = {
+        id: 't-fin-1',
+        parentTaskId: 'p-fin-1',
+        executionId: 'p-fin-1',
+        workerId: 'p-fin-1',
+        config: {
+          runtime: { workflow: 'protocol_login' },
+          module: opts.moduleCfg ?? {},
+        },
+      } as unknown as RuntimeTask;
+
+      const setPluginDataCalls: Array<Record<string, unknown>> = [];
+      const logs: string[] = [];
+      await withMockAm(
+        {
+          'proxy.runtimeState': () => opts.rtState,
+          'runtime.stateGet': (p) => {
+            const key = String((p as Record<string, unknown>).key ?? '');
+            return { exists: state.has(key), value: state.get(key) ?? '' };
+          },
+          'runtime.stateSet': () => ({}),
+          'accountPool.setPluginData': (p) => {
+            setPluginDataCalls.push((p ?? {}) as Record<string, unknown>);
+            return {};
+          },
+          'proxy.releaseLease': () => ({}),
+          'proxy.releaseTask': () => ({}),
+          'runtime.log': (p) => {
+            logs.push(String((p as Record<string, unknown>).message ?? ''));
+            return {};
+          },
+        },
+        (mock) => {
+          finalizeProxy({ task }, task, true);
+          assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseLease').length, 1);
+          assert.equal(mock.calls.filter((c) => c.cap === 'proxy.releaseTask').length, 1);
+        },
+      );
+      return { setPluginDataCalls, logs };
+    };
+
+    // 1. Not entered login flow (e.g. reused WebSession): never writes sticky proxy even after failover
+    {
+      const { setPluginDataCalls, logs } = await runFinalizeCase({
+        enteredLoginFlow: false,
+        moduleCfg: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true },
+        localProxy: failoverProxy,
+        rtState: {
+          networkFaultPolicy: 'plugin_only',
+          rotatable: true,
+          initialProxy,
+          currentProxy: failoverProxy,
+          faultSwitchCount: 1,
+          switchedByFault: true,
+          temporaryOverride: false,
+        },
+      });
+      assert.equal(setPluginDataCalls.length, 0);
+      assert.ok(logs.some((m) => m.includes('未进入登录流程')));
+    }
+
+    // 2. Entered login flow without failover: writes login proxy with preserveProxyBinding: true
+    {
+      const { setPluginDataCalls } = await runFinalizeCase({
+        enteredLoginFlow: true,
+        localProxy: initialProxy,
+        rtState: {
+          networkFaultPolicy: 'plugin_only',
+          rotatable: true,
+          initialProxy,
+          currentProxy: initialProxy,
+          faultSwitchCount: 0,
+          switchedByFault: false,
+          temporaryOverride: false,
+        },
+      });
+      assert.equal(setPluginDataCalls.length, 1);
+      assert.equal(setPluginDataCalls[0]?.preserveProxyBinding, true);
+      assert.deepEqual(setPluginDataCalls[0]?.values, {
+        proxySource: 'resin',
+        proxyIdentity: '198.51.100.10',
+      });
+    }
+
+    // 3. Entered login flow + failover + keep_initial: writes initialProxy with preserveProxyBinding: true
+    {
+      const { setPluginDataCalls } = await runFinalizeCase({
+        enteredLoginFlow: true,
+        moduleCfg: {
+          [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true,
+          [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]:
+            KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+        },
+        localProxy: failoverProxy,
+        rtState: {
+          networkFaultPolicy: 'plugin_only',
+          rotatable: true,
+          initialProxy,
+          currentProxy: failoverProxy,
+          faultSwitchCount: 1,
+          switchedByFault: true,
+          temporaryOverride: false,
+        },
+      });
+      assert.equal(setPluginDataCalls.length, 1);
+      assert.equal(setPluginDataCalls[0]?.preserveProxyBinding, true);
+      assert.deepEqual(setPluginDataCalls[0]?.values, {
+        proxySource: 'resin',
+        proxyIdentity: '198.51.100.10',
+      });
+    }
+
+    // 4. Entered login flow + failover + use_latest (default): writes currentProxy with preserveProxyBinding: true
+    for (const policy of [KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST, undefined]) {
+      const { setPluginDataCalls } = await runFinalizeCase({
+        enteredLoginFlow: true,
+        moduleCfg: {
+          [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true,
+          ...(policy ? { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: policy } : {}),
+        },
+        localProxy: failoverProxy,
+        rtState: {
+          networkFaultPolicy: 'plugin_only',
+          rotatable: true,
+          initialProxy,
+          currentProxy: failoverProxy,
+          faultSwitchCount: 1,
+          switchedByFault: true,
+          temporaryOverride: false,
+        },
+      });
+      assert.equal(setPluginDataCalls.length, 1);
+      assert.equal(setPluginDataCalls[0]?.preserveProxyBinding, true);
+      assert.deepEqual(setPluginDataCalls[0]?.values, {
+        proxySource: 'resin',
+        proxyIdentity: '198.51.100.20',
+      });
+    }
+
+    // 5. QR temporary HK proxy switch & restore (switchedByFault: false, currentProxy remains initialProxy): never writes HK proxy
+    {
+      const { setPluginDataCalls } = await runFinalizeCase({
+        enteredLoginFlow: true,
+        localProxy: hkTempProxy,
+        rtState: {
+          networkFaultPolicy: 'plugin_only',
+          rotatable: true,
+          initialProxy,
+          currentProxy: initialProxy,
+          faultSwitchCount: 0,
+          switchedByFault: false,
+          temporaryOverride: false,
+        },
+      });
+      assert.equal(setPluginDataCalls.length, 1);
+      assert.equal(setPluginDataCalls[0]?.preserveProxyBinding, true);
+      assert.deepEqual(setPluginDataCalls[0]?.values, {
+        proxySource: 'resin',
+        proxyIdentity: '198.51.100.10',
+      });
+    }
   });
 });

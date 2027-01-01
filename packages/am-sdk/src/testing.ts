@@ -47,6 +47,9 @@ const NAMESPACE_METHODS: Record<string, string[]> = {
     'resolveEphemeralResin',
     'listResinCountries',
     'listResinSubscriptions',
+    'probe',
+    'failover',
+    'runtimeState',
   ],
   browser: [
     'openURL',

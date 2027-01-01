@@ -5,6 +5,7 @@ import {
   errorMessage,
   failedOutcome,
   getBrowserNode,
+  markGoogleEnteredLoginFlow,
   requireAccountBinding,
   setGoogleRuntimeAccountPassword,
   setStateString,
@@ -82,6 +83,7 @@ export function submitGooglePasswordWithFallback(
 }
 
 export function executeFillPassword(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   const nodeId = String(req.nodeId ?? '').trim();
   const node = getBrowserNode();
   if (!node) return failedOutcome(new Error('Google 网站登录浏览器未初始化'));

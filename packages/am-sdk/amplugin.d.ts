@@ -593,17 +593,56 @@ export interface HttpCapability {
   };
 }
 export type WebSessionSnapshot = { siteUpdatedAt?: Record<string, number>; currentUrl?: string; identity?: Record<string, unknown>; environment?: Record<string, unknown>; cookies?: Record<string, Cookie[]>; localStorage?: Record<string, Record<string, string>>; sessionStorage?: Record<string, Record<string, string>>; passkeys?: PasskeyCredential[]; updatedAt?: number; complete?: boolean };
+export type KernelKind = 'camoufox' | 'chrome';
+export type RuntimeConfig = { workflow: string; browserKernel?: KernelKind; executionRange?: string; executionMode?: string; autoErrorAction?: string; releaseScreenshot?: string };
 export type Cookie = { name: string; value: string; domain?: string; hostOnly?: boolean; path?: string; secure?: boolean; httpOnly?: boolean; sameSite?: string; session?: boolean; expirationDate?: number; storeId?: string; firstPartyDomain?: string; partitionKey?: { topLevelSite: string; hasCrossSiteAncestor?: boolean } };
 export type PasskeyCredential = { credentialId: string; rpId: string; privateKey: string; userHandle?: string; userName?: string; isResidentCredential: boolean; signCount: number; createdAt?: number };
 export type ProtocolRequestResult = { status: number; headers: Record<string,string[]>; bodyBase64: string; finalUrl: string; cookies: Cookie[] };
 export interface ProtocolCapability {
-  open(params?: { config?: Record<string,unknown>; snapshot?: WebSessionSnapshot | Record<string, unknown> }): { handle: string };
+  open(params?: { kernel?: KernelKind; config?: Record<string,unknown>; snapshot?: WebSessionSnapshot | Record<string, unknown> }): { handle: string };
   request(params?: { handle?: string; id?: string; kind?: string; method?: string; url?: string; headers?: Record<string,string|string[]>; body?: string; bodyBase64?: string; timeoutMs?: number; followRedirects?: boolean; cookieContext?: Record<string, unknown>; request?: Record<string, unknown> }): ProtocolRequestResult;
   snapshot(params?: { handle?: string; id?: string }): WebSessionSnapshot;
   replaceWebSession(params?: { handle?: string; id?: string; snapshot?: WebSessionSnapshot | Record<string, unknown> }): null;
   close(params?: { handle?: string; id?: string }): { closed: boolean };
 }
 export type ProxyBinding = { locationDisplayName?: string; asn?: string; ipType?: string; ipPureRiskScore?: number; ping0RiskScore?: number; fraudScore?: number; enabled: boolean; source: string; label: string; scheme: string; host: string; port: number; username: string; password: string; countryCode: string; regionPlaceId: string; cityPlaceId: string; manualTimezone: string; identity: string; ipAddress: string; key: string; messages: string[]; preferredProxySource: string; preferredProxyIdentity: string; preferredProxyUsed: boolean; trustedProxy: boolean; adminDefault: boolean; hideGatewayDetail: boolean; sanitizedRegion: string };
+export type ProxyNetworkFaultPolicy = 'plugin_only' | 'auto_switch';
+export type ProxyProbeParams = {
+  targets?: string[];
+  timeoutMs?: number;
+  proxy?: BrowserProxy;
+};
+export type ProxyProbeResult = {
+  reachable: boolean;
+  target?: string;
+  statusCode?: number;
+  latencyMs: number;
+  error?: string;
+  proxyIdentity?: string;
+};
+export type ProxyFailoverParams = {
+  reason?: string;
+  validationTargets?: string[];
+  probeCurrentFirst?: boolean;
+  timeoutMs?: number;
+};
+export type ProxyFailoverResult = {
+  switched: boolean;
+  reason?: string;
+  previousProxy?: ProxyBinding;
+  proxy?: ProxyBinding;
+  probe?: ProxyProbeResult;
+  faultSwitchCount: number;
+};
+export type ProxyRuntimeState = {
+  networkFaultPolicy: ProxyNetworkFaultPolicy;
+  rotatable: boolean;
+  initialProxy?: ProxyBinding;
+  currentProxy?: ProxyBinding;
+  faultSwitchCount: number;
+  switchedByFault: boolean;
+  temporaryOverride: boolean;
+};
 export type ResinCountry = { country_code: string; country_name: string; display_name: string; available_nodes: number };
 export type ResinSubscription = { id: string; name: string; format: string; enabled: boolean; node_count: number; healthy_node_count: number };
 export type ProxyCandidate = { source: string; id: string; label: string };
@@ -619,11 +658,14 @@ export interface ProxyCapability {
   validationTargets?: string[] }): ProxyBinding;
   listResinCountries(params?: Record<string,unknown>): ResinCountry[];
   listResinSubscriptions(params?: Record<string,unknown>): ResinSubscription[];
+  probe(params?: ProxyProbeParams): ProxyProbeResult;
+  failover(params?: ProxyFailoverParams): ProxyFailoverResult;
+  runtimeState(params?: Record<string,unknown>): ProxyRuntimeState;
 }
 
 export type BrowserNode = Partial<ControlNode> & Record<string, unknown>;
 export type BrowserProxy = Partial<ProxyBinding> & Record<string, unknown>;
-export type ControlNode = { environment: Record<string, unknown>; adoptedIdentity?: Record<string, unknown>; id: string; scopeId: string; ownerId: string; workerIndex: number; runIndex: number; serverUrl: string; agentId: string; runtimeMode: string; frameOrigin: string; frameSelector: string; acquireTiming: Record<string, unknown> };
+export type ControlNode = { kernel: KernelKind; environment: Record<string, unknown>; adoptedIdentity?: Record<string, unknown>; id: string; scopeId: string; ownerId: string; workerIndex: number; runIndex: number; serverUrl: string; agentId: string; runtimeMode: string; frameOrigin: string; frameSelector: string; acquireTiming: Record<string, unknown> };
 export type BrowserElementInfo = { selector: string; index: number; tagName: string; id: string; name: string; type: string; text: string; value: string; placeholder: string; ariaLabel: string; title: string; visible: boolean; enabled: boolean };
 export type BrowserElementSnapshot = { url: string; title: string; elements: BrowserElementInfo[] };
 export type BrowserElementResult = { url: string; tagName: string; id: string; name: string; text: string; value: string; valueLength: number };
@@ -916,7 +958,6 @@ export type HcaptchaTokenState = {
   challengeVisible: boolean;
   status?: string;
 };
-
 export type HcaptchaStatus = {
   url: string;
   token: string;
@@ -1196,13 +1237,13 @@ export type BrowserSessionContext = { identity:Record<string,unknown>;
   environment:Record<string,unknown>;
   environmentPolicy:Record<string,unknown> };
 export interface ControlNodesCapability {
-  acquire(params:{request:Record<string,unknown>}):ControlNode;
+  acquire(params:{request:Record<string,unknown>&{kernel?:KernelKind}}):ControlNode;
   release(params:{node:{id:string}&Partial<ControlNode>}):null;
   releaseScope(params:{scopeId:string}):{released:number};
-  initBrowser(params:{request:Record<string,unknown>}):{node:ControlNode;session:BrowserSessionContext};
-  initBrowserProtocol(params:{request:Record<string,unknown>}):{node:ControlNode;session:BrowserSessionContext;webSessionKey:string;persistenceMode:string;snapshot:WebSessionSnapshot};
-  initProtocol(params:{request:Record<string,unknown>}):{webSessionKey:string;persistenceMode:string;hadSavedState:boolean;snapshot:WebSessionSnapshot};
-  borrowBrowserForProtocol(params?:Record<string,unknown>):ControlNode;
+  initBrowser(params:{request:Record<string,unknown>&{kernel?:KernelKind}}):{node:ControlNode;session:BrowserSessionContext};
+  initBrowserProtocol(params:{request:Record<string,unknown>&{kernel?:KernelKind}}):{node:ControlNode;session:BrowserSessionContext;webSessionKey:string;persistenceMode:string;snapshot:WebSessionSnapshot};
+  initProtocol(params:{request:Record<string,unknown>&{kernel?:KernelKind}}):{webSessionKey:string;persistenceMode:string;hadSavedState:boolean;snapshot:WebSessionSnapshot};
+  borrowBrowserForProtocol(params?:{kernel?:KernelKind}):ControlNode;
   finalizeProtocol(params?:Record<string,unknown>):null;
   releaseBrowser(params?:{node?:BrowserNode}):{released:boolean};
   recaptchaReady(params?:{profile?:Record<string,unknown>}):{ready:boolean};
@@ -1219,7 +1260,7 @@ export interface AccountPoolCapability {
   claimAccount(params?: Record<string, unknown>): null;
   releaseTaskAccounts(params?: Record<string, unknown>): null;
   setStatus(params?: Record<string, unknown>): null;
-  setPluginData(params?: Record<string, unknown>): null;
+  setPluginData(params?: { account?: AccountRef; pluginId?: string; values?: Record<string, string>; preserveProxyBinding?: boolean } & Record<string, unknown>): null;
   touchAccount(params?: Record<string, unknown>): null;
   findGoogleByEmail(params?: Record<string, unknown>): { account: GoogleAccount; found: boolean };
   upsertGoogle(params?: Record<string, unknown>): GoogleAccount;
@@ -1299,7 +1340,7 @@ export interface RuntimeCapability {
   reportIssue(params?: Record<string, unknown>): null;
   setRunAccount(params?: Record<string, unknown>): null;
   setRunProxy(params: { binding: BrowserProxy }): null;
-  setLastProxy(params: { binding: BrowserProxy }): null;
+  setLastProxy(params: { binding: BrowserProxy; explicit?: boolean }): null;
   setPhoneVerification(params?: Record<string, unknown>): null;
   addSummaryCounter(params?: Record<string, unknown>): null;
   saveDebugArtifact(params: { name: string; extension: string; payloadBase64: string }): { fileName: string; scopeId: string; url: string };

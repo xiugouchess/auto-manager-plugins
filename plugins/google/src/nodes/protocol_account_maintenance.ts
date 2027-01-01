@@ -1,5 +1,5 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
-import type { ControlNode, ProtocolResponse } from '@am/compat';
+import type { ProtocolResponse } from '@am/compat';
 import {
   ACCOUNT_GCP_VERIFICATION_STATUS_UNVERIFIED,
   ACCOUNT_GCP_VERIFICATION_STATUS_VERIFIED,
@@ -29,16 +29,13 @@ import {
   clearGoogleFirstVerificationRequiredIfNeeded,
   errorMessage,
   failedOutcome,
-  firstNonEmptyString,
   googleModuleBool,
   googleModuleBoolDefault,
   googleModuleString,
   googleNextMaintenanceSignalAfter,
   googleSavedGcpVerificationStatus,
-  requireProtocolClient,
   setGoogleGcpVerificationStatus,
   taskModuleConfig,
-  type RuntimeTask,
 } from '../runtime.ts';
 import {
   executeAntigravityAuthorizeViaBrowser,
@@ -67,11 +64,6 @@ import {
   executeOAuthWarning,
 } from './oauth_maintenance.ts';
 import {
-  canRotateGoogleProxy,
-  isGoogleProxySwitchableError,
-  switchGoogleLoginProxy,
-} from './open_login_page.ts';
-import {
   GOOGLE_PROTOCOL_MY_ACCOUNT_BASE_URL,
   GOOGLE_PROTOCOL_POLICIES_BASE_URL,
   extractGoogleInitDataArray,
@@ -82,10 +74,7 @@ import {
   protocolNavigate,
 } from './protocol_client.ts';
 import { protocolInspectGooglePlayRegion } from './protocol_family_overview.ts';
-import {
-  isGoogleGCPProtocolProxyRetryableError,
-  protocolProbeGCPCloudShell,
-} from './protocol_gcp.ts';
+import { protocolProbeGCPCloudShell } from './protocol_gcp.ts';
 import { executeRevokeAntigravity } from './revoke_antigravity.ts';
 import {
   executeSignoutMobileDevices,
@@ -96,8 +85,6 @@ import {
 const GOOGLE_ANTIGRAVITY_APP_NAME = 'Google Antigravity';
 
 function tryProtocolCheckAccountRegion(
-  req: NodeRequest,
-  task: RuntimeTask,
   failOnChina: boolean,
 ): { summary: string; done: boolean } {
   const client = googleProtocolSyncedClient();
@@ -112,20 +99,6 @@ function tryProtocolCheckAccountRegion(
     resp = protocolNavigate(client, targetURL);
   } catch (err) {
     navErr = err;
-  }
-  if (navErr && isGoogleProxySwitchableError(navErr) && canRotateGoogleProxy(task)) {
-    try {
-      const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-      appendLog(
-        'info',
-        `HTTP 协议查询 Google 账号地区遇到代理异常，已切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试。`,
-      );
-      const refreshedClient = requireProtocolClient();
-      resp = protocolNavigate(refreshedClient, targetURL);
-      navErr = null;
-    } catch (retryErr) {
-      navErr = retryErr;
-    }
   }
   if (navErr || !resp) {
     appendLog('warn', `HTTP 协议查询 Google 账号地区失败（${errorMessage(navErr)}），转入浏览器查询。`);
@@ -147,8 +120,6 @@ function tryProtocolCheckAccountRegion(
 }
 
 function tryProtocolCheckPlayRegion(
-  req: NodeRequest,
-  task: RuntimeTask,
   failOnChina: boolean,
 ): { summary: string; done: boolean } {
   const client = googleProtocolSyncedClient();
@@ -162,20 +133,6 @@ function tryProtocolCheckPlayRegion(
     playRes = protocolInspectGooglePlayRegion(client);
   } catch (err) {
     playErr = err;
-  }
-  if (playErr && isGoogleProxySwitchableError(playErr) && canRotateGoogleProxy(task)) {
-    try {
-      const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-      appendLog(
-        'info',
-        `HTTP 协议查询 Google Play 地区遇到代理异常，已切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试。`,
-      );
-      const refreshedClient = requireProtocolClient();
-      playRes = protocolInspectGooglePlayRegion(refreshedClient);
-      playErr = null;
-    } catch (retryErr) {
-      playErr = retryErr;
-    }
   }
   if (playErr || !playRes) {
     appendLog('warn', `HTTP 协议查询 Google Play 地区失败（${errorMessage(playErr)}），转入浏览器查询。`);
@@ -207,7 +164,7 @@ export function executeProtocolCheckRegion(req: NodeRequest): NodeOutcome {
       if (cached.cached) {
         summaries.push(cached.summary);
       } else {
-        const proto = tryProtocolCheckAccountRegion(req, task, failOnChina);
+        const proto = tryProtocolCheckAccountRegion(failOnChina);
         if (proto.done) {
           summaries.push(proto.summary);
         } else {
@@ -222,7 +179,7 @@ export function executeProtocolCheckRegion(req: NodeRequest): NodeOutcome {
     }
 
     if (wantPlayRegion) {
-      const proto = tryProtocolCheckPlayRegion(req, task, failOnChina);
+      const proto = tryProtocolCheckPlayRegion(failOnChina);
       if (proto.done) {
         summaries.push(proto.summary);
       } else {
@@ -271,20 +228,6 @@ export function executeProtocolCheckGCP(req: NodeRequest): NodeOutcome {
       probe = protocolProbeGCPCloudShell(client);
     } catch (err) {
       probeErr = err;
-    }
-    if (probeErr && isGoogleGCPProtocolProxyRetryableError(probeErr) && canRotateGoogleProxy(task)) {
-      try {
-        const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-        appendLog(
-          'info',
-          `HTTP 协议检测 Google Cloud Shell 异常（${errorMessage(probeErr)}），已切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试协议探测。`,
-        );
-        const refreshedClient = requireProtocolClient();
-        probe = protocolProbeGCPCloudShell(refreshedClient);
-        probeErr = null;
-      } catch (switchErr) {
-        appendLog('warn', `HTTP 协议检测 Google Cloud Shell 异常后切换新代理失败: ${errorMessage(switchErr)}。`);
-      }
     }
     if (!probeErr && probe) {
       if (!probe.needsVerify) {

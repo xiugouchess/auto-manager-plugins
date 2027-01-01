@@ -49,6 +49,7 @@ import {
   googleInlineManualAccountForRun,
   googleModuleBool,
   googleRuntimeAccountDetails,
+  markGoogleEnteredLoginFlow,
   parentTaskId,
   releaseTaskAccountLeases,
   requireAccountBinding,
@@ -297,6 +298,7 @@ export function executeMumuOpenLoginPage(req: NodeRequest): NodeOutcome {
     }
 
     appendLog('info', '正在拉起模拟器系统 Google 账号登录页。');
+    markGoogleEnteredLoginFlow();
     mumuLaunchAddGoogleAccount(emuNode);
     let lastLaunch = runtimeNow().unixMs;
 
@@ -358,6 +360,7 @@ export function executeMumuOpenLoginPage(req: NodeRequest): NodeOutcome {
 }
 
 export function executeMumuFillIdentifier(): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   try {
     const emuNode = requireEmulatorNode();
     const binding = requireAccountBinding();
@@ -383,6 +386,7 @@ export function executeMumuFillIdentifier(): NodeOutcome {
 }
 
 export function executeMumuFillPassword(): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   try {
     const emuNode = requireEmulatorNode();
     const binding = requireAccountBinding();
@@ -417,6 +421,7 @@ export function executeMumuFillPassword(): NodeOutcome {
 }
 
 export function executeMumuHandleTwoFactor(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   const task = asTask(req);
   try {
     const emuNode = requireEmulatorNode();

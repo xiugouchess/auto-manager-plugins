@@ -4,13 +4,16 @@ import {
   browserGetState,
   browserQueryElements,
   browserWheel,
+  proxyFailover,
   runtimeSleep,
   type BrowserElement,
   type BrowserState,
   type ControlNode,
+  type ProxyRuntimeState,
 } from '@am/compat';
 import {
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH,
   NODE_KEEP_ALIVE,
 } from '../contract.ts';
 import { keepAliveYouTubeDurationMinutesFromModuleConfig } from '../config/manual_add_account.ts';
@@ -26,11 +29,15 @@ import {
   googleErrorCodeFromError,
   googleModuleBool,
   googleNextMaintenanceSignalAfter,
+  googleProxyValidationTargets,
+  proxyRuntimeStateSafe,
   requireAccountBinding,
   requireBrowserNode,
+  setProxyBinding,
   setStateString,
   stateValue,
   taskModuleConfig,
+  type ProxyBinding,
   type RuntimeTask,
 } from '../runtime.ts';
 import { waitAndClickGooglePrimaryOrFallback } from './account_chooser.ts';
@@ -68,21 +75,13 @@ import {
   probeGoogleLoginPageWithNavRetry,
   type GoogleLoginPageProbe,
 } from './login_page_probe.ts';
-import {
-  googleExceptionOutcome,
-  probeGoogleCurrentProxyHealth,
-} from './maintenance.ts';
+import { googleExceptionOutcome } from './maintenance.ts';
 import {
   STATE_NAV_PROTOCOL_RETRIED_URL,
   getGoogleBrowserState,
   openGoogleURLWithNetworkProtocolRetry,
   reloadGoogleStalledPage,
 } from './navigation_error.ts';
-import {
-  canRotateGoogleProxy,
-  isGoogleProxySwitchableError,
-  switchGoogleLoginProxy,
-} from './open_login_page.ts';
 import {
   clickGoogleUplevelingPhoneOption,
   verifyGoogleNewPhoneWithPolicy,
@@ -127,7 +126,7 @@ const GOOGLE_KEEP_ALIVE_SCROLL_MAX_INTERVAL_MS = 60_000;
 const GOOGLE_KEEP_ALIVE_STATUS_LOG_INTERVAL_MS = 30 * 60_000;
 const GOOGLE_KEEP_ALIVE_HISTORY_DIALOG_TIMEOUT_MS = 8_000;
 
-const ERR_GOOGLE_KEEP_ALIVE_PAGE_LOAD_TIMEOUT =
+export const ERR_GOOGLE_KEEP_ALIVE_PAGE_LOAD_TIMEOUT =
   'YouTube 保活页面加载超时（可能网络或代理异常，刷新重试后仍未就绪）';
 const ERR_GOOGLE_GCP_QR_CODE_CHALLENGE = 'google gcp qr code challenge';
 
@@ -144,21 +143,107 @@ interface GoogleKeepAlivePageObs {
   probe?: GoogleLoginPageProbe;
 }
 
-function isGoogleKeepAliveProxySwitchableError(err: unknown): boolean {
+const GOOGLE_KEEP_ALIVE_NON_PROXY_ERROR_PATTERNS = [
+  'about:certerror',
+  'about:blocked',
+  'err_cert_',
+  'err_aborted',
+  'err_blocked_by_client',
+  'err_http_response_code_failure',
+  'err_too_many_redirects',
+  'context canceled',
+  'proxy authentication required',
+  'http 407',
+  'authentication failed',
+];
+
+const GOOGLE_KEEP_ALIVE_DEFINITE_PROXY_ERROR_PATTERNS = [
+  'err_proxy_',
+  'err_tunnel_',
+  'err_socks_',
+  'err_no_supported_proxies',
+  'err_mandatory_proxy_configuration_failed',
+  'err_connection_',
+  'err_timed_out',
+  'err_empty_response',
+  'err_name_not_resolved',
+  'err_address_unreachable',
+  'err_network_changed',
+  'ns_error_proxy_',
+  'ns_error_net_timeout',
+  'ns_error_net_reset',
+  'ns_error_net_interrupt',
+  'ns_error_connection_refused',
+  'ns_error_unknown_host',
+  'socks connect',
+];
+
+const GOOGLE_KEEP_ALIVE_FIREFOX_NETERROR_CODES = [
+  'e=proxy',
+  'e=connectionfailure',
+  'e=nettimeout',
+  'e=netreset',
+  'e=netinterrupt',
+  'e=dnsnotfound',
+];
+
+export function isGoogleKeepAliveDefiniteProxyError(err: unknown): boolean {
   if (!err) return false;
+  const lower = errorMessage(err).trim().toLowerCase();
+  if (!lower) return false;
+  if (GOOGLE_KEEP_ALIVE_NON_PROXY_ERROR_PATTERNS.some((pattern) => lower.includes(pattern))) {
+    return false;
+  }
+  if (GOOGLE_KEEP_ALIVE_DEFINITE_PROXY_ERROR_PATTERNS.some((pattern) => lower.includes(pattern))) {
+    return true;
+  }
+  if (lower.includes('about:neterror')) {
+    return GOOGLE_KEEP_ALIVE_FIREFOX_NETERROR_CODES.some((code) => lower.includes(code));
+  }
+  return false;
+}
+
+export function isGoogleKeepAliveAmbiguousTimeoutError(err: unknown): boolean {
+  if (!err) return false;
+  if (isGoogleKeepAliveDefiniteProxyError(err)) return false;
+  const raw = errorMessage(err).trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  if (GOOGLE_KEEP_ALIVE_NON_PROXY_ERROR_PATTERNS.some((pattern) => lower.includes(pattern))) {
+    return false;
+  }
   return (
-    errorMessage(err).includes(ERR_GOOGLE_KEEP_ALIVE_PAGE_LOAD_TIMEOUT) ||
-    isGoogleProxySwitchableError(err)
+    raw.includes(ERR_GOOGLE_KEEP_ALIVE_PAGE_LOAD_TIMEOUT) ||
+    lower.includes('navigation timed out') ||
+    lower.includes('get_state') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout')
   );
 }
 
-class GoogleKeepAliveProxyFailover {
-  readonly canSwitch: boolean;
+export function isGoogleKeepAliveFailoverAllowed(
+  cfgModule: Record<string, unknown> | undefined,
+  rtState: ProxyRuntimeState | null = proxyRuntimeStateSafe(),
+): boolean {
+  return (
+    Boolean(rtState?.rotatable) &&
+    (rtState?.networkFaultPolicy === 'auto_switch' ||
+      googleModuleBool(cfgModule, MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH))
+  );
+}
+
+export class GoogleKeepAliveProxyFailover {
+  readonly allowKeepAliveFailover: boolean;
   consecutive = 0;
   total = 0;
 
   constructor(task: RuntimeTask) {
-    this.canSwitch = canRotateGoogleProxy(task);
+    const cfgModule = taskModuleConfig(task);
+    const rtState = proxyRuntimeStateSafe();
+    this.allowKeepAliveFailover = isGoogleKeepAliveFailoverAllowed(cfgModule, rtState);
+    if (rtState && typeof rtState.faultSwitchCount === 'number' && rtState.faultSwitchCount > 0) {
+      this.total = rtState.faultSwitchCount;
+    }
   }
 
   markHealthy(): void {
@@ -166,28 +251,80 @@ class GoogleKeepAliveProxyFailover {
   }
 
   canAttempt(err: unknown): boolean {
-    if (!this.canSwitch || !isGoogleKeepAliveProxySwitchableError(err)) return false;
+    if (!this.allowKeepAliveFailover) return false;
+    if (
+      !isGoogleKeepAliveDefiniteProxyError(err) &&
+      !isGoogleKeepAliveAmbiguousTimeoutError(err)
+    ) {
+      return false;
+    }
     return (
       this.consecutive < GOOGLE_KEEP_ALIVE_CONSECUTIVE_PROXY_SWITCH_LIMIT &&
       this.total < GOOGLE_KEEP_ALIVE_TOTAL_PROXY_SWITCH_LIMIT
     );
   }
 
-  trySwitch(task: RuntimeTask, node: ControlNode, triggerErr: unknown): boolean {
-    if (!this.canAttempt(triggerErr)) return false;
-    let nextProxy;
+  tryRecover(_node: ControlNode, triggerErr: unknown): boolean {
+    if (!this.allowKeepAliveFailover) return false;
+    const definite = isGoogleKeepAliveDefiniteProxyError(triggerErr);
+    const ambiguous = !definite && isGoogleKeepAliveAmbiguousTimeoutError(triggerErr);
+    if (!definite && !ambiguous) return false;
+    if (
+      this.consecutive >= GOOGLE_KEEP_ALIVE_CONSECUTIVE_PROXY_SWITCH_LIMIT ||
+      this.total >= GOOGLE_KEEP_ALIVE_TOTAL_PROXY_SWITCH_LIMIT
+    ) {
+      return false;
+    }
+
+    let res;
     try {
-      nextProxy = switchGoogleLoginProxy(undefined, task, node);
+      res = proxyFailover(
+        ambiguous
+          ? {
+              reason: errorMessage(triggerErr),
+              validationTargets: googleProxyValidationTargets(),
+              probeCurrentFirst: true,
+            }
+          : {
+              reason: errorMessage(triggerErr),
+              validationTargets: googleProxyValidationTargets(),
+            },
+      );
     } catch (switchErr) {
       appendLog('warn', `刷油管保活遇到代理异常尝试切换新代理失败: ${errorMessage(switchErr)}。`);
       return false;
     }
-    this.consecutive++;
-    this.total++;
+
+    if (ambiguous && res.switched === false && res.probe?.reachable === true) {
+      appendLog('warn', 'YouTube 保活超时但当前代理探活连通正常，判定非代理故障，不切换代理');
+      return false;
+    }
+
+    if (!res.switched || !res.proxy) {
+      appendLog(
+        'warn',
+        `刷油管保活代理故障热切未切换（${firstNonEmptyString(res.reason, '无可用替代代理')}）。`,
+      );
+      return false;
+    }
+
+    setProxyBinding(res.proxy as ProxyBinding);
     setStateString(STATE_NAV_PROTOCOL_RETRIED_URL, '');
+    this.consecutive++;
+    this.total =
+      typeof res.faultSwitchCount === 'number' && res.faultSwitchCount > this.total
+        ? res.faultSwitchCount
+        : this.total + 1;
+    const exitLabel = res.proxy.adminDefault
+      ? firstNonEmptyString(res.proxy.sanitizedRegion, '默认代理')
+      : firstNonEmptyString(
+          res.proxy.ipAddress,
+          res.proxy.label,
+          res.proxy.hideGatewayDetail ? '' : res.proxy.host,
+        );
     appendLog(
       'info',
-      `刷油管保活遇到代理连接异常（${errorMessage(triggerErr)}），已热切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试恢复（连续 ${this.consecutive}/${GOOGLE_KEEP_ALIVE_CONSECUTIVE_PROXY_SWITCH_LIMIT}，本轮累计 ${this.total}/${GOOGLE_KEEP_ALIVE_TOTAL_PROXY_SWITCH_LIMIT} 次）。`,
+      `刷油管保活遇到代理连接异常（${errorMessage(triggerErr)}），已热切换新代理（出口:${exitLabel}）并重试恢复（连续 ${this.consecutive}/${GOOGLE_KEEP_ALIVE_CONSECUTIVE_PROXY_SWITCH_LIMIT}，本轮累计 ${this.total}/${GOOGLE_KEEP_ALIVE_TOTAL_PROXY_SWITCH_LIMIT} 次）。`,
     );
     return true;
   }
@@ -493,7 +630,6 @@ function waitGoogleKeepAlivePage(node: ControlNode): GoogleKeepAlivePageObs {
       shouldRefresh: (state) =>
         isPageLoadingOrBlank(state) || isGoogleYouTubeBareShortsURL(String(state.url ?? '')),
       reload: (targetURL) => {
-        probeGoogleCurrentProxyHealth();
         reloadGoogleStalledPage(node, targetURL, 'YouTube 保活页面加载超时（可能网络波动）');
       },
     },
@@ -663,7 +799,12 @@ function handleGoogleKeepAliveChallengePage(
         openGoogleURLWithNetworkProtocolRetry(node, GOOGLE_KEEP_ALIVE_YOUTUBE_SHORTS_URL);
       } catch (err) {
         const wrapped = new Error(`重新打开 YouTube Shorts 失败: ${errorMessage(err)}`);
-        if (isGoogleKeepAliveProxySwitchableError(wrapped)) throw wrapped;
+        if (
+          isGoogleKeepAliveDefiniteProxyError(wrapped) ||
+          isGoogleKeepAliveAmbiguousTimeoutError(wrapped)
+        ) {
+          throw wrapped;
+        }
         return { outcome: failedOutcome(wrapped), stopped: true };
       }
       return { outcome: { status: 'complete' }, stopped: false };
@@ -1035,7 +1176,7 @@ function ensureGoogleYouTubeShortsReady(
       if (!res.done) failover.markHealthy();
       return res;
     } catch (err) {
-      if (failover.trySwitch(task, node, err)) {
+      if (failover.tryRecover(node, err)) {
         flags.serviceLoginAttempted = prevService;
         flags.watchHistoryAttempted = prevHistory;
         needOpen = true;
@@ -1060,7 +1201,7 @@ function readGoogleKeepAliveStateWithProxyFailover(
       const state = getGoogleBrowserState(node, navRefreshed);
       return { state, outcome: { status: 'complete' }, done: false, recovered };
     } catch (err) {
-      if (!failover.trySwitch(task, node, err)) {
+      if (!failover.tryRecover(node, err)) {
         return {
           state: { url: '', title: '' },
           outcome: failedOutcome(new Error(`刷油管保活读取页面状态失败: ${errorMessage(err)}`)),

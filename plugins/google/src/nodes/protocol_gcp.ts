@@ -6,7 +6,6 @@ import {
   protocolIsAuthRedirect,
   protocolNavigate,
 } from './protocol_client.ts';
-import { isGoogleProxySwitchableError } from './open_login_page.ts';
 import { errorMessage, firstNonEmptyString } from '../runtime.ts';
 
 const GOOGLE_CLOUD_SHELL_SETUP_ERROR_CODE_ACCESS_LEVEL_UPLEVEL = 12;
@@ -340,15 +339,6 @@ export function parseGoogleCloudShellSetupSessionUplevelError(raw: string): {
   }
   const hit = findCloudShellUplevelError(root);
   return { uplevelUri: hit.uri, debugReason: hit.reason, matched: hit.matched };
-}
-
-export function isGoogleGCPProtocolProxyRetryableError(err: unknown): boolean {
-  if (!err) return false;
-  if (isGoogleProxySwitchableError(err)) return true;
-  return (
-    err instanceof GoogleCloudShellSetupSessionHTTPError &&
-    (err.statusCode === 403 || err.statusCode >= 500)
-  );
 }
 
 export function protocolProbeGCPCloudShell(

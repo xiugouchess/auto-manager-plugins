@@ -30,6 +30,8 @@ import {
   FAMILY_JOIN_FAILURE_MODE_OFF,
   FAMILY_JOIN_FAILURE_MODE_SWITCH_PLAY_COUNTRY,
   GEMINI_ROUTE_US289,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
   MANUAL_ADD_OAUTH_MODE_AUTO,
   MANUAL_ADD_OAUTH_MODE_MANUAL,
   MANUAL_ADD_OAUTH_MODE_SELECT,
@@ -66,6 +68,8 @@ import {
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
   MODULE_SETTING_LOGIN_ALLOW_SMS,
   MODULE_SETTING_MANUAL_ADD_CLIENT_ID,
   MODULE_SETTING_MANUAL_ADD_CLIENT_SECRET,
@@ -567,6 +571,32 @@ function googleKeepAliveSettingsSection(): TaskSettingSection {
         controlType: SETTING_CONTROL.SWITCH,
         visibility: moduleBoolVisibility(MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED, true),
       }),
+      settingsField({
+        key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH}`,
+        label: '网络故障切换代理',
+        flowLabel: '保活故障换代理',
+        controlType: SETTING_CONTROL.SWITCH,
+        visibility: moduleBoolVisibility(MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED, true),
+      }),
+      settingsField({
+        key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY}`,
+        label: '换代理后粘性IP',
+        flowLabel: '保活粘性IP策略',
+        controlType: SETTING_CONTROL.SELECT,
+        layout: 'medium',
+        width: 'medium',
+        options: [
+          { value: KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST, label: '更新为切换后最新 IP' },
+          { value: KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL, label: '保留登录初始 IP' },
+        ],
+        visibility: {
+          all: [{ key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED}`, op: 'in', values: ['true'] }],
+          any: [
+            { key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH}`, op: 'in', values: ['true'] },
+            { key: 'proxy.networkFaultPolicy', op: 'in', values: ['auto_switch'] },
+          ],
+        },
+      }),
     ],
   });
 }
@@ -973,6 +1003,8 @@ export function defaultConfig(): TaskConfig {
       [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: false,
       [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES]: DEFAULT_KEEP_ALIVE_YOUTUBE_DURATION_MINUTES,
       [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ALLOW_SMS]: false,
+      [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH]: false,
+      [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
       [MODULE_SETTING_FAMILY_MEMBER_ACCOUNTS]: [],
       [MODULE_SETTING_FAMILY_JOIN_FAILURE_MODE]: FAMILY_JOIN_FAILURE_MODE_OFF,
       [MODULE_SETTING_GEMINI_ROUTE]: GEMINI_ROUTE_US289,
@@ -1096,6 +1128,23 @@ export function validateConfig(config: TaskConfig): void {
             throw new AmError('INVALID_CONFIG', '目标国家为美国时必须选择美国州');
           }
         }
+      }
+      const rawKeepAliveStickyPolicy = mod[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY];
+      const keepAliveStickyPolicy =
+        typeof rawKeepAliveStickyPolicy === 'string'
+          ? rawKeepAliveStickyPolicy.trim().toLowerCase()
+          : rawKeepAliveStickyPolicy;
+      if (
+        keepAliveStickyPolicy !== undefined &&
+        keepAliveStickyPolicy !== null &&
+        keepAliveStickyPolicy !== '' &&
+        keepAliveStickyPolicy !== KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST &&
+        keepAliveStickyPolicy !== KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL
+      ) {
+        throw new AmError(
+          'INVALID_CONFIG',
+          `Google 油管保活换代理后粘性 IP 策略不受支持: ${String(rawKeepAliveStickyPolicy)}`,
+        );
       }
       break;
     }

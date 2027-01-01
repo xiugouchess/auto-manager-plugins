@@ -19,19 +19,16 @@ import {
   clearBrowserAssistForProtocol,
   errorMessage,
   failedOutcome,
-  firstNonEmptyString,
   googleModuleBool,
   googleModuleString,
   googleNextMaintenanceSignalAfter,
   requireBrowserNode,
-  requireProtocolClient,
   setGoogleAccountRegion,
   taskModuleConfig,
   type RuntimeTask,
 } from '../runtime.ts';
 import { googleUSStateLabel, normalizeGoogleUSStateCode } from '../us_states.ts';
 import { openGoogleURLWithNetworkProtocolRetry } from './navigation_error.ts';
-import { canRotateGoogleProxy, isGoogleProxySwitchableError, switchGoogleLoginProxy } from './open_login_page.ts';
 import {
   ERR_GOOGLE_PROTOCOL_AUTH_REQUIRED,
   GOOGLE_PROTOCOL_POLICIES_BASE_URL,
@@ -546,28 +543,11 @@ export function executeProtocolChangeCountry(req: NodeRequest): NodeOutcome {
     try {
       report = runProtocolChangeCountry(client, targetCountry, targetState);
     } catch (err) {
-      if (isGoogleProxySwitchableError(err) && canRotateGoogleProxy(task)) {
-        try {
-          const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-          appendLog(
-            'info',
-            `HTTP 协议提交 Google 国家变更遇到代理异常，已切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试。`,
-          );
-          const refreshed = requireProtocolClient();
-          report = runProtocolChangeCountry(refreshed, targetCountry, targetState);
-        } catch (retryErr) {
-          if (isGoogleProtocolAuthRequiredError(retryErr)) {
-            appendLog('info', '国家关联表单需要浏览器同步登录态，转入浏览器处理。');
-            return googleProtocolWrapBrowserNode(() => executeChangeCountry(req));
-          }
-          return failedOutcome(retryErr);
-        }
-      } else if (isGoogleProtocolAuthRequiredError(err)) {
+      if (isGoogleProtocolAuthRequiredError(err)) {
         appendLog('info', '国家关联表单需要浏览器同步登录态，转入浏览器处理。');
         return googleProtocolWrapBrowserNode(() => executeChangeCountry(req));
-      } else {
-        return failedOutcome(err);
       }
+      return failedOutcome(err);
     }
     return buildChangeCountryOutcome(task, report);
   } catch (err) {

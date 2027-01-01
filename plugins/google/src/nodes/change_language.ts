@@ -17,13 +17,11 @@ import {
   googleModuleBool,
   googleNextMaintenanceSignalAfter,
   requireBrowserNode,
-  requireProtocolClient,
   syncProtocolSnapshot,
   taskModuleConfig,
   type RuntimeTask,
 } from '../runtime.ts';
 import { openGoogleURLWithNetworkProtocolRetry } from './navigation_error.ts';
-import { canRotateGoogleProxy, isGoogleProxySwitchableError, switchGoogleLoginProxy } from './open_login_page.ts';
 import {
   ERR_GOOGLE_PROTOCOL_AUTH_REQUIRED,
   GOOGLE_PROTOCOL_MY_ACCOUNT_BASE_URL,
@@ -568,28 +566,11 @@ export function executeProtocolChangeLanguage(req: NodeRequest): NodeOutcome {
     try {
       report = runProtocolChangeLanguage(client);
     } catch (err) {
-      if (isGoogleProxySwitchableError(err) && canRotateGoogleProxy(task)) {
-        try {
-          const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-          appendLog(
-            'info',
-            `HTTP 协议变更 Google 语言遇到代理异常，已切换新代理（出口:${firstNonEmptyString(nextProxy.ipAddress, nextProxy.label, nextProxy.host)}）并重试。`,
-          );
-          const refreshed = requireProtocolClient();
-          report = runProtocolChangeLanguage(refreshed);
-        } catch (retryErr) {
-          if (isGoogleProtocolAuthRequiredError(retryErr)) {
-            appendLog('info', '语言设置页需要浏览器同步登录态，转入浏览器处理。');
-            return googleProtocolWrapBrowserNode(() => executeChangeLanguage(req));
-          }
-          return failedOutcome(retryErr);
-        }
-      } else if (isGoogleProtocolAuthRequiredError(err)) {
+      if (isGoogleProtocolAuthRequiredError(err)) {
         appendLog('info', '语言设置页需要浏览器同步登录态，转入浏览器处理。');
         return googleProtocolWrapBrowserNode(() => executeChangeLanguage(req));
-      } else {
-        return failedOutcome(err);
       }
+      return failedOutcome(err);
     }
     return buildChangeLanguageOutcome(task, report);
   } catch (err) {

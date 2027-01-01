@@ -21,6 +21,7 @@ import {
   proxyReleaseLease,
   proxyReleaseTask,
   proxyResolveBrowser,
+  proxyRuntimeState,
   releaseTaskAccounts,
   resolveAccountPool,
   runtimeLog,
@@ -48,6 +49,7 @@ import {
   type ControlNode,
   type ProtocolClientConfig,
   type ProtocolClientHandle,
+  type ProxyRuntimeState,
   type SMSUsageResult,
 } from '@am/compat';
 import {
@@ -101,6 +103,7 @@ import {
   FAMILY_EXECUTION_RANGE_DELETE,
   FAMILY_EXECUTION_RANGE_MEMBER,
   FAMILY_EXECUTION_RANGE_REMOVE,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
   MANUAL_ADD_OAUTH_MODE_AUTO,
   MANUAL_ADD_OAUTH_MODE_MANUAL,
   MANUAL_ADD_OAUTH_MODE_SELECT,
@@ -119,6 +122,7 @@ import {
   MODULE_SETTING_CLEAR_SECURITY_ALERTS_ENABLED,
   MODULE_SETTING_COLAB_AUTH_ENABLED,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
   MODULE_SETTING_NEW_PASSWORD,
   MODULE_SETTING_OAUTH_ENABLED,
   MODULE_SETTING_PASSWORD_CHANGE_MODE,
@@ -241,6 +245,7 @@ export const STATE_COLAB_REFRESH_TOKEN = 'google_colab_refresh_token';
 export const STATE_POST_LOGIN_FACE_SHOWN = 'google_post_login_face_shown';
 
 export const STATE_NAV_PROTOCOL_RETRIED_URL = 'google_nav_protocol_retried_url';
+export const STATE_ENTERED_LOGIN_FLOW = 'google_runtime_entered_login_flow';
 
 export const LOGIN_STATE_NONE = '';
 export const LOGIN_STATE_BROWSER = 'browser';
@@ -433,6 +438,7 @@ const RUNTIME_RESOURCE_KEYS = [
   STATE_COLAB_REFRESH_TOKEN,
   STATE_POST_LOGIN_FACE_SHOWN,
   STATE_NAV_PROTOCOL_RETRIED_URL,
+  STATE_ENTERED_LOGIN_FLOW,
 ];
 
 export function clearRuntimeResources(includeBrowser = true): void {
@@ -1809,10 +1815,29 @@ export function proxyRequestWithAccountLastProxy(
   return next;
 }
 
+export function markGoogleEnteredLoginFlow(): void {
+  setStateString(STATE_ENTERED_LOGIN_FLOW, 'true');
+}
+
+export function hasGoogleEnteredLoginFlow(): boolean {
+  return stateValue(STATE_ENTERED_LOGIN_FLOW).toLowerCase() === 'true';
+}
+
+export function proxyRuntimeStateSafe(): ProxyRuntimeState | null {
+  try {
+    const state = proxyRuntimeState();
+    return state && typeof state === 'object' ? state : null;
+  } catch {
+    return null;
+  }
+}
+
 export function accountPluginProxyValues(binding: ProxyBinding | null | undefined): Record<string, string> {
   if (!binding?.enabled || binding.adminDefault) return {};
+  const source = String(binding.source ?? '').trim().toLowerCase();
+  if (!source || source === 'startup_env') return {};
   return {
-    [ACCOUNT_FIELD_PROXY_SOURCE]: String(binding.source ?? '').trim().toLowerCase(),
+    [ACCOUNT_FIELD_PROXY_SOURCE]: source,
     [ACCOUNT_FIELD_PROXY_IDENTITY]: String(binding.identity ?? '').trim(),
   };
 }
@@ -2325,20 +2350,57 @@ export function finalizeAndReleaseProtocolRuntime(): void {
 }
 
 export function finalizeProxy(req: NodeRequest, task: RuntimeTask, successful: boolean): void {
-  const binding = getProxyBinding();
-  if (!binding?.enabled) return;
+  const rtState = proxyRuntimeStateSafe();
+  const localBinding = getProxyBinding();
+  const currentBinding =
+    (rtState?.currentProxy?.enabled ? (rtState.currentProxy as ProxyBinding) : null) ?? localBinding;
+  const initialBinding = rtState?.initialProxy?.enabled ? (rtState.initialProxy as ProxyBinding) : null;
+  if (!currentBinding?.enabled && !initialBinding?.enabled) return;
+
   const errs: string[] = [];
-  if (successful && !binding.adminDefault) {
-    const acctBinding = getAccountBinding();
-    const ref = acctBinding
-      ? { pool: acctBinding.account.pool || acctBinding.pool, id: acctBinding.account.id }
-      : null;
-    if (acctBinding && accountRefValid(ref)) {
-      try {
-        setAccountPluginData(ref!, TASK_TYPE_GOOGLE, accountPluginProxyValues(binding));
-        appendLog('info', 'Google 账号最后代理 IP 已记录。');
-      } catch (err) {
-        errs.push(`记录 Google 账号最后代理失败: ${errorMessage(err)}`);
+  if (successful) {
+    if (!hasGoogleEnteredLoginFlow()) {
+      appendLog('info', '本次执行未进入登录流程，保留账号原有粘性代理配置。');
+    } else {
+      const acctBinding = getAccountBinding();
+      const ref = acctBinding
+        ? { pool: acctBinding.account.pool || acctBinding.pool, id: acctBinding.account.id }
+        : null;
+      if (acctBinding && accountRefValid(ref)) {
+        const switchedByFault = Boolean(rtState?.switchedByFault);
+        const mod = taskModuleConfig(task);
+        const keepAliveEnabled = googleAnyKeepAliveEnabled(mod);
+        const stickyPolicy = googleModuleString(
+          mod,
+          MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
+        ).toLowerCase();
+        let targetBinding: ProxyBinding | null = currentBinding;
+        let policyNote = '（登录初始 IP）';
+        if (switchedByFault) {
+          if (
+            keepAliveEnabled &&
+            stickyPolicy === KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL &&
+            initialBinding?.enabled
+          ) {
+            targetBinding = initialBinding;
+            policyNote = '（保留登录初始 IP）';
+          } else {
+            targetBinding = currentBinding;
+            policyNote = '（使用热切后最新 IP）';
+          }
+        }
+        const targetSource = String(targetBinding?.source ?? '').trim().toLowerCase();
+        if (targetBinding?.enabled && !targetBinding.adminDefault && targetSource !== 'startup_env') {
+          const proxyValues = accountPluginProxyValues(targetBinding);
+          if (Object.keys(proxyValues).length > 0) {
+            try {
+              setAccountPluginData(ref!, TASK_TYPE_GOOGLE, proxyValues, { preserveProxyBinding: true });
+              appendLog('info', `已写入账号粘性代理${policyNote}。`);
+            } catch (err) {
+              errs.push(`记录 Google 账号最后代理失败: ${errorMessage(err)}`);
+            }
+          }
+        }
       }
     }
   }

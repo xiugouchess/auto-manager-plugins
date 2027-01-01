@@ -1,5 +1,5 @@
 import type { NodeOutcome, NodeRequest } from '@am/sdk';
-import { browserGetHTML, type ControlNode } from '@am/compat';
+import { browserGetHTML } from '@am/compat';
 import {
   ACCOUNT_FAMILY_PLAN_NONE,
   ACCOUNT_FAMILY_PLAN_PRO,
@@ -33,11 +33,6 @@ import {
   type RuntimeTask,
 } from '../runtime.ts';
 import { openGoogleURLWithNetworkProtocolRetry } from './navigation_error.ts';
-import {
-  canRotateGoogleProxy,
-  isGoogleProxySwitchableError,
-  switchGoogleLoginProxy,
-} from './open_login_page.ts';
 import {
   ERR_GOOGLE_FAMILY_CREATE_REDIRECTED_TO_DETAILS,
   GOOGLE_BATCH_EXECUTE_FAILED_PRECONDITION,
@@ -438,7 +433,7 @@ export function executeProtocolCheckFamily(req: NodeRequest): NodeOutcome {
   if (!binding) return failedOutcome(new Error('Google 账号未绑定'));
   const accountEmail = String(binding.account.email ?? '').trim().toLowerCase();
 
-  let client = googleProtocolSyncedClient();
+  const client = googleProtocolSyncedClient();
   if (!client) {
     return googleProtocolWrapBrowserNode(() => executeCheckFamily(req));
   }
@@ -450,32 +445,6 @@ export function executeProtocolCheckFamily(req: NodeRequest): NodeOutcome {
     res = inspectAndSaveGoogleFamilyByProtocol(client, accountEmail, opts);
   } catch (err) {
     inspectErr = err;
-  }
-
-  if (inspectErr && isGoogleProxySwitchableError(inspectErr) && canRotateGoogleProxy(task)) {
-    try {
-      const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-      appendLog(
-        'info',
-        `HTTP 协议查询 Google ${checkOptionsLabel(opts)}遇到代理异常，已切换新代理（出口:${firstNonEmptyString(
-          nextProxy.ipAddress,
-          nextProxy.label,
-          nextProxy.host,
-        )}）并重试协议查询。`,
-      );
-      try {
-        client = requireProtocolClient();
-        res = inspectAndSaveGoogleFamilyByProtocol(client, accountEmail, opts);
-        inspectErr = null;
-      } catch (retryErr) {
-        inspectErr = retryErr;
-      }
-    } catch (switchErr) {
-      appendLog(
-        'warn',
-        `HTTP 协议查询 Google ${checkOptionsLabel(opts)}遇到代理异常，切换新代理失败: ${errorMessage(switchErr)}。`,
-      );
-    }
   }
 
   if (inspectErr || !res.ok) {

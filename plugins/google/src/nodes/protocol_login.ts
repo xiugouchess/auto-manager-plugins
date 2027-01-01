@@ -87,6 +87,7 @@ import {
   initGoogleBrowserProtocol,
   initGoogleProtocol,
   initializeGoogleOAuthClient,
+  markGoogleEnteredLoginFlow,
   releaseTaskAccountLeases,
   requireAccountBinding,
   requireProtocolClient,
@@ -546,16 +547,19 @@ export function executeProtocolOpenLoginPage(req: NodeRequest): NodeOutcome {
 }
 
 export function executeProtocolFillIdentifier(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   setStateString(STATE_PROTOCOL_BROWSER_LOGIN_USED, 'true');
   return googleProtocolWrapBrowserNode(() => executeFillIdentifier(req));
 }
 
 export function executeProtocolFillPassword(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   setStateString(STATE_PROTOCOL_BROWSER_LOGIN_USED, 'true');
   return googleProtocolWrapBrowserNode(() => executeFillPassword(req));
 }
 
 export function executeProtocolHandleTwoFactor(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   setStateString(STATE_PROTOCOL_BROWSER_LOGIN_USED, 'true');
   return googleProtocolWrapBrowserNode(() => executeHandleTwoFactor(req));
 }

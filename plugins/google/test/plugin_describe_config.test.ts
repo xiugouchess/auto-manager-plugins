@@ -4,6 +4,11 @@ import { withMockAm } from '@am/sdk/testing';
 import {
   googlePlugin,
   googleWorkflowRequiresRecaptchaGPU,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+  KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH,
+  MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
   MODULE_SETTING_PASSWORD_CHANGE_MODE,
   MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED,
   MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED,
@@ -214,6 +219,139 @@ describe('google plugin describe & config contracts', () => {
         }),
       /美国州/,
     );
+  });
+
+  it('defaults, normalizes, validates, and exposes visibility for YouTube keep-alive proxy failover settings', () => {
+    const def = (googlePlugin.defaultConfig?.({}) as { config: { module: Record<string, unknown> } }).config;
+    assert.equal(def.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH], false);
+    assert.equal(
+      def.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY],
+      KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
+    );
+
+    for (const workflow of [WORKFLOW_PROTOCOL_LOGIN, WORKFLOW_BROWSER_LOGIN]) {
+      const normDefault = (
+        googlePlugin.normalizeConfig?.({
+          config: {
+            runtime: { workflow },
+            module: {
+              [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: '   ',
+            },
+          },
+        }) as { config: { module: Record<string, unknown> } }
+      ).config;
+      assert.equal(normDefault.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH], false);
+      assert.equal(
+        normDefault.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY],
+        KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
+      );
+
+      const normKeepInitial = (
+        googlePlugin.normalizeConfig?.({
+          config: {
+            runtime: { workflow },
+            module: {
+              [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH]: 'true',
+              [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: '  KEEP_INITIAL  ',
+            },
+          },
+        }) as { config: { module: Record<string, unknown> } }
+      ).config;
+      assert.equal(normKeepInitial.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH], true);
+      assert.equal(
+        normKeepInitial.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY],
+        KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+      );
+
+      // Invalid enum is preserved after trim/lower rather than silently coerced
+      const normInvalid = (
+        googlePlugin.normalizeConfig?.({
+          config: {
+            runtime: { workflow },
+            module: {
+              [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: '  INVALID_POLICY  ',
+            },
+          },
+        }) as { config: { module: Record<string, unknown> } }
+      ).config;
+      assert.equal(
+        normInvalid.module[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY],
+        'invalid_policy',
+      );
+
+      for (const validPolicy of [
+        KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
+        KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
+        '',
+      ]) {
+        assert.doesNotThrow(() =>
+          googlePlugin.validateConfig?.({
+            config: {
+              runtime: { workflow },
+              account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+              module: {
+                [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: validPolicy,
+              },
+            },
+          }),
+        );
+      }
+
+      assert.throws(
+        () =>
+          googlePlugin.validateConfig?.({
+            config: {
+              runtime: { workflow },
+              account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+              module: {
+                [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY]: 'invalid_policy',
+              },
+            },
+          }),
+        /粘性 IP 策略不受支持/,
+      );
+    }
+
+    const desc = googlePlugin.describe();
+    const moduleWorkflows = (desc.modules?.[0]?.workflows ?? []) as Array<{
+      id: string;
+      settingsSchema?: Array<{
+        id: string;
+        items?: Array<{
+          key: string;
+          options?: Array<{ value: string; label: string }>;
+          visibility?: unknown;
+        }>;
+      }>;
+    }>;
+    for (const wfId of [WORKFLOW_PROTOCOL_LOGIN, WORKFLOW_BROWSER_LOGIN]) {
+      const wf = moduleWorkflows.find((item) => item.id === wfId);
+      assert.ok(wf, `missing module workflow ${wfId}`);
+      const keepAliveSection = wf.settingsSchema?.find((sec) => sec.id === 'google_keep_alive');
+      assert.ok(keepAliveSection, `missing google_keep_alive section in ${wfId}`);
+      const switchItem = keepAliveSection.items?.find(
+        (item) => item.key === `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH}`,
+      );
+      assert.ok(switchItem, `missing keepAliveYouTubeNetworkFaultSwitch item in ${wfId}`);
+      assert.deepEqual(switchItem.visibility, {
+        all: [{ key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED}`, op: 'in', values: ['true'] }],
+      });
+      const stickyItem = keepAliveSection.items?.find(
+        (item) => item.key === `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY}`,
+      );
+      assert.ok(stickyItem, `missing keepAliveYouTubeStickyProxyPolicy item in ${wfId}`);
+      assert.deepEqual(
+        stickyItem.options?.map((o) => o.value),
+        [KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST, KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL],
+      );
+      assert.deepEqual(stickyItem.visibility, {
+        all: [{ key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED}`, op: 'in', values: ['true'] }],
+        any: [
+          { key: `module.${MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH}`, op: 'in', values: ['true'] },
+          { key: 'proxy.networkFaultPolicy', op: 'in', values: ['auto_switch'] },
+        ],
+      });
+    }
   });
 
   it('handles settingConfigValues, runtimeRequirements, settingOptions, preflight, and classifiers', async () => {

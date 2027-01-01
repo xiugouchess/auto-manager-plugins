@@ -6,6 +6,7 @@ import {
   failedOutcome,
   getBrowserNode,
   getStateString,
+  markGoogleEnteredLoginFlow,
   requireAccountBinding,
   setStateString,
   STATE_SOMETHING_WENT_WRONG_RETRIES,
@@ -241,6 +242,7 @@ function submitGoogleIdentifierOnce(
 }
 
 export function executeFillIdentifier(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   const nodeId = String(req.nodeId ?? '').trim();
   const node = getBrowserNode();
   if (!node) return failedOutcome(new Error('Google 网站登录浏览器未初始化'));

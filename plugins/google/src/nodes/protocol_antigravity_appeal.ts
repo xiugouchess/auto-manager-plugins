@@ -28,24 +28,17 @@ import {
   asTask,
   errorMessage,
   failedOutcome,
-  firstNonEmptyString,
   getAccountBinding,
   googleAnyAntigravityCheckEnabled,
   googleModuleBool,
   googleNextMaintenanceSignalAfter,
   recordGoogleAntigravityAppealSubmittedAt,
   requireBrowserNode,
-  requireProtocolClient,
   setGoogleAntigravityStatus,
   taskModuleConfig,
   type RuntimeTask,
 } from '../runtime.ts';
 import { openGoogleURLWithNetworkProtocolRetry } from './navigation_error.ts';
-import {
-  canRotateGoogleProxy,
-  isGoogleProxySwitchableError,
-  switchGoogleLoginProxy,
-} from './open_login_page.ts';
 import {
   buildGoogleBatchExecuteRequest,
   decodeSimpleHTMLEntities,
@@ -691,7 +684,7 @@ export function executeProtocolCheckAntigravity(req: NodeRequest): NodeOutcome {
     };
   }
 
-  let client = googleProtocolSyncedClient();
+  const client = googleProtocolSyncedClient();
   if (!client) {
     return googleProtocolWrapBrowserNode(() => executeCheckAntigravity(req));
   }
@@ -703,29 +696,6 @@ export function executeProtocolCheckAntigravity(req: NodeRequest): NodeOutcome {
     fetched = fetchAntigravityAppealEligibility(client);
   } catch (err) {
     checkErr = err;
-  }
-
-  if (checkErr && isGoogleProxySwitchableError(checkErr) && canRotateGoogleProxy(task)) {
-    try {
-      const nextProxy = switchGoogleLoginProxy(req, task, { id: '' } as ControlNode);
-      appendLog(
-        'info',
-        `HTTP 协议检查反重力遇到代理异常，已切换新代理（出口:${firstNonEmptyString(
-          nextProxy.ipAddress,
-          nextProxy.label,
-          nextProxy.host,
-        )}）并重试。`,
-      );
-      try {
-        client = requireProtocolClient();
-        fetched = fetchAntigravityAppealEligibility(client);
-        checkErr = null;
-      } catch (retryErr) {
-        checkErr = retryErr;
-      }
-    } catch {
-      // keep checkErr
-    }
   }
 
   if (checkErr || !fetched) {

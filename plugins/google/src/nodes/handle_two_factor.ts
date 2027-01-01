@@ -18,6 +18,7 @@ import {
   googleErrorWithCode,
   googleFailedOutcome,
   googleModuleBool,
+  markGoogleEnteredLoginFlow,
   requireAccountBinding,
   requireBrowserNode,
   setGoogleRiskStatus,
@@ -96,6 +97,7 @@ export function tryRetryGoogleLoginOnOriginalEmail(task: RuntimeTask): NodeOutco
 }
 
 export function executeHandleTwoFactor(req: NodeRequest): NodeOutcome {
+  markGoogleEnteredLoginFlow();
   const task = asTask(req);
   const nodeId = String(req.nodeId ?? '').trim();
   const node = requireBrowserNode();
