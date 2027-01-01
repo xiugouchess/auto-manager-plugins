@@ -825,6 +825,13 @@ export function googleWorkflowRequiresRecaptchaGPU(workflowID: string, config?: 
   );
 }
 
+export function googleWorkflowControlNodeCapacityUnits(workflowID: string, config?: TaskConfig): number {
+  if (workflowID !== WORKFLOW_PROTOCOL_LOGIN && workflowID !== WORKFLOW_BROWSER_LOGIN) {
+    return 1;
+  }
+  return config?.module?.[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED] === true ? 2 : 1;
+}
+
 export function googleModuleDefinitions(): ModuleDefinition[] {
   const taskType = taskTypeDefinition();
   return [

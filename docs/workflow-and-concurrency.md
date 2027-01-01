@@ -31,7 +31,8 @@ AutoManager 的核心任务编排模型由 **Module（模块）**、**TaskType�
   - `lifecycle: { initializeNodeId: string; finalizeNodeId: string }`：**必填**的起止生命周期节点。构建器（`flow_build.go`）强制要求 `initializeNodeId === workflow.nodes[0].id`、`finalizeNodeId === workflow.nodes[workflow.nodes.length - 1].id`，且 `finalizeNodeId` 必须具备显式 `endFlow: true` 出边（宿主不做隐式首尾推断，也不为无出边节点补 `endFlow: true`）
   - `transitions: FlowTransition[] | Record<string, Record<string, FlowTransition>>`：节点退出信号转移表（推荐使用 `@am/compat` 的 `workflowTransitions([...])` 构造）
   - `executionRanges?: FlowExecutionRange[]`：预设执行子区间
-  - `runtimeActions?: TaskRuntimeAction[]`、`runStatistics`、`runSummary`、`runPolicy`、`runtimeRequirements`、`settingsSchema`（`runInfo` 由宿主机按 `runStatistics` 与固定 `completed` / `threads` / `average` 指标自动派生，忽略插件自定义 `workflow.runInfo`）
+  - `runtimeRequirements?: RuntimeRequirements`：声明工作流静态运行需求（亦可配合 `PluginDefinition.runtimeRequirements(req)` 按任务配置动态补充）。其中 `controlNodeCapacityUnits?: number` 用于声明单个浏览器控制节点在目标 Agent 上占用的容量槽位数（缺省为 `1`，合法范围 **`1..16` 的正整数**）。
+  - `runtimeActions?: TaskRuntimeAction[]`、`runStatistics`、`runSummary`、`runPolicy`、`settingsSchema`（`runInfo` 由宿主机按 `runStatistics` 与固定 `completed` / `threads` / `average` 指标自动派生，忽略插件自定义 `workflow.runInfo`）
 
 ---
 
@@ -202,7 +203,26 @@ executionRanges: [
 要使任务支持并发，需在 `TaskTypeDefinition.runtimePolicy`（或工作流 `runtimePolicy`）中设置 `supportsConcurrency: true`，用户在启动任务或配置定时任务时即可指定 `concurrency > 1`。
 
 1. **线程隔离字段**：每个工作线程拥有独立的 `workerId` 与每轮独立的 `executionId`。插件应将临时状态、控制节点作用域、代理租约绑定到当前执行上下文或 `task.id` + `workerId` / `executionId`，避免多线程共享固定硬编码键互相覆盖。
-2. **资源租约与三层自动回收边界**：
+2. **单控制节点多 Agent 容量占用（`controlNodeCapacityUnits`）**：
+   - 当重负载浏览器流程（例如高内存/高 CPU 的视频播放保活）需要单个控制节点占用多份 Agent 容量时，可在静态 `workflow.runtimeRequirements` 或动态 `runtimeRequirements(req)` 中声明 `controlNodeCapacityUnits`（合法范围 **`1..16` 的正整数**，缺省为 `1`；若通过动态钩子与静态声明合并，宿主机取较大值）。
+   - **严格同机原子分配**：宿主机调度器与云平台扩容规划均要求**同一台 Agent 同时存在至少 `controlNodeCapacityUnits` 个空闲容量**才会分配，绝不跨机拼凑；单机最大容量小于所需容量单位的 Agent 与云平台既不会承接该任务，也不会被触发无效扩容。
+   - **租户并发配额口径**：租户级 `nodeConcurrencyLimit` 仍按**物理控制节点数（1）**扣减，不因 `controlNodeCapacityUnits > 1` 翻倍扣减配额。
+   - **动态声明示例（Google 刷油管占 2 容量）**：
+     ```ts
+     export function googleWorkflowControlNodeCapacityUnits(workflowID: string, config?: TaskConfig): number {
+       if (workflowID !== WORKFLOW_PROTOCOL_LOGIN && workflowID !== WORKFLOW_BROWSER_LOGIN) {
+         return 1;
+       }
+       return config?.module?.[MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED] === true ? 2 : 1;
+     }
+
+     // 在 PluginDefinition.runtimeRequirements(req) 中按配置附加：
+     const capacityUnits = googleWorkflowControlNodeCapacityUnits(wfId, normalized);
+     if (capacityUnits > 1) {
+       requirements.controlNodeCapacityUnits = capacityUnits;
+     }
+     ```
+3. **资源租约与三层自动回收边界**：
    宿主机按以下三个层级自动回收运行资源：
 
    | 回收层级 | 触发时机 | 宿主自动执行的回收动作 |
@@ -215,18 +235,18 @@ executionRanges: [
    - **`accountPool.claimAccount` 认领的账号租约**：必须在收尾/异常路径显式调用 `accountPool.releaseTaskAccounts({ taskId })`；
    - **逐迭代代理租约（`proxy.releaseLease`）**：串行模式与每轮迭代结束时宿主机不会自动调用 `releaseLease`（仅在任务树级退出时清除内存态且不触发冷却/计数），插件需按轮次显式调用 `proxy.releaseLease({ taskId: workerId })`；
    - **自定义 `scopeId` 的模拟器实例**：宿主机自动回收仅匹配 `scopeId === taskID`，如 `emu_${taskId}_w${workerId}` 等自定义作用域需由插件在 `finally` 或收尾节点调用 `emulator.releaseScope({ scopeId, release })` 释放。
-3. **批次钩子与失败收尾**：
+4. **批次钩子与失败收尾**：
    - `preflightBatchAccounts(req)`：在批量任务启动或预览前校验输入行格式与合法性，返回 `{ result, handled }`。
    - `classifyBatchResume(req)`：当任务开启 `account.batchResumeEnabled` 时，在认领前判定当前迭代是否应跳过，返回 `{ skip }`。
    - `classifyFailureSnapshot(req)`：节点返回 `failed` 后判定是否跳过失败页面 HTML 快照采集，返回 `{ skip }`。
    - `resetTaskState(req)`：任务触发「重置」按钮时调用，用于清理插件侧载中间态。
-4. **并行运行期模块配置补丁（`runtime.patchModuleSettings`）**：
+5. **并行运行期模块配置补丁（`runtime.patchModuleSettings`）**：
    - 同代次内按父任务写锁串行提交并校验代次有效性（失效代次拒写且保存失败整笔回滚不发布）；
    - 锁内先按顺序逐组处理可选 `fillIfEmpty`（组内全部目标均缺失、`null` 或空白字符串时才一次写入整组深拷贝；`0`、`false`、数组、对象视为有值并跳过整组；已写入值参与后续组判空），再应用显式 `set`，最后执行 `delete`；提交经标准 `Normalize/Prune` 归一并裁剪未声明字段；
    - 补丁提交后，随后进入的节点（含最终节点）与后续并发迭代读取到最新 `config.module`（含输入映射与任务 JSON 序列化），已经在途执行的节点仍保留当次入参快照；
    - 并行结果聚合与最终完成汇总保留已提交的 `config.module`，不会用过期快照覆盖新字段或复活已删键；
    - 方法返回的 `module` 对象为返回时副本，本地原地修改不会生效，后续变更须经 `runtime.patchModuleSettings` 提交。
-5. **父运行数字游标、单执行临时状态与持久化数据边界**：
+6. **父运行数字游标、单执行临时状态与持久化数据边界**：
    - **父运行数字游标（`runtime.claimRunIndex` / `@am/compat` `runtimeClaimRunIndex(key, limit, peek?)`）**：需声明 `"runtime"` 且仅在任务节点 `executeNode` 中可用。宿主机在父运行内存 `runState` 中按 `(pluginID, key)` 维护零基游标，并在单锁内完成与非负整数 `limit` 的比较、领取和递增（`limit === 0` 或达上界返回 `-1` 且不推进，`peek: true` 只读查看）。游标跨串行轮间资源回收、并发子执行与同一调试任务单步切换保留，随完整停止、父条目移除、新启动或进程重启自然清零；过期代次或跨 `ownerScope` 回调一律拒绝，脚本入参不得覆盖插件、归属或执行身份。
    - **单执行临时状态（`runtime.stateGet` / `runtime.stateSet`）**：绑定当前单轮执行容器，并发 worker 间隔离、串行轮间回收，适合同一执行内跨节点（每次节点调用均为新 VM）交接本轮计划或临时数据。
    - **持久化数据（`persistentData.get` / `persistentData.update`）**：落盘保存于任务记录并跨重启保留，支持同锁原子 `append`，用于需持久沉淀的结果与跨启停游标。

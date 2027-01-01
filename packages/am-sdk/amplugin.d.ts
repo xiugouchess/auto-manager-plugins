@@ -416,7 +416,9 @@ export type RuntimeRequirements = { capabilities?: string[];
   webSession?: boolean;
   nexbrowser?: boolean;
   whatsapp?: boolean;
-  controlNodes?: boolean };
+  controlNodes?: boolean;
+  /** Number of Agent capacity units consumed by a single browser control node (1..16, default 1). */
+  controlNodeCapacityUnits?: number };
 export type AccountFieldDefinition = { pool?: string;
   pools?: string[];
   pluginId?: string;

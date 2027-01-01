@@ -6,6 +6,62 @@ import { OFFICIAL_PLUGINS, REPO_ROOT } from './build-plugins.mjs';
 
 const VALID_EXECUTION_KINDS = new Set(['browser', 'protocol', 'api', 'emulator']);
 
+const MAX_CONTROL_NODE_CAPACITY_UNITS = 16;
+
+const VALID_RUNTIME_REQUIREMENT_KEYS = new Set([
+  'capabilities',
+  'accountPool',
+  'workspaceInvite',
+  'browser',
+  'emulator',
+  'recaptchaSolver',
+  'recaptchaGPUOnly',
+  'hcaptchaSolver',
+  'mail',
+  'sms',
+  'captchaVlm',
+  'proxy',
+  'protocol',
+  'webSession',
+  'nexbrowser',
+  'whatsapp',
+  'controlNodes',
+  'controlNodeCapacityUnits',
+]);
+
+function validateRuntimeRequirements(label, reqs, fail) {
+  if (reqs === undefined || reqs === null) return;
+  if (typeof reqs !== 'object' || Array.isArray(reqs)) {
+    fail(`${label} runtimeRequirements must be an object`);
+    return;
+  }
+  for (const [key, val] of Object.entries(reqs)) {
+    if (!VALID_RUNTIME_REQUIREMENT_KEYS.has(key)) {
+      fail(`${label} runtimeRequirements contains unknown field "${key}"`);
+      continue;
+    }
+    if (val === undefined) continue;
+    if (key === 'controlNodeCapacityUnits') {
+      if (
+        typeof val !== 'number' ||
+        !Number.isInteger(val) ||
+        val < 1 ||
+        val > MAX_CONTROL_NODE_CAPACITY_UNITS
+      ) {
+        fail(
+          `${label} runtimeRequirements.controlNodeCapacityUnits must be an integer in 1..${MAX_CONTROL_NODE_CAPACITY_UNITS}, got ${JSON.stringify(val)}`,
+        );
+      }
+    } else if (key === 'capabilities') {
+      if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
+        fail(`${label} runtimeRequirements.capabilities must be a string array`);
+      }
+    } else if (typeof val !== 'boolean') {
+      fail(`${label} runtimeRequirements.${key} must be a boolean, got ${typeof val}`);
+    }
+  }
+}
+
 const OPEN_AM_NAMESPACES = new Set([
   'crypto',
   'compress',
@@ -312,6 +368,7 @@ async function main() {
         if (topWf && 'adminOnly' in mw && Boolean(mw.adminOnly) !== Boolean(topWf.adminOnly)) {
           fail(`[${meta.id}/${mw.id}] module "${m.id}" workflow summary adminOnly=${Boolean(mw.adminOnly)} !== top-level adminOnly=${Boolean(topWf.adminOnly)}`);
         }
+        validateRuntimeRequirements(`[${meta.id}/${mw.id}] module "${m.id}"`, mw.runtimeRequirements, fail);
       }
     }
 
@@ -335,6 +392,9 @@ async function main() {
       if (!wf.executionKind || !VALID_EXECUTION_KINDS.has(wf.executionKind)) {
         fail(`${wfLabel} invalid or missing executionKind "${wf.executionKind}"`);
       }
+
+      // static runtimeRequirements
+      validateRuntimeRequirements(wfLabel, wf.runtimeRequirements, fail);
 
       // nodes & step matching
       const stepNodes = wf.nodes ?? [];
@@ -405,6 +465,17 @@ async function main() {
           : baseCfg;
       const normMod = normCfg?.module && typeof normCfg.module === 'object' ? normCfg.module : {};
       const baseModKeys = new Set([...Object.keys(baseMod), ...Object.keys(normMod)]);
+
+      if (typeof plugin.runtimeRequirements === 'function') {
+        const dynRes = plugin.runtimeRequirements({
+          module: wf.moduleId,
+          moduleId: wf.moduleId,
+          config: normCfg,
+        });
+        if (dynRes && typeof dynRes === 'object' && 'requirements' in dynRes) {
+          validateRuntimeRequirements(`${wfLabel} dynamic`, dynRes.requirements, fail);
+        }
+      }
 
       for (const sk of collectSettingsKeys(wf.settingsSchema)) {
         if (sk.includes('${')) {

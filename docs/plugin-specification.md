@@ -67,6 +67,8 @@
 - **`workflow.executionKind`**：必填，仅限 `"browser" | "protocol" | "api" | "emulator"`（不再默认填 `"api"`）。
 - **`workflow.adminOnly`**：必须与 `modules[].workflows` 摘要中的对应项保持一致。
 - **`workflow.webSessionPersistenceModes`**：`"temporary"` 为 `"browser"` 与 `"protocol"` 的隐式内置模式，不可写入该数组（写入会导致加载校验失败）；`"api"` 与 `"emulator"` 工作流不可声明该数组或 `defaultWebSessionPersistenceMode`。
+- **`workflow.runtimeRequirements` 与 `runtimeRequirements(req)`**：声明工作流静态或按任务配置动态派生的运行能力需求。
+  - `controlNodeCapacityUnits?: number`：可选，声明单个浏览器控制节点在目标 Agent 上占用的容量槽位数；缺省时由宿主机视为 `1`（仅对浏览器工作流生效），显式声明时必须为 **`1..16` 的正整数**（越界、零、负数或非整数在宿主机校验与门禁均直接报错，不做静默截断）。单节点多容量要求**严格同机原子分配**（目标单台 Agent 必须同时具备至少 `controlNodeCapacityUnits` 个空闲容量，不可跨机拼凑），单机最大容量不足的 Agent 或云平台不会承接也不会被该任务触发扩容。例如 `google` 插件在 `protocol_login` / `browser_login` 勾选刷油管保活（`keepAliveYoutubeEnabled: true`）时动态返回 `controlNodeCapacityUnits: 2`。
 - **`workflow.runInfo`**：由宿主机按 `runStatistics` 加固定指标（`completed`、`threads`、`average`）自动派生，忽略插件自定义 `workflow.runInfo`。
 - **`workbench`**：工作台页面与槽位归属唯一。
 - **`accountFields` 归属与三元组唯一**：
@@ -242,4 +244,5 @@
 6. `transitions` 闭环：`from`、`to`、`skipNodeIds`、`resetNodeIds` 均在 `workflow.nodes` 内，无重复 `(from, signal)`。
 7. `settingsSchema` 对齐：不包含未展开 `${...}` 模板键;所有 `module.<key>` 须存在于 `defaultConfig().module` 或被 `normalizeConfig()` 保留。
 8. `inputMapping` 检查：`config.module.<key>` 存在；`step.<upId>.<field>` 指向真实前置步骤及其声明的 `outputFields`/`dataFields`。
-9. 源码调用扫描：所有非默认开放的 `am.<ns>.*` 调用均在 `manifest.capabilities` 中声明；所有字面量 `browserExecuteAction("<action>", ...)` 均命中 `firefox_runtime.go` 动作白名单。
+9. `runtimeRequirements` 检查：静态 `workflow.runtimeRequirements`、`modules[].workflows[].runtimeRequirements` 与动态 `plugin.runtimeRequirements()` 返回的字段均须属于 SDK `RuntimeRequirements` 白名单；若声明 `controlNodeCapacityUnits`，必须为 `1..16` 的正整数。
+10. 源码调用扫描：所有非默认开放的 `am.<ns>.*` 调用均在 `manifest.capabilities` 中声明；所有字面量 `browserExecuteAction("<action>", ...)` 均命中 `firefox_runtime.go` 动作白名单。

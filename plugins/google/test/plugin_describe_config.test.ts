@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { withMockAm } from '@am/sdk/testing';
 import {
   googlePlugin,
+  googleWorkflowControlNodeCapacityUnits,
   googleWorkflowRequiresRecaptchaGPU,
   KEEP_ALIVE_STICKY_PROXY_POLICY_KEEP_INITIAL,
   KEEP_ALIVE_STICKY_PROXY_POLICY_USE_LATEST,
@@ -89,6 +90,90 @@ describe('google plugin describe & config contracts', () => {
         }),
         false,
       );
+    }
+  });
+
+  it('declares controlNodeCapacityUnits=2 only when keepAliveYoutubeEnabled is enabled on login workflows', () => {
+    for (const workflow of [WORKFLOW_PROTOCOL_LOGIN, WORKFLOW_BROWSER_LOGIN]) {
+      assert.equal(
+        googleWorkflowControlNodeCapacityUnits(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true },
+        }),
+        2,
+      );
+      assert.equal(
+        googleWorkflowControlNodeCapacityUnits(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: false },
+        }),
+        1,
+      );
+      assert.equal(googleWorkflowControlNodeCapacityUnits(workflow, { runtime: {}, module: {} }), 1);
+
+      const enabledReqs = googlePlugin.runtimeRequirements?.({
+        module: MODULE_GOOGLE,
+        config: {
+          runtime: { workflow },
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true },
+        },
+      }) as { requirements: Record<string, unknown>; handled: boolean };
+      assert.equal(enabledReqs.handled, true);
+      assert.equal(enabledReqs.requirements.controlNodeCapacityUnits, 2);
+
+      const stringEnabledReqs = googlePlugin.runtimeRequirements?.({
+        module: MODULE_GOOGLE,
+        config: {
+          runtime: { workflow },
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: 'true' },
+        },
+      }) as { requirements: Record<string, unknown>; handled: boolean };
+      assert.equal(stringEnabledReqs.handled, true);
+      assert.equal(stringEnabledReqs.requirements.controlNodeCapacityUnits, 2);
+
+      const disabledReqs = googlePlugin.runtimeRequirements?.({
+        module: MODULE_GOOGLE,
+        config: {
+          runtime: { workflow },
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: false },
+        },
+      }) as { requirements: Record<string, unknown>; handled: boolean };
+      assert.equal(disabledReqs.handled, true);
+      assert.equal(disabledReqs.requirements.controlNodeCapacityUnits, undefined);
+
+      const omittedReqs = googlePlugin.runtimeRequirements?.({
+        module: MODULE_GOOGLE,
+        config: { runtime: { workflow } },
+      }) as { requirements: Record<string, unknown>; handled: boolean };
+      assert.equal(omittedReqs.handled, true);
+      assert.equal(omittedReqs.requirements.controlNodeCapacityUnits, undefined);
+    }
+
+    for (const workflow of [
+      WORKFLOW_GEMINI,
+      WORKFLOW_FAMILY_PROTOCOL,
+      WORKFLOW_FAMILY_SETUP,
+      WORKFLOW_ANTIGRAVITY_APPEAL,
+      WORKFLOW_MUMU_LOGIN,
+      WORKFLOW_WORK_ACCOUNT,
+    ]) {
+      assert.equal(
+        googleWorkflowControlNodeCapacityUnits(workflow, {
+          runtime: {},
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true },
+        }),
+        1,
+      );
+
+      const otherReqs = googlePlugin.runtimeRequirements?.({
+        module: MODULE_GOOGLE,
+        config: {
+          runtime: { workflow },
+          module: { [MODULE_SETTING_KEEP_ALIVE_YOUTUBE_ENABLED]: true },
+        },
+      }) as { requirements: Record<string, unknown>; handled: boolean };
+      assert.equal(otherReqs.handled, true);
+      assert.equal(otherReqs.requirements.controlNodeCapacityUnits, undefined);
     }
   });
   it('describes all 8 workflows, absorbed public login nodes, workbuddy nodeRef, and 5-page workbench', () => {

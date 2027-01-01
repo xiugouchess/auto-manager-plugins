@@ -10,6 +10,7 @@ import {
 import {
   defaultConfig,
   googleModuleDefinitions,
+  googleWorkflowControlNodeCapacityUnits,
   googleWorkflowRequiresRecaptchaGPU,
   normalizeConfig,
   settingConfigValues,
@@ -105,6 +106,10 @@ export const googlePlugin: PluginDefinition = {
         };
         if (googleWorkflowRequiresRecaptchaGPU(wfId, normalized)) {
           requirements.recaptchaSolver = true;
+        }
+        const capacityUnits = googleWorkflowControlNodeCapacityUnits(wfId, normalized);
+        if (capacityUnits > 1) {
+          requirements.controlNodeCapacityUnits = capacityUnits;
         }
         return { requirements, handled: true };
       }
