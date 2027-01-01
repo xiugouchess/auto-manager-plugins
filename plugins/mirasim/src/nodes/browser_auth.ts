@@ -15,6 +15,7 @@ import { finishMirasimLogin, startMirasimLogin } from '../platform_client.ts';
 import {
   ACCOUNT_FIELD_ACCESS_TOKEN,
   ACCOUNT_FIELD_AUTHORIZATION_STATUS,
+  ACCOUNT_FIELD_DEVICE_PROFILE,
   ACCOUNT_FIELD_INVITED_COUNT,
   ACCOUNT_FIELD_INVITE_CODE,
   ACCOUNT_FIELD_INVITE_STATUS,
@@ -40,18 +41,29 @@ import {
 import { executionRangeFromConfig, platformAPIOrigin } from '../config.ts';
 import { waitForEmailCode } from '../email.ts';
 import {
+  MIRASIM_BYO_TURN_HARD_MAX,
+  MIRASIM_BYO_TURN_MIN,
   MIRASIM_SITE_BASE_URL,
+  type MirasimInviteRewardStatus,
   type MirasimProtocolClient,
   assertMirasimMeMatches,
   mirasimAppSigninCallback,
   mirasimAppSigninCode,
   mirasimAppSigninParameters,
   mirasimBackfillInvite,
+  mirasimClientSignin,
   mirasimCreatePermanentAccessToken,
+  mirasimDeviceHashFromId,
+  mirasimExtractOwnInviteCode,
+  mirasimGenerateDeviceProfile,
+  mirasimHasInviter,
+  mirasimInviteCode,
+  mirasimParseDeviceProfile,
   mirasimRandomBYOTurnCount,
+  mirasimReadCreditsActivity,
+  mirasimReadInviteConfig,
   mirasimReadInviteStatus,
   mirasimRewardCredits,
-  mirasimRewardDeviceHash,
   mirasimSendBYOSignals,
   mirasimSendOnboardingSignals,
   mirasimSiteMe,
@@ -103,17 +115,22 @@ import {
 const MIRASIM_EMAIL_INPUT_SELECTOR = '#si-email';
 const MIRASIM_CODE_INPUT_SELECTOR = '#si-code';
 const MIRASIM_INVITE_INPUT_SELECTOR = '#si-istep-code';
+const MIRASIM_CONSENT_CHECKBOX_SELECTOR = '[data-signin-consent="box"] input[type="checkbox"]';
 const MIRASIM_PAGE_WAIT_TIMEOUT_MS = 60_000;
 const MIRASIM_CODE_PAGE_WAIT_TIMEOUT_MS = 20_000;
 const MIRASIM_TURNSTILE_TIMEOUT_MS = 90_000;
 const MIRASIM_AUTHORIZATION_TIMEOUT_MS = 180_000;
-const MIRASIM_SIGNIN_URL = 'https://mirasim.ai/signin?next=%2Faccount';
+const MIRASIM_SIGNIN_URL = `${MIRASIM_SITE_BASE_URL}/signin?next=%2Faccount`;
 
 export interface MirasimBrowserState {
   url: string;
   text: string;
   lastNavigationError: string;
   lastNavigationErrorUrl: string;
+}
+
+function stripZeroWidth(text: string): string {
+  return String(text ?? '').replace(/\u200b/g, '');
 }
 
 function getMirasimBrowserState(node: ControlNode): MirasimBrowserState {
@@ -147,10 +164,11 @@ export function mirasimCallbackURL(rawURL: string): string {
 }
 
 export function mirasimCodePageReady(state: MirasimBrowserState): boolean {
-  const text = state.text;
+  const text = stripZeroWidth(state.text);
   const chinese =
     text.includes('验证码已发到') || (text.includes('验证码') && text.includes('重新发送'));
   const english =
+    text.includes('We sent a 6-digit code to') ||
     text.includes('We sent a code') ||
     text.includes('Enter the code') ||
     (text.includes('Verification code') && text.includes('Resend'));
@@ -159,40 +177,62 @@ export function mirasimCodePageReady(state: MirasimBrowserState): boolean {
 
 export function mirasimSigninPageReady(state: MirasimBrowserState): boolean {
   if (mirasimCodePageReady(state)) return false;
-  const text = state.text;
-  const chinese = text.includes('登录 Mirasim') && text.includes('发送验证码');
-  const english = text.includes('Sign in to Mirasim') && text.includes('Send code');
+  const text = stripZeroWidth(state.text);
+  const chinese =
+    (/登录\s*Mira\b/.test(text) || text.includes('创建 Mira 账号')) &&
+    text.includes('发送验证码');
+  const english =
+    (/Sign in to Mira\b/.test(text) || text.includes('Create your account')) &&
+    text.includes('Send code');
   return chinese || english;
 }
 
-export function mirasimInvitePageReady(state: MirasimBrowserState): boolean {
-  const text = state.text;
+export function mirasimInviteLinkedPageReady(state: MirasimBrowserState): boolean {
+  const text = stripZeroWidth(state.text);
+  const lower = text.toLowerCase();
   return (
-    text.includes('有朋友的邀请码吗') ||
+    text.includes('已绑定邀请人') ||
+    text.includes('邀请人已绑定') ||
+    text.includes('邀请码已绑定') ||
+    text.includes('邀请了你') ||
+    lower.includes('inviter linked') ||
+    lower.includes('invite linked') ||
+    lower.includes('invited you')
+  );
+}
+
+export function mirasimInvitePageReady(state: MirasimBrowserState): boolean {
+  if (mirasimInviteLinkedPageReady(state)) return false;
+  const text = stripZeroWidth(state.text);
+  const lower = text.toLowerCase();
+  return (
+    text.includes('账号已经建好') ||
+    lower.includes('your account is ready') ||
+    text.includes('有邀请码') ||
+    lower.includes('have an invite code') ||
     text.includes('邀请链接或邀请码') ||
-    text.toLowerCase().includes('invite code')
+    lower.includes('invite link or code') ||
+    lower.includes('invite code')
   );
 }
 
 export function mirasimSurveyPageReady(state: MirasimBrowserState): boolean {
-  const text = state.text;
+  const text = stripZeroWidth(state.text);
   return (
-    text.includes('你最初是怎么知道 Mirasim 的') ||
-    text.toLowerCase().includes('how did you first hear about mirasim')
+    text.includes('你最早是在哪看到 Mira 的') ||
+    text.toLowerCase().includes('where did you first come across mira')
   );
 }
 
 export function mirasimSkipPageReady(state: MirasimBrowserState): boolean {
-  return state.text.includes('跳过') && !mirasimInvitePageReady(state);
-}
-
-export function mirasimInviteLinkedPageReady(state: MirasimBrowserState): boolean {
-  const text = state.text.toLowerCase();
+  const text = stripZeroWidth(state.text);
   return (
-    text.includes('inviter linked') ||
-    text.includes('invite linked') ||
-    text.includes('邀请人已绑定') ||
-    text.includes('邀请码已绑定')
+    (text.includes('跳过') ||
+      text.includes('Skip') ||
+      text.includes('稍后再说') ||
+      text.includes('Later')) &&
+    !mirasimInvitePageReady(state) &&
+    !mirasimInviteLinkedPageReady(state)
   );
 }
 
@@ -218,38 +258,69 @@ export function mirasimLoginCompleted(state: MirasimBrowserState): boolean {
   return !parsed.pathname.toLowerCase().includes('/signin');
 }
 
+function tokenHostPriority(raw: string): number {
+  const cleaned = String(raw ?? '').trim().toLowerCase();
+  if (!cleaned) return 0;
+  let host = cleaned;
+  if (cleaned.includes('://')) {
+    try {
+      host = new URL(cleaned).hostname.toLowerCase();
+    } catch {
+      host = cleaned;
+    }
+  }
+  host = host.replace(/^\.+/, '');
+  if (host === 'mira.pro' || host === 'www.mira.pro' || host.endsWith('.mira.pro')) {
+    return 2;
+  }
+  if (host === 'mirasim.ai' || host === 'www.mirasim.ai' || host.endsWith('.mirasim.ai')) {
+    return 1;
+  }
+  return 0;
+}
+
 export function mirasimTokensFromSession(snapshot: Record<string, unknown>): {
   accessToken: string;
   refreshToken: string;
 } {
   let accessToken = '';
   let refreshToken = '';
+  let bestAtPriority = 0;
+  let bestRtPriority = 0;
+
+  const considerCookie = (cookie: Record<string, unknown>, originPriority: number) => {
+    const domainPriority = tokenHostPriority(strField(cookie, 'domain', 'Domain'));
+    const priority = Math.max(originPriority, domainPriority);
+    if (priority <= 0) return;
+    const name = strField(cookie, 'name', 'Name').trim();
+    const val = strField(cookie, 'value', 'Value').trim();
+    if (!val) return;
+    if ((name === 'msim_at' || name === '__Host-msim_at') && priority >= bestAtPriority) {
+      accessToken = val;
+      bestAtPriority = priority;
+    }
+    if ((name === 'msim_rt' || name === '__Host-msim_rt') && priority >= bestRtPriority) {
+      refreshToken = val;
+      bestRtPriority = priority;
+    }
+  };
+
   const cookiesByOrigin = (snapshot?.cookies ?? snapshot?.Cookies ?? {}) as Record<
     string,
     Array<Record<string, unknown>>
   >;
   if (Array.isArray(cookiesByOrigin)) {
     for (const cookie of cookiesByOrigin as Array<Record<string, unknown>>) {
-      const domain = strField(cookie, 'domain', 'Domain').toLowerCase();
-      if (!domain.includes('mirasim.ai')) continue;
-      const name = strField(cookie, 'name', 'Name').trim();
-      const val = strField(cookie, 'value', 'Value').trim();
-      if (name === 'msim_at' || name === '__Host-msim_at') accessToken = val;
-      if (name === 'msim_rt' || name === '__Host-msim_rt') refreshToken = val;
+      considerCookie(cookie, 0);
     }
     return { accessToken, refreshToken };
   }
 
   for (const [origin, cookies] of Object.entries(cookiesByOrigin)) {
-    const originMatches = origin.toLowerCase().includes('mirasim.ai');
     if (!Array.isArray(cookies)) continue;
+    const originPriority = tokenHostPriority(origin);
     for (const cookie of cookies) {
-      const domainMatches = strField(cookie, 'domain', 'Domain').toLowerCase().includes('mirasim.ai');
-      if (!originMatches && !domainMatches) continue;
-      const name = strField(cookie, 'name', 'Name').trim();
-      const val = strField(cookie, 'value', 'Value').trim();
-      if (name === 'msim_at' || name === '__Host-msim_at') accessToken = val;
-      if (name === 'msim_rt' || name === '__Host-msim_rt') refreshToken = val;
+      considerCookie(cookie, originPriority);
     }
   }
   return { accessToken, refreshToken };
@@ -444,6 +515,20 @@ export function initialize(req: NodeRequest): NodeOutcome {
   return successOutcome();
 }
 
+function checkConsentCheckboxIfVisible(node: ControlNode): void {
+  const queried = am.browser.queryElements({
+    node,
+    query: { selector: MIRASIM_CONSENT_CHECKBOX_SELECTOR },
+  });
+  const visible = Array.isArray(queried?.elements) && queried.elements.some((el) => el.visible);
+  if (!visible) return;
+  appendLog('info', '勾选 Mira 登录合规同意复选框。');
+  am.browser.click({
+    node,
+    request: { selector: MIRASIM_CONSENT_CHECKBOX_SELECTOR, method: 'native' },
+  });
+}
+
 export function submitEmail(_req: NodeRequest): NodeOutcome {
   const node = getStoredBrowserNode();
   const state = loadRuntimeState();
@@ -463,6 +548,11 @@ export function submitEmail(_req: NodeRequest): NodeOutcome {
     am.browser.fill({ node, selector: MIRASIM_EMAIL_INPUT_SELECTOR, value: state.accountEmail ?? '' });
   } catch (err) {
     throw new Error(`填写 Mirasim 登录邮箱失败: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    checkConsentCheckboxIfVisible(node);
+  } catch (err) {
+    throw new Error(`勾选 Mirasim 合规复选框失败: ${err instanceof Error ? err.message : String(err)}`);
   }
   state.emailCodeRequestedAtUnixMilli = runtimeNow().unixMs;
   saveRuntimeState(state);
@@ -516,7 +606,7 @@ export function verifyEmailCode(req: NodeRequest): NodeOutcome {
     throw new Error(`填写 Mirasim 邮箱验证码失败: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
-    clickMirasimPattern(node, '(?i)登录|sign in');
+    clickMirasimPattern(node, '(?i)登录|验证邮箱|sign in|verify email');
   } catch (err) {
     throw new Error(`点击 Mirasim 登录失败: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -524,8 +614,27 @@ export function verifyEmailCode(req: NodeRequest): NodeOutcome {
   return successOutcome();
 }
 
+function isInviteInputVisible(node: ControlNode): boolean {
+  const queried = am.browser.queryElements({
+    node,
+    query: { selector: MIRASIM_INVITE_INPUT_SELECTOR },
+  });
+  return Array.isArray(queried?.elements) && queried.elements.some((el) => el.visible);
+}
+
 function fillMirasimInvite(node: ControlNode, state: RegistrationRuntimeState): void {
   appendLog('info', '填写 Mirasim 邀请码。');
+  if (!isInviteInputVisible(node)) {
+    try {
+      clickMirasimPattern(node, '(?i)有邀请码|have an invite code');
+    } catch (err) {
+      throw new Error(`展开 Mirasim 邀请码输入框失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const deadlineMs = runtimeNow().unixMs + 5_000;
+    while (!isInviteInputVisible(node) && runtimeNow().unixMs < deadlineMs) {
+      runtimeSleep(200);
+    }
+  }
   try {
     am.browser.fill({ node, selector: MIRASIM_INVITE_INPUT_SELECTOR, value: state.inviteCode ?? '' });
   } catch (err) {
@@ -563,6 +672,7 @@ export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
   const node = getStoredBrowserNode();
   const state = loadRuntimeState();
   const deadlineMs = runtimeNow().unixMs + MIRASIM_AUTHORIZATION_TIMEOUT_MS;
+  const skipPattern = '(?i)^跳过$|^skip$|^继续|^continue|^稍后再说$|^later$';
   while (runtimeNow().unixMs < deadlineMs) {
     const current = getMirasimBrowserState(node);
     const callback = mirasimCallbackURL(current.url);
@@ -572,6 +682,21 @@ export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
       appendLog('info', '已识别 Mirasim 回调地址。');
       return successOutcome();
     }
+    if (mirasimInviteLinkedPageReady(current)) {
+      appendLog('info', '退出 Mirasim 邀请绑定成功页。');
+      try {
+        clickMirasimPattern(node, '(?i)^稍后再说$|^later$|^继续|^continue|^跳过$|^skip$');
+      } catch (err) {
+        throw new Error(`退出 Mirasim 邀请绑定成功页失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      waitMirasimPage(
+        node,
+        (cur) => mirasimCallbackURL(cur.url) !== '' || !mirasimInviteLinkedPageReady(cur),
+        MIRASIM_PAGE_WAIT_TIMEOUT_MS,
+        'Mirasim 邀请绑定成功页之后',
+      );
+      continue;
+    }
     if (mirasimInvitePageReady(current)) {
       if (state.inviteEnabled && state.inviteCode && (state.invitedCount ?? 0) < (state.inviteLimit ?? 0)) {
         fillMirasimInvite(node, state);
@@ -579,7 +704,7 @@ export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
       }
       appendLog('info', '跳过 Mirasim 邀请码页面。');
       try {
-        clickMirasimPattern(node, '(?i)^跳过$|^skip$');
+        clickMirasimPattern(node, skipPattern);
       } catch (err) {
         throw new Error(`跳过 Mirasim 邀请码页面失败: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -594,13 +719,15 @@ export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
     if (mirasimSurveyPageReady(current) || mirasimSkipPageReady(current)) {
       appendLog('info', '跳过 Mirasim 附加页面。');
       try {
-        clickMirasimPattern(node, '(?i)^跳过$|^skip$');
+        clickMirasimPattern(node, skipPattern);
       } catch (err) {
         throw new Error(`跳过 Mirasim 附加页面失败: ${err instanceof Error ? err.message : String(err)}`);
       }
       waitMirasimPage(
         node,
-        (cur) => mirasimCallbackURL(cur.url) !== '' || !mirasimSurveyPageReady(cur),
+        (cur) =>
+          mirasimCallbackURL(cur.url) !== '' ||
+          (!mirasimSurveyPageReady(cur) && !mirasimSkipPageReady(cur)),
         MIRASIM_PAGE_WAIT_TIMEOUT_MS,
         'Mirasim 附加页面之后',
       );
@@ -618,10 +745,15 @@ export function skipAuthorizationPages(_req: NodeRequest): NodeOutcome {
 function persistMirasimTokenState(state: RegistrationRuntimeState): void {
   const binding = getStoredAccount();
   const values: Record<string, string> = {
-    [ACCOUNT_FIELD_ACCESS_TOKEN]: String(state.accessToken ?? '').trim(),
-    [ACCOUNT_FIELD_REFRESH_TOKEN]: String(state.refreshToken ?? '').trim(),
     [ACCOUNT_FIELD_TOKEN_UPDATED_AT]: String(runtimeNow().unixMs),
   };
+  const accessToken = String(state.accessToken ?? '').trim();
+  const refreshToken = String(state.refreshToken ?? '').trim();
+  if (accessToken) values[ACCOUNT_FIELD_ACCESS_TOKEN] = accessToken;
+  if (refreshToken) values[ACCOUNT_FIELD_REFRESH_TOKEN] = refreshToken;
+  if (state.deviceProfile) {
+    values[ACCOUNT_FIELD_DEVICE_PROFILE] = JSON.stringify(state.deviceProfile);
+  }
   const proxyBinding = getStoredProxy();
   if (proxyBinding && proxyBinding.enabled) {
     Object.assign(values, accountPluginProxyValues(proxyBinding));
@@ -637,6 +769,27 @@ function persistMirasimTokenState(state: RegistrationRuntimeState): void {
   }
 }
 
+function persistMirasimBrowserRegistered(): void {
+  const binding = getStoredAccount();
+  const values: Record<string, string> = {
+    [ACCOUNT_FIELD_REGISTRATION_STATUS]: MIRASIM_REGISTRATION_REGISTERED,
+    [ACCOUNT_FIELD_REGISTERED_AT_UNIX_MILLI]: String(runtimeNow().unixMs),
+  };
+  const proxyBinding = getStoredProxy();
+  if (proxyBinding && proxyBinding.enabled) {
+    Object.assign(values, accountPluginProxyValues(proxyBinding));
+  }
+  try {
+    setAccountPluginData(
+      { pool: String(binding.account.pool ?? '').trim(), id: String(binding.account.id ?? '').trim() },
+      TASK_TYPE_MIRASIM,
+      values,
+    );
+  } catch (err) {
+    throw new Error(`保存 Mirasim 注册状态失败: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function savePermanentToken(token: string): void {
   const trimmed = String(token ?? '').trim();
   if (!trimmed) throw new Error('Mirasim 永久访问令牌为空');
@@ -648,29 +801,48 @@ function savePermanentToken(token: string): void {
   );
 }
 
-function sendBYOSignalsOnce(client: MirasimProtocolClient, state: RegistrationRuntimeState): void {
+function computeBYOTurnCount(status: MirasimInviteRewardStatus): number {
+  const needTurns =
+    numField(status.newcomer?.byo, 'needTurns') || numField(status.need, 'turns');
+  const baseTurns = Math.max(MIRASIM_BYO_TURN_MIN, needTurns > 0 ? needTurns : MIRASIM_BYO_TURN_MIN);
+  if (baseTurns > 5) {
+    return Math.min(MIRASIM_BYO_TURN_HARD_MAX, baseTurns);
+  }
+  return Math.max(baseTurns, mirasimRandomBYOTurnCount());
+}
+
+function sendBYOSignalsOnce(
+  state: RegistrationRuntimeState,
+  inviteStatus: MirasimInviteRewardStatus,
+  proxyBinding: Record<string, unknown> | null,
+): void {
   if (state.byoTriggered) return;
-  if (!state.rewardDevice) {
-    try {
-      state.rewardDevice = mirasimRewardDeviceHash();
-    } catch (err) {
-      appendLog('warn', `生成 Mirasim 新人礼设备标识失败: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
+  if (inviteStatus.newcomer?.byo?.done) {
+    state.byoTriggered = true;
+    appendLog('info', 'Mirasim BYO 新人礼已完成，跳过重复上报。');
+    return;
+  }
+  if (!state.deviceProfile) {
+    appendLog('warn', '缺少 Mirasim 设备标识，跳过 BYO 新人礼信号上报。');
+    return;
   }
   try {
-    const turns = mirasimRandomBYOTurnCount();
-    mirasimSendBYOSignals(client, state.accessToken ?? '', state.rewardDevice, runtimeNow(), turns);
+    const deviceHash = mirasimDeviceHashFromId(state.deviceProfile.deviceId);
+    const turns = computeBYOTurnCount(inviteStatus);
+    mirasimSendBYOSignals(state.accessToken ?? '', deviceHash, runtimeNow(), turns, proxyBinding);
     state.byoTriggered = true;
   } catch (err) {
     appendLog('warn', `上报 Mirasim BYO 新人礼信号失败: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-function fetchOwnInviteCode(client: MirasimProtocolClient, state: RegistrationRuntimeState): void {
+function fetchOwnInviteCode(
+  state: RegistrationRuntimeState,
+  proxyBinding: Record<string, unknown> | null,
+): void {
   try {
-    const status = mirasimReadInviteStatus(client, state.accessToken ?? '');
-    state.ownInviteCode = String(status.code ?? '').trim();
+    const status = mirasimReadInviteStatus(state.accessToken ?? '', proxyBinding);
+    state.ownInviteCode = mirasimExtractOwnInviteCode(status);
     state.ownInvitedCount = numField(status, 'friendsTotal');
   } catch (err) {
     appendLog('warn', `读取 Mirasim 自身邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -700,21 +872,47 @@ function createPermanentTokenIfNeeded(
 }
 
 function summarizeCredits(
-  client: MirasimProtocolClient,
   state: RegistrationRuntimeState,
   fetchOwn: boolean,
+  proxyBinding: Record<string, unknown> | null,
 ): void {
   waitMirasimCredits();
   try {
-    const status = mirasimReadInviteStatus(client, state.accessToken ?? '');
+    const status = mirasimReadInviteStatus(state.accessToken ?? '', proxyBinding);
     if (fetchOwn && !state.ownInviteCode) {
-      state.ownInviteCode = String(status.code ?? '').trim();
+      state.ownInviteCode = mirasimExtractOwnInviteCode(status);
     }
     state.ownInvitedCount = numField(status, 'friendsTotal');
     const credits = mirasimRewardCredits(status);
-    state.onboardCredits = credits.onboard;
-    state.byoCredits = credits.byo;
-    state.creditsSummary = `新人礼额度：onboarding=${state.onboardCredits}，BYO=${state.byoCredits}`;
+    let onboardCredits = credits.onboard;
+    let byoCredits = credits.byo;
+    state.balanceCredits = undefined;
+
+    try {
+      const activity = mirasimReadCreditsActivity(state.accessToken ?? '', proxyBinding);
+      if (activity) {
+        if (activity.onboardLotCredits > onboardCredits) {
+          onboardCredits = activity.onboardLotCredits;
+        }
+        if (activity.byoLotCredits > byoCredits) {
+          byoCredits = activity.byoLotCredits;
+        }
+        if (activity.remaining !== null) {
+          state.balanceCredits = activity.remaining;
+        }
+      }
+    } catch (actErr) {
+      appendLog(
+        'warn',
+        `查询 Mirasim 额度流水失败: ${actErr instanceof Error ? actErr.message : String(actErr)}`,
+      );
+    }
+
+    state.onboardCredits = onboardCredits;
+    state.byoCredits = byoCredits;
+    const balanceSuffix =
+      typeof state.balanceCredits === 'number' ? `，可用余额=${state.balanceCredits}` : '';
+    state.creditsSummary = `新人礼额度：onboarding=${state.onboardCredits}，BYO=${state.byoCredits}${balanceSuffix}`;
     appendLog('info', `Mirasim ${state.creditsSummary}。`);
   } catch (err) {
     appendLog('warn', `查询 Mirasim 新人礼额度失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -733,13 +931,15 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
   const tokens = mirasimTokensFromSession(snapshot);
   state.accessToken = tokens.accessToken;
   state.refreshToken = tokens.refreshToken;
-  if (!state.accessToken || !state.refreshToken) {
-    throw new Error('浏览器登录后未取得 Mirasim AC/RT');
+  if (!state.accessToken) {
+    throw new Error('浏览器登录后未取得 Mirasim Access Token');
   }
   saveRuntimeState(state);
 
   const task = taskOf(req);
   const executionRange = executionRangeFromConfig(task.config as Record<string, unknown>);
+  const isRegistration =
+    executionRange === EXECUTION_RANGE_FULL || executionRange === EXECUTION_RANGE_AUTHORIZATION;
   const mod = (task.config?.module ?? {}) as Record<string, unknown>;
   const ownInviteCodeEnabled = String(mod[MODULE_SETTING_INVITE_CODE_FETCH_ENABLED] ?? '').trim() === 'true';
   const permanentTokenSettingEnabled =
@@ -750,15 +950,39 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
       : executionRange === EXECUTION_RANGE_OWN_INVITE_CODE
         ? false
         : permanentTokenSettingEnabled;
+  const proxyBinding = getStoredProxy();
 
   withNodeProtocolClient(snapshot, (client) => {
     client.setCookies(
       `${MIRASIM_SITE_BASE_URL}/`,
-      mirasimSiteSessionCookies(state.accessToken!, state.refreshToken!),
+      mirasimSiteSessionCookies(state.accessToken!, state.refreshToken),
     );
     const me = mirasimSiteMe(client);
     assertMirasimMeMatches(me, state.accountEmail ?? '');
+
+    const binding = getStoredAccount();
+    const existingProfile = mirasimParseDeviceProfile(
+      accountPluginData(binding.account)[ACCOUNT_FIELD_DEVICE_PROFILE],
+    );
+    state.deviceProfile = state.deviceProfile ?? existingProfile ?? mirasimGenerateDeviceProfile();
+
+    // 先落库令牌、设备标识与注册状态并置 loggedIn=true，再调 client-signin。
     persistMirasimTokenState(state);
+    if (isRegistration) {
+      persistMirasimBrowserRegistered();
+    }
+    state.loggedIn = true;
+    saveRuntimeState(state);
+
+    if (executionRange !== EXECUTION_RANGE_TOKEN) {
+      try {
+        mirasimClientSignin(state.accessToken!, state.deviceProfile, proxyBinding);
+        state.clientSignedIn = true;
+        saveRuntimeState(state);
+      } catch (err) {
+        appendLog('warn', `上报 Mirasim 客户端登录失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
     if (executionRange === EXECUTION_RANGE_TOKEN) {
       createPermanentTokenIfNeeded(client, state, true);
@@ -770,10 +994,31 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
       return;
     }
 
+    let inviteConfigEnabled = true;
+    try {
+      const cfg = mirasimReadInviteConfig(state.accessToken!, proxyBinding);
+      inviteConfigEnabled = cfg.enabled;
+    } catch (err) {
+      appendLog('warn', `读取 Mirasim 邀请配置失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    let inviteStatus: MirasimInviteRewardStatus = {};
+    if (inviteConfigEnabled) {
+      try {
+        inviteStatus = mirasimReadInviteStatus(state.accessToken!, proxyBinding);
+      } catch (err) {
+        appendLog('warn', `查询 Mirasim 邀请状态失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      appendLog('warn', 'Mirasim 邀请与新人礼活动当前未开启，跳过信号上报。');
+    }
+
     if (executionRange === EXECUTION_RANGE_OWN_INVITE_CODE) {
-      sendBYOSignalsOnce(client, state);
-      fetchOwnInviteCode(client, state);
-      summarizeCredits(client, state, true);
+      if (inviteConfigEnabled) {
+        sendBYOSignalsOnce(state, inviteStatus, proxyBinding);
+      }
+      fetchOwnInviteCode(state, proxyBinding);
+      summarizeCredits(state, true, proxyBinding);
       if (!String(state.ownInviteCode ?? '').trim()) {
         throw new Error('Mirasim 自身邀请码为空');
       }
@@ -781,30 +1026,56 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
       return;
     }
 
-    if (state.inviteEnabled && !state.inviteFilled) {
-      let alreadyLinked = false;
-      try {
-        const status = mirasimReadInviteStatus(client, state.accessToken ?? '');
-        alreadyLinked =
-          status.invitedBy !== undefined &&
-          status.invitedBy !== null &&
-          String(status.invitedBy).trim() !== '';
-      } catch (err) {
-        appendLog('warn', `查询 Mirasim 邀请绑定状态失败: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (alreadyLinked) {
-        state.inviteFilled = true;
-        saveRuntimeState(state);
-      } else {
-        try {
-          mirasimBackfillInvite(client, state.accessToken!, state.inviteCode ?? '');
+    if (inviteConfigEnabled) {
+      if (state.inviteEnabled && !state.inviteFilled) {
+        if (mirasimHasInviter(inviteStatus)) {
           state.inviteFilled = true;
+          state.inviterCountUpdated = true;
           saveRuntimeState(state);
-        } catch (err) {
-          appendLog('warn', `绑定 Mirasim 邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
+        } else {
+          try {
+            const code = mirasimInviteCode(state.inviteCode ?? '');
+            const backfill = mirasimBackfillInvite(state.accessToken!, code, proxyBinding);
+            if (backfill.ok) {
+              state.inviteFilled = true;
+              saveRuntimeState(state);
+            } else if (backfill.error === 'already_bound' && backfill.same === true) {
+              state.inviteFilled = true;
+              state.inviterCountUpdated = true;
+              saveRuntimeState(state);
+            } else {
+              const detail =
+                backfill.error === 'already_bound'
+                  ? `already_bound (same=${String(backfill.same ?? false)}${backfill.inviterAlias ? `, inviter=${backfill.inviterAlias}` : ''})`
+                  : backfill.error;
+              appendLog('warn', `绑定 Mirasim 邀请码未生效: ${detail}`);
+            }
+          } catch (err) {
+            appendLog('warn', `绑定 Mirasim 邀请码失败: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
       }
+      if (inviteStatus.newcomer?.onboard?.done) {
+        appendLog('info', 'Mirasim onboarding 新人礼已完成，跳过重复上报。');
+      } else {
+        try {
+          const deviceHash = mirasimDeviceHashFromId(state.deviceProfile.deviceId);
+          mirasimSendOnboardingSignals(
+            state.accessToken!,
+            deviceHash,
+            runtimeNow().unixMs,
+            proxyBinding,
+          );
+        } catch (err) {
+          appendLog('warn', `上报 Mirasim onboarding 新人礼信号失败: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      if (state.inviteFilled || ownInviteCodeEnabled) {
+        sendBYOSignalsOnce(state, inviteStatus, proxyBinding);
+      }
     }
+
     if (state.inviteFilled && !state.inviterCountUpdated) {
       if (!state.inviter) {
         throw new Error('Mirasim 邀请人账号未初始化，无法更新已邀请人数');
@@ -817,42 +1088,18 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
       saveRuntimeState(state);
     }
 
-    if (!state.rewardDevice) {
-      try {
-        state.rewardDevice = mirasimRewardDeviceHash();
-      } catch (err) {
-        appendLog('warn', `生成 Mirasim 新人礼设备标识失败: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    if (state.rewardDevice) {
-      try {
-        mirasimSendOnboardingSignals(
-          client,
-          state.accessToken!,
-          state.rewardDevice,
-          runtimeNow().unixMs,
-        );
-      } catch (err) {
-        appendLog('warn', `上报 Mirasim onboarding 新人礼信号失败: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    if (state.inviteFilled || ownInviteCodeEnabled) {
-      sendBYOSignalsOnce(client, state);
-    }
     const fetchOwn = ownInviteCodeEnabled || Boolean(state.inviteFilled && state.byoTriggered);
     if (fetchOwn) {
-      fetchOwnInviteCode(client, state);
+      fetchOwnInviteCode(state, proxyBinding);
     }
     createPermanentTokenIfNeeded(client, state, shouldCreatePermanent);
-    summarizeCredits(client, state, fetchOwn);
+    summarizeCredits(state, fetchOwn, proxyBinding);
     saveRuntimeState(state);
 
     if (executionRange !== EXECUTION_RANGE_AUTHORIZATION) {
       return;
     }
 
-    const proxyBinding = getStoredProxy();
     const proxyURL = proxyBinding && proxyBinding.enabled ? proxyBindingURL(proxyBinding) : '';
     const platformConfig = {
       platform: 'codex2api',
@@ -867,7 +1114,12 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     }
     const flowId = strField(start, 'flowId', 'FlowID');
     const authorizeUrl = strField(start, 'authorizeUrl', 'AuthorizeURL');
-    const { challenge, state: cbState, loopback } = mirasimAppSigninParameters(authorizeUrl);
+    const {
+      challenge,
+      state: cbState,
+      loopback,
+      client: appClient,
+    } = mirasimAppSigninParameters(authorizeUrl);
     state.flowId = flowId;
     state.authorizeUrl = authorizeUrl;
     saveRuntimeState(state);
@@ -876,7 +1128,7 @@ export function finishPlatformLogin(req: NodeRequest): NodeOutcome {
     if (page.statusCode >= 400) {
       throw new Error(`打开 Mirasim 应用授权页失败: HTTP ${page.statusCode}`);
     }
-    const { code, requestId } = mirasimAppSigninCode(client, challenge);
+    const { code, requestId } = mirasimAppSigninCode(client, challenge, appClient);
     const cb = mirasimAppSigninCallback(loopback, code, cbState);
     let result: Record<string, unknown>;
     try {
@@ -963,7 +1215,11 @@ export function complete(req: NodeRequest): NodeOutcome {
 
   const cleanupErrors: string[] = [];
   const executionRange = executionRangeFromConfig(task.config as Record<string, unknown>);
-  if (failed && (executionRange === EXECUTION_RANGE_FULL || executionRange === EXECUTION_RANGE_AUTHORIZATION)) {
+  if (
+    failed &&
+    !state?.loggedIn &&
+    (executionRange === EXECUTION_RANGE_FULL || executionRange === EXECUTION_RANGE_AUTHORIZATION)
+  ) {
     const binding = tryGetStoredAccount();
     if (binding) {
       try {

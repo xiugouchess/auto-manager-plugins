@@ -71,6 +71,7 @@ export const ACCOUNT_FIELD_REFRESH_TOKEN = 'mirasimRefreshToken';
 export const ACCOUNT_FIELD_TOKEN_UPDATED_AT = 'mirasimTokenUpdatedAtUnixMilli';
 export const ACCOUNT_FIELD_INVITE_CODE = 'mirasimInviteCode';
 export const ACCOUNT_FIELD_PERMANENT_ACCESS_TOKEN = 'mirasimPermanentAccessToken';
+export const ACCOUNT_FIELD_DEVICE_PROFILE = 'mirasimDeviceProfile';
 
 export const MIRASIM_REGISTRATION_PENDING = 'pending';
 export const MIRASIM_REGISTRATION_REGISTERED = 'registered';

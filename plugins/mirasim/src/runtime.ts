@@ -77,8 +77,10 @@ import {
   TASK_TYPE_MIRASIM,
 } from './contract.ts';
 import { executionRangeFromConfig, validatePositiveIntString } from './config.ts';
+import type { MirasimDeviceProfile } from './protocol_ops.ts';
 
 export interface RegistrationRuntimeState {
+  loggedIn?: boolean;
   accountEmail?: string;
   platformUrl?: string;
   platformAdminKey?: string;
@@ -97,13 +99,15 @@ export interface RegistrationRuntimeState {
   inviter?: AccountRecord;
   inviterLimit?: number;
   inviterCountUpdated?: boolean;
-  rewardDevice?: string;
+  deviceProfile?: MirasimDeviceProfile;
+  clientSignedIn?: boolean;
   byoTriggered?: boolean;
   ownInviteCode?: string;
   ownInvitedCount?: number;
   permanentAccessToken?: string;
   onboardCredits?: number;
   byoCredits?: number;
+  balanceCredits?: number;
   creditsSummary?: string;
   failed?: boolean;
   failureMessage?: string;
@@ -116,7 +120,8 @@ export interface RegistrationNewRuntimeState {
   emailCodeRequestedAtUnixMilli?: number;
   refreshToken?: string;
   accessToken?: string;
-  rewardDevice?: string;
+  deviceProfile?: MirasimDeviceProfile;
+  clientSignedIn?: boolean;
   inviteFilled?: boolean;
   inviterCountUpdated?: boolean;
   byoTriggered?: boolean;
@@ -127,6 +132,7 @@ export interface RegistrationNewRuntimeState {
   gatewayAccountId?: string;
   onboardCredits?: number;
   byoCredits?: number;
+  balanceCredits?: number;
   creditsSummary?: string;
   warningSummary?: string;
   permanentAccessToken?: string;
@@ -673,6 +679,15 @@ export function proxyBindingURL(binding: Record<string, unknown>): string {
   const auth =
     user || pass ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : '';
   return `${scheme}://${auth}${formattedHost}:${port}`;
+}
+
+export function httpProxyArgFromBinding(binding: Record<string, unknown> | null): string {
+  if (!binding || !binding.enabled) return '';
+  const key = strField(binding, 'key').trim();
+  if (key.startsWith('am-proxy-ref:')) {
+    return key;
+  }
+  return proxyBindingURL(binding);
 }
 
 export function proxyBindingLabel(binding: Record<string, unknown>): string {

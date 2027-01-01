@@ -2,9 +2,15 @@ import { mailGetMessage, mailListMessages, runtimeNow, runtimeSleep } from '@am/
 import { DEFAULT_EMAIL_CODE_TIMEOUT_SECONDS } from './config.ts';
 import { appendProgressLog, numField, strField } from './runtime.ts';
 
-const MIRASIM_KEYWORD_CODE_PATTERN = /(?:verification\s*code|验证码)[^0-9]{0,40}([0-9]{4,8})/i;
+const MIRASIM_KEYWORD_CODE_PATTERN =
+  /(?:verification\s*code|one-time\s*code|验证码)[^0-9]{0,40}([0-9]{4,8})/i;
+const MIRASIM_REVERSE_KEYWORD_CODE_PATTERN =
+  /\b([0-9]{4,8})\b[^0-9]{0,40}(?:is\s+your\b[^.!?\n]{0,40}\bcode\b|(?:为|是)您的[^。\n]{0,20}验证码)/i;
 const MIRASIM_SIX_DIGIT_FALLBACK_PATTERN = /\b([0-9]{6})\b/;
-const MIRASIM_RELEVANCE_KEYWORD_PATTERN = /verification\s*code|验证码|\bcode\b|sign\s*in|\blogin\b/i;
+const MIRASIM_SENDER_DOMAIN_PATTERN = /@(?:[a-z0-9-]+\.)?(?:mira\.pro|mirasim\.ai)\b/i;
+const MIRASIM_BRAND_PATTERN = /mirasim|mira\.pro|\bmira\b/i;
+const MIRASIM_RELEVANCE_KEYWORD_PATTERN =
+  /verification\s*code|验证码|one-time\s*code|\bsign[\s-]?in\b|\blog[\s-]?in\b|\bcode\b/i;
 
 const PERMANENT_MAIL_ERROR_CODES = [
   'ACCOUNT_MAIL_UNAVAILABLE',
@@ -46,6 +52,10 @@ export function extractEmailCodeFromText(text: string, allowFallback = true): st
   const keywordMatch = MIRASIM_KEYWORD_CODE_PATTERN.exec(cleaned);
   if (keywordMatch && keywordMatch[1]) {
     return keywordMatch[1].trim();
+  }
+  const reverseKeywordMatch = MIRASIM_REVERSE_KEYWORD_CODE_PATTERN.exec(cleaned);
+  if (reverseKeywordMatch && reverseKeywordMatch[1]) {
+    return reverseKeywordMatch[1].trim();
   }
   if (allowFallback) {
     const fallbackMatch = MIRASIM_SIX_DIGIT_FALLBACK_PATTERN.exec(cleaned);
@@ -90,8 +100,8 @@ export function mirasimMailMatches(
   if (expectedId && msgAccountId && msgAccountId !== expectedId) {
     return false;
   }
-  const from = strField(message, 'from', 'From').toLowerCase();
-  if (from.includes('mirasim')) {
+  const from = strField(message, 'from', 'From');
+  if (from.toLowerCase().includes('mirasim') || MIRASIM_SENDER_DOMAIN_PATTERN.test(from)) {
     return true;
   }
   const content = [
@@ -100,7 +110,7 @@ export function mirasimMailMatches(
     strField(message, 'body', 'Body', 'text'),
     strField(message, 'bodyHtml', 'BodyHTML', 'html'),
   ].join(' ');
-  return content.toLowerCase().includes('mirasim') && MIRASIM_RELEVANCE_KEYWORD_PATTERN.test(content);
+  return MIRASIM_BRAND_PATTERN.test(content) && MIRASIM_RELEVANCE_KEYWORD_PATTERN.test(content);
 }
 
 export function waitForEmailCode(

@@ -25,6 +25,7 @@ import {
 import {
   ACCOUNT_FIELD_ACCESS_TOKEN,
   ACCOUNT_FIELD_AUTHORIZATION_STATUS,
+  ACCOUNT_FIELD_DEVICE_PROFILE,
   ACCOUNT_FIELD_INVITED_COUNT,
   ACCOUNT_FIELD_INVITE_CODE,
   ACCOUNT_FIELD_INVITE_STATUS,
@@ -206,6 +207,14 @@ export function accountPluginFieldDefinitions(): AccountFieldDefinition[] {
       pools,
       defaultVisible: false,
       display: secret,
+    }),
+    accountField({
+      pluginId: TASK_TYPE_MIRASIM,
+      key: ACCOUNT_FIELD_DEVICE_PROFILE,
+      label: '设备标识',
+      qualifiedLabel: 'Mirasim设备标识',
+      pools,
+      defaultVisible: false,
     }),
   ];
 }
