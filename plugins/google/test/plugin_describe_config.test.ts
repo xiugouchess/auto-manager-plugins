@@ -11,10 +11,12 @@ import {
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_NETWORK_FAULT_SWITCH,
   MODULE_SETTING_KEEP_ALIVE_YOUTUBE_STICKY_PROXY_POLICY,
   MODULE_SETTING_PASSWORD_CHANGE_MODE,
+  MODULE_SETTING_QR_SWITCH_HK_PROXY,
   MODULE_SETTING_TWO_FACTOR_CHANGE_ENABLED,
   MODULE_SETTING_TWO_FACTOR_ENSURE_ENABLED,
   PASSWORD_CHANGE_MODE_AUTO,
   PASSWORD_CHANGE_MODE_MANUAL,
+  PROXY_SCOPE_QR,
   MODULE_GOOGLE,
   MODULE_SETTING_WORKBUDDY_REGION,
   NODE_FILL_PASSWORD,
@@ -563,5 +565,269 @@ describe('google plugin describe & config contracts', () => {
     assert.equal(task.executionId, 'exec-fam-7');
     assert.equal(task.runWorkerId, 'w-fam-7');
     assert.equal(task.runIndex, 2);
+  });
+
+  it('exposes qr_proxy secondary proxy block on 5 login workflows, defaults to none, upgrades legacy configs, and enforces B2 validation', () => {
+    const desc = googlePlugin.describe();
+    const moduleWorkflows = (desc.modules?.[0]?.workflows ?? []) as Array<{
+      id: string;
+      settingsSchema?: Array<{
+        id: string;
+        block?: string;
+        configScope?: string;
+        proxySettingsMode?: string;
+        visibility?: unknown;
+        items?: Array<{
+          key: string;
+          label: string;
+          flowLabel?: string;
+          options?: Array<{ value: string; label: string }>;
+        }>;
+      }>;
+    }>;
+
+    const qrSupportedWorkflows = [
+      WORKFLOW_PROTOCOL_LOGIN,
+      WORKFLOW_BROWSER_LOGIN,
+      WORKFLOW_ANTIGRAVITY_APPEAL,
+      WORKFLOW_FAMILY_PROTOCOL,
+      WORKFLOW_FAMILY_SETUP,
+    ];
+    const qrUnsupportedWorkflows = [
+      WORKFLOW_MUMU_LOGIN,
+      WORKFLOW_GEMINI,
+      WORKFLOW_WORK_ACCOUNT,
+    ];
+
+    for (const wfId of qrSupportedWorkflows) {
+      const wf = moduleWorkflows.find((item) => item.id === wfId);
+      assert.ok(wf, `missing workflow ${wfId}`);
+
+      const loginSec = wf.settingsSchema?.find((sec) => sec.id === 'google_login');
+      assert.ok(loginSec, `missing google_login section in ${wfId}`);
+      const qrSwitchItem = loginSec.items?.find(
+        (item) => item.key === `module.${MODULE_SETTING_QR_SWITCH_HK_PROXY}`,
+      );
+      assert.ok(qrSwitchItem, `missing qrSwitchHKProxy item in ${wfId}`);
+      assert.equal(qrSwitchItem.label, '扫码切换临时代理');
+      assert.equal(qrSwitchItem.flowLabel, '扫码切代理');
+
+      const qrSec = wf.settingsSchema?.find((sec) => sec.id === 'qr_proxy');
+      assert.ok(qrSec, `missing qr_proxy section in ${wfId}`);
+      assert.equal(qrSec.block, 'proxy');
+      assert.equal(qrSec.configScope, PROXY_SCOPE_QR);
+      assert.equal(qrSec.proxySettingsMode, undefined);
+      assert.deepEqual(qrSec.visibility, {
+        all: [{ key: `module.${MODULE_SETTING_QR_SWITCH_HK_PROXY}`, op: 'in', values: ['true'] }],
+      });
+
+      const sourceItem = qrSec.items?.find((item) => item.key === `${PROXY_SCOPE_QR}.source`);
+      assert.ok(sourceItem, `missing qrProxy.source item in ${wfId}`);
+      assert.deepEqual(sourceItem.options, [
+        { value: 'none', label: '默认（Resin 香港）' },
+        { value: 'resin', label: 'Resin' },
+        { value: 'resin_manual', label: 'Resin手选' },
+        { value: 'manual', label: '手动填写' },
+        { value: 'nex', label: 'Nex短效代理' },
+      ]);
+      assert.equal(
+        sourceItem.options?.some((o) => o.value === 'pool'),
+        false,
+      );
+    }
+
+    for (const wfId of qrUnsupportedWorkflows) {
+      const wf = moduleWorkflows.find((item) => item.id === wfId);
+      assert.ok(wf, `missing workflow ${wfId}`);
+      assert.equal(
+        wf.settingsSchema?.some((sec) => sec.id === 'qr_proxy' || sec.configScope === PROXY_SCOPE_QR),
+        false,
+        `workflow ${wfId} must not expose qr_proxy`,
+      );
+    }
+
+    // Default config keeps qrProxy.source='none' & rotationInterval=1 so ordinary users without Resin can save/start
+    const def = (googlePlugin.defaultConfig?.({}) as { config: Record<string, unknown> }).config;
+    assert.deepEqual(def[PROXY_SCOPE_QR], { source: 'none', rotationInterval: 1 });
+
+    // Legacy config upgrade: only module.qrSwitchHKProxy=true, without qrProxy
+    for (const wfId of qrSupportedWorkflows) {
+      const legacyNorm = (
+        googlePlugin.normalizeConfig?.({
+          config: {
+            runtime: { workflow: wfId },
+            account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+            module: { [MODULE_SETTING_QR_SWITCH_HK_PROXY]: true },
+          },
+        }) as { config: Record<string, unknown> }
+      ).config;
+      const qrCfg = legacyNorm[PROXY_SCOPE_QR] as Record<string, unknown>;
+      assert.equal(qrCfg.source, 'none');
+      assert.equal(qrCfg.rotationInterval, 1);
+      assert.equal(qrCfg.manualMode, '');
+      assert.equal(qrCfg.stickyEnabled, false);
+      assert.equal(qrCfg.bridge, false);
+      assert.doesNotThrow(() => googlePlugin.validateConfig?.({ config: legacyNorm }));
+    }
+
+    // Normalization details: manualMode only for manual, resin hierarchy, deduped/sorted subs, strip on non-target workflows
+    const normResin = (
+      googlePlugin.normalizeConfig?.({
+        config: {
+          runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+          [PROXY_SCOPE_QR]: {
+            source: ' RESIN ',
+            manualMode: 'multiple',
+            manualProxy: 'http://1.2.3.4:8080',
+            resinCountryCode: 'jp',
+            resinRegionPlaceId: 12,
+            resinCityPlaceId: 34,
+            resinSubscriptionIds: [' sub-b ', 'sub-a', 'sub-b', ''],
+            resinResidentialOnly: 'true',
+            resinSelectedIp: '1.2.3.4',
+            nexCountryCode: 'us',
+            rotationInterval: 0,
+            stickyEnabled: true,
+            bridge: true,
+          },
+        },
+      }) as { config: Record<string, unknown> }
+    ).config;
+    assert.deepEqual(normResin[PROXY_SCOPE_QR], {
+      source: 'resin',
+      manualMode: '',
+      manualProxy: '',
+      manualProxies: [],
+      manualTimezone: '',
+      resinCountryCode: 'JP',
+      resinRegionPlaceId: 12,
+      resinCityPlaceId: 34,
+      resinSubscriptionIds: ['sub-a', 'sub-b'],
+      resinResidentialOnly: true,
+      resinSelectedIp: '',
+      nexCountryCode: '',
+      rotationInterval: 1,
+      stickyEnabled: false,
+      bridge: false,
+    });
+
+    const normResinNoCountry = (
+      googlePlugin.normalizeConfig?.({
+        config: {
+          runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+          [PROXY_SCOPE_QR]: {
+            source: 'resin',
+            resinCountryCode: '',
+            resinRegionPlaceId: 12,
+            resinCityPlaceId: 34,
+          },
+        },
+      }) as { config: Record<string, unknown> }
+    ).config[PROXY_SCOPE_QR] as Record<string, unknown>;
+    assert.equal(normResinNoCountry.resinRegionPlaceId, 0);
+    assert.equal(normResinNoCountry.resinCityPlaceId, 0);
+
+    const normManual = (
+      googlePlugin.normalizeConfig?.({
+        config: {
+          runtime: { workflow: WORKFLOW_PROTOCOL_LOGIN },
+          [PROXY_SCOPE_QR]: {
+            source: 'manual',
+            manualMode: 'multiple',
+            manualProxies: [' http://1.1.1.1:8080 ', '', 'http://2.2.2.2:8080'],
+            manualTimezone: ' Asia/Tokyo ',
+            bridge: true,
+          },
+        },
+      }) as { config: Record<string, unknown> }
+    ).config[PROXY_SCOPE_QR] as Record<string, unknown>;
+    assert.equal(normManual.manualMode, 'multiple');
+    assert.deepEqual(normManual.manualProxies, ['http://1.1.1.1:8080', 'http://2.2.2.2:8080']);
+    assert.equal(normManual.manualTimezone, 'Asia/Tokyo');
+    assert.equal(normManual.bridge, false);
+
+    for (const wfId of qrUnsupportedWorkflows) {
+      const stripped = (
+        googlePlugin.normalizeConfig?.({
+          config: {
+            runtime: { workflow: wfId },
+            [PROXY_SCOPE_QR]: { source: 'resin', resinCountryCode: 'HK' },
+          },
+        }) as { config: Record<string, unknown> }
+      ).config;
+      assert.equal(Object.prototype.hasOwnProperty.call(stripped, PROXY_SCOPE_QR), false);
+    }
+
+    // B2 dual-layer validation rules
+    const makeCfg = (
+      workflow: string,
+      qrEnabled: boolean,
+      qrProxy: Record<string, unknown>,
+    ) => ({
+      config: {
+        runtime: { workflow },
+        account: { source: 'manual', manualAccounts: ['a@gmail.com'] },
+        module: { [MODULE_SETTING_QR_SWITCH_HK_PROXY]: qrEnabled },
+        [PROXY_SCOPE_QR]: qrProxy,
+      },
+    });
+
+    // Valid configs when enabled
+    for (const wfId of qrSupportedWorkflows) {
+      for (const validQr of [
+        { source: 'none' },
+        { source: 'resin', resinCountryCode: '' },
+        { source: 'resin', resinCountryCode: 'JP' },
+        { source: 'resin_manual', resinSelectedIp: '198.51.100.10' },
+        { source: 'manual', manualMode: 'single', manualProxy: 'http://198.51.100.1:8080' },
+        { source: 'manual', manualMode: 'multiple', manualProxies: ['http://198.51.100.1:8080'] },
+        { source: 'nex', nexCountryCode: 'US' },
+      ]) {
+        assert.doesNotThrow(() => googlePlugin.validateConfig?.(makeCfg(wfId, true, validQr)));
+      }
+    }
+
+    // Enabled: missing required params rejected
+    assert.throws(
+      () => googlePlugin.validateConfig?.(makeCfg(WORKFLOW_PROTOCOL_LOGIN, true, { source: 'resin_manual', resinSelectedIp: '' })),
+      /出口 IP/,
+    );
+    assert.throws(
+      () => googlePlugin.validateConfig?.(makeCfg(WORKFLOW_PROTOCOL_LOGIN, true, { source: 'manual', manualMode: 'single', manualProxy: '' })),
+      /代理地址/,
+    );
+    assert.throws(
+      () => googlePlugin.validateConfig?.(makeCfg(WORKFLOW_PROTOCOL_LOGIN, true, { source: 'manual', manualMode: 'multiple', manualProxies: [] })),
+      /代理列表/,
+    );
+    assert.throws(
+      () => googlePlugin.validateConfig?.(makeCfg(WORKFLOW_PROTOCOL_LOGIN, true, { source: 'nex', nexCountryCode: '' })),
+      /选择国家/,
+    );
+
+    // Disabled (qrSwitchHKProxy: false): incomplete required params NOT rejected
+    for (const incompleteQr of [
+      { source: 'resin_manual', resinSelectedIp: '' },
+      { source: 'manual', manualMode: 'single', manualProxy: '' },
+      { source: 'manual', manualMode: 'multiple', manualProxies: [] },
+      { source: 'nex', nexCountryCode: '' },
+    ]) {
+      assert.doesNotThrow(() =>
+        googlePlugin.validateConfig?.(makeCfg(WORKFLOW_PROTOCOL_LOGIN, false, incompleteQr)),
+      );
+    }
+
+    // Source whitelist ALWAYS enforced regardless of switch state
+    for (const qrEnabled of [true, false]) {
+      for (const badSource of ['pool', 'unknown_src']) {
+        assert.throws(
+          () =>
+            googlePlugin.validateConfig?.(
+              makeCfg(WORKFLOW_PROTOCOL_LOGIN, qrEnabled, { source: badSource }),
+            ),
+          /不支持来源/,
+        );
+      }
+    }
   });
 });

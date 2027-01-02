@@ -954,7 +954,10 @@ export function recoverGoogleNewPhonePage(node: ControlNode): void {
           tryGoogleQRSwitchHKProxy(node, current, GOOGLE_LOGIN_PAGE.QR_CODE, true, false, () => true);
           current = probeGoogleLoginPage(node);
         } catch (hkErr) {
-          appendLog('warn', `更换手机号返回扫码页后切换香港临时代理失败: ${errorMessage(hkErr)}。`);
+          if (errorMessage(hkErr).includes('切回原浏览器代理失败')) {
+            throw hkErr;
+          }
+          appendLog('warn', `更换手机号返回扫码页后切换扫码临时代理失败: ${errorMessage(hkErr)}。`);
         }
       }
       return current;

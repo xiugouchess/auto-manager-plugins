@@ -57,7 +57,6 @@ import {
   STATE_PHONE_CODE_URL,
   STATE_PHONE_NUMBER,
   STATE_POST_LOGIN_FACE_SHOWN,
-  STATE_QR_SWITCH_HK_PROXY,
   STATE_RECOVERY_EMAIL,
   STATE_TWO_FACTOR_SECRET,
   STATE_WORKSPACE_CHECKOUT_LOGGED_IN,
@@ -128,7 +127,7 @@ import {
   protocolNavigate,
   withBorrowedBrowserForProtocol,
 } from './protocol_client.ts';
-import { googleQRSwitchHKProxyStateValue } from './qr_hk_proxy.ts';
+import { syncGoogleQRProxyRuntimeState } from './qr_hk_proxy.ts';
 
 const STATE_PROTOCOL_BROWSER_LOGIN_USED = 'google_protocol_browser_login_used';
 
@@ -323,7 +322,7 @@ export function executeProtocolInitialize(req: NodeRequest): NodeOutcome {
     const binding = resolveGoogleAccountForRun(req, task);
     setAccountBinding(binding);
     setStateString(STATE_APPEAL_CONTACT_DOMAIN, googleAppealContactDomain(task));
-    setStateString(STATE_QR_SWITCH_HK_PROXY, googleQRSwitchHKProxyStateValue(task));
+    syncGoogleQRProxyRuntimeState(task, req);
 
     if (accountSourceInline && inlineAccount) {
       if (inlineAccount.recoveryEmail && !validateEmailAddress(inlineAccount.recoveryEmail)) {

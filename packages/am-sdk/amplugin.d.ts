@@ -596,7 +596,16 @@ export interface HttpCapability {
 }
 export type WebSessionSnapshot = { siteUpdatedAt?: Record<string, number>; currentUrl?: string; identity?: Record<string, unknown>; environment?: Record<string, unknown>; cookies?: Record<string, Cookie[]>; localStorage?: Record<string, Record<string, string>>; sessionStorage?: Record<string, Record<string, string>>; passkeys?: PasskeyCredential[]; updatedAt?: number; complete?: boolean };
 export type KernelKind = 'camoufox' | 'chrome';
-export type RuntimeConfig = { workflow: string; browserKernel?: KernelKind; executionRange?: string; executionMode?: string; autoErrorAction?: string; releaseScreenshot?: string };
+export type RuntimeConfig = {
+  workflow: string;
+  browserKernel?: KernelKind;
+  executionRange?: string;
+  executionMode?: string;
+  autoErrorAction?: string;
+  releaseScreenshot?: string;
+  preferredAgentSource?: string;
+  strictAgentSource?: boolean;
+};
 export type Cookie = { name: string; value: string; domain?: string; hostOnly?: boolean; path?: string; secure?: boolean; httpOnly?: boolean; sameSite?: string; session?: boolean; expirationDate?: number; storeId?: string; firstPartyDomain?: string; partitionKey?: { topLevelSite: string; hasCrossSiteAncestor?: boolean } };
 export type PasskeyCredential = { credentialId: string; rpId: string; privateKey: string; userHandle?: string; userName?: string; isResidentCredential: boolean; signCount: number; createdAt?: number };
 export type ProtocolRequestResult = { status: number; headers: Record<string,string[]>; bodyBase64: string; finalUrl: string; cookies: Cookie[] };

@@ -59,13 +59,12 @@ import {
   STATE_MANUAL_ADD_OAUTH_STATE,
   STATE_PHONE_CODE_URL,
   STATE_PHONE_NUMBER,
-  STATE_QR_SWITCH_HK_PROXY,
   STATE_RECOVERY_EMAIL,
   STATE_TWO_FACTOR_SECRET,
 } from '../runtime.ts';
 import { findGoogleByEmail } from '@am/compat';
 import { googleAppealContactDomain } from './disabled_appeal.ts';
-import { googleQRSwitchHKProxyStateValue } from './qr_hk_proxy.ts';
+import { syncGoogleQRProxyRuntimeState } from './qr_hk_proxy.ts';
 
 function validateEmailAddress(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(raw ?? '').trim());
@@ -114,7 +113,7 @@ export function executeInitialize(req: NodeRequest): NodeOutcome {
     const binding = resolveGoogleAccountForRun(req, task);
     setAccountBinding(binding);
     setStateString(STATE_APPEAL_CONTACT_DOMAIN, googleAppealContactDomain(task));
-    setStateString(STATE_QR_SWITCH_HK_PROXY, googleQRSwitchHKProxyStateValue(task));
+    syncGoogleQRProxyRuntimeState(task, req);
 
     if (accountSourceInline && inlineAccount) {
       if (inlineAccount.recoveryEmail && !validateEmailAddress(inlineAccount.recoveryEmail)) {

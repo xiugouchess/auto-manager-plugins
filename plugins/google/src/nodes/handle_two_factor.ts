@@ -662,16 +662,17 @@ export function executeHandleTwoFactor(req: NodeRequest): NodeOutcome {
                 totpSubmitted,
                 recoveryEmailSubmitted,
                 () => hasGoogleAuthenticatorCredential(),
+                task,
               );
               if (nextPage === GOOGLE_LOGIN_PAGE.NEW_PHONE) {
                 newPhoneAlternateChecked = true;
-                appendLog('info', '扫码切换香港临时代理已调出新手机号验证页，已切回原代理并继续接码。');
+                appendLog('info', '扫码临时代理已调出新手机号验证页，已切回原代理并继续接码。');
                 continue;
               }
               if (nextPage && nextPage !== GOOGLE_LOGIN_PAGE.QR_CODE && nextPage !== GOOGLE_LOGIN_PAGE.SELECTION) {
                 appendLog(
                   'info',
-                  `扫码切换香港临时代理已切换到其他验证方式（${googleLoginPageLabel(nextPage)}），已切回原代理。`,
+                  `扫码临时代理已切换到其他验证方式（${googleLoginPageLabel(nextPage)}），已切回原代理。`,
                 );
                 continue;
               }
@@ -679,7 +680,7 @@ export function executeHandleTwoFactor(req: NodeRequest): NodeOutcome {
               if (errorMessage(hkErr).includes('切回原浏览器代理失败')) {
                 return failedOutcome(hkErr);
               }
-              appendLog('warn', `扫码切换香港临时代理未成功: ${errorMessage(hkErr)}。`);
+              appendLog('warn', `切换扫码临时代理未成功: ${errorMessage(hkErr)}。`);
             }
           }
           return googleFailedOutcome(

@@ -159,6 +159,7 @@ import {
   NODE_SIGNOUT_MOBILE_DEVICES,
   NODE_WORKBUDDY_AUTHORIZE,
   PASSWORD_CHANGE_MODE_OFF,
+  PROXY_SCOPE_QR,
   SIGNAL_ANTIGRAVITY_AUTH_REQUIRED,
   SIGNAL_AUTO_PROVISION_REQUIRED,
   SIGNAL_CHANGE_COUNTRY_REQUIRED,
@@ -230,6 +231,8 @@ export const STATE_ORIGINAL_EMAIL_LOGIN_RETRIED = 'google_runtime_original_email
 export const STATE_SOMETHING_WENT_WRONG_RETRIES = 'google_runtime_something_went_wrong_retries';
 export const STATE_APPEAL_CONTACT_DOMAIN = 'google_runtime_appeal_contact_domain';
 export const STATE_QR_SWITCH_HK_PROXY = 'google_runtime_qr_switch_hk_proxy';
+export const STATE_QR_PROXY_CONFIG = 'google_runtime_qr_proxy_config';
+export const STATE_QR_PROXY_IDENTITY = 'google_runtime_qr_proxy_identity';
 export const STATE_WORKSPACE_CHECKOUT_LOGGED_IN = 'google_runtime_workspace_checkout_logged_in';
 
 export const STATE_MANUAL_ADD_OAUTH_STATE = 'google_manual_add_oauth_state';
@@ -324,6 +327,7 @@ export interface RuntimeTask {
     };
     account?: Record<string, unknown>;
     proxy?: Record<string, unknown>;
+    [PROXY_SCOPE_QR]?: Record<string, unknown>;
     sms?: Record<string, unknown>;
     emulator?: Record<string, unknown>;
     webSession?: {
@@ -426,6 +430,8 @@ const RUNTIME_RESOURCE_KEYS = [
   STATE_SOMETHING_WENT_WRONG_RETRIES,
   STATE_APPEAL_CONTACT_DOMAIN,
   STATE_QR_SWITCH_HK_PROXY,
+  STATE_QR_PROXY_CONFIG,
+  STATE_QR_PROXY_IDENTITY,
   STATE_WORKSPACE_CHECKOUT_LOGGED_IN,
   STATE_MANUAL_ADD_OAUTH_STATE,
   STATE_MANUAL_ADD_OAUTH_CODE,

@@ -98,6 +98,7 @@ import { executeFillIdentifier } from './fill_identifier.ts';
 import { executeFillPassword } from './fill_password.ts';
 import { executeHandleTwoFactor } from './handle_two_factor.ts';
 import { ERR_GOOGLE_GMAIL_BANNED, isGoogleGmailBannedURL } from './protocol_family_gmail.ts';
+import { syncGoogleQRProxyRuntimeState } from './qr_hk_proxy.ts';
 import {
   GOOGLE_FAMILY_PAGE,
   parseGoogleFamilyInvitationCompleteHTML,
@@ -1407,6 +1408,7 @@ function joinGoogleFamilyAsMember(
   return withScopedRuntimeState(() => {
     const binding = buildMemberAccountBinding(member);
     setAccountBinding(binding);
+    syncGoogleQRProxyRuntimeState(task, req);
 
     let proxyBinding;
     try {
@@ -1508,6 +1510,7 @@ function inviteBackfillFromManager(
     for (const [k, v] of Object.entries(plan.managerRuntimeState)) {
       setStateString(k, v);
     }
+    syncGoogleQRProxyRuntimeState(task, req);
     let proxyBinding;
     try {
       proxyBinding = resolveProxyForTask(req, task);

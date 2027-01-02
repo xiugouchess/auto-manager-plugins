@@ -1,7 +1,9 @@
 import type {
   AccountFieldDefinition,
   FlowTransition,
+  KernelKind,
   NodeOutcomeSpec,
+  ProxyNetworkFaultPolicy,
   TaskNodeRegistration,
   WorkflowExecutionKind,
 } from '@am/sdk';
@@ -208,12 +210,19 @@ export interface TaskSettingSection {
   quickFills?: TaskSettingQuickFill[];
 }
 
+export type ProxyEgressMode = 'default' | 'node';
+export type ProxyPoolMode = 'manual' | 'single' | 'multiple';
+export type PreferredAgentSource = '' | 'instabox' | 'colab' | 'kaggle' | 'external';
+
 export interface TaskRuntimeConfig {
   workflow?: string;
+  browserKernel?: KernelKind | string;
   executionRange?: string;
   executionMode?: string;
   autoErrorAction?: string;
   releaseScreenshot?: string;
+  preferredAgentSource?: PreferredAgentSource | string;
+  strictAgentSource?: boolean;
 }
 
 export interface TaskAccountConfig {
@@ -230,6 +239,11 @@ export interface TaskAccountConfig {
 
 export interface TaskProxyConfig {
   source?: string;
+  egressMode?: ProxyEgressMode;
+  bridge?: boolean;
+  networkFaultPolicy?: ProxyNetworkFaultPolicy;
+  poolMode?: ProxyPoolMode;
+  poolNodeId?: string;
   manualMode?: string;
   manualProxy?: string;
   manualTimezone?: string;
@@ -684,6 +698,9 @@ export function normalizeCommonConfig(
     workflow: getString(runtimeRaw, 'workflow'),
     executionRange: getString(runtimeRaw, 'executionRange', EXECUTION_RANGE_FULL).toLowerCase() || EXECUTION_RANGE_FULL,
   };
+  if (runtimeRaw.browserKernel !== undefined) {
+    runtime.browserKernel = getString(runtimeRaw, 'browserKernel').toLowerCase();
+  }
   if (runtimeRaw.executionMode !== undefined) {
     runtime.executionMode = getString(runtimeRaw, 'executionMode').toLowerCase();
   }
@@ -692,6 +709,19 @@ export function normalizeCommonConfig(
   }
   if (runtimeRaw.releaseScreenshot !== undefined) {
     runtime.releaseScreenshot = getString(runtimeRaw, 'releaseScreenshot').toLowerCase();
+  }
+  const rawPreferredAgentSource =
+    runtimeRaw.preferredAgentSource !== undefined
+      ? getString(runtimeRaw, 'preferredAgentSource').toLowerCase()
+      : '';
+  const effectivePreferredAgentSource =
+    rawPreferredAgentSource === 'default' ? '' : rawPreferredAgentSource;
+  if (runtimeRaw.preferredAgentSource !== undefined) {
+    runtime.preferredAgentSource = effectivePreferredAgentSource;
+  }
+  if (runtimeRaw.strictAgentSource !== undefined) {
+    runtime.strictAgentSource =
+      effectivePreferredAgentSource !== '' && getBool(runtimeRaw, 'strictAgentSource', false);
   }
 
   const moduleCfg = isPlainRecord(merged.module) ? merged.module : {};
@@ -717,12 +747,30 @@ export function normalizeCommonConfig(
 
   if (isPlainRecord(merged.proxy)) {
     const prx = merged.proxy;
+    const source = getString(prx, 'source', 'none').toLowerCase() || 'none';
     const interval = getInt(prx, 'rotationInterval', 1);
-    result.proxy = {
+    const normalizedProxy: Record<string, unknown> = {
       ...prx,
-      source: getString(prx, 'source', 'none').toLowerCase() || 'none',
+      source,
       rotationInterval: interval < 1 ? 1 : interval,
     };
+    if (prx.egressMode !== undefined) {
+      normalizedProxy.egressMode = source === 'none' ? getString(prx, 'egressMode').toLowerCase() : '';
+    }
+    if (prx.bridge !== undefined) {
+      normalizedProxy.bridge =
+        getBool(prx, 'bridge', false) && (source === 'manual' || source === 'pool');
+    }
+    if (prx.networkFaultPolicy !== undefined) {
+      normalizedProxy.networkFaultPolicy = getString(prx, 'networkFaultPolicy').toLowerCase();
+    }
+    if (prx.poolMode !== undefined) {
+      normalizedProxy.poolMode = getString(prx, 'poolMode').toLowerCase();
+    }
+    if (prx.poolNodeId !== undefined) {
+      normalizedProxy.poolNodeId = getString(prx, 'poolNodeId');
+    }
+    result.proxy = normalizedProxy as TaskProxyConfig;
   }
 
   if (isPlainRecord(merged.sms)) {

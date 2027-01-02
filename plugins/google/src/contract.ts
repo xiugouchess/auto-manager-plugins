@@ -174,6 +174,7 @@ export const MODULE_SETTING_RETRY_LOGIN_ON_ORIGINAL_EMAIL = 'retryLoginOnOrigina
 export const MODULE_SETTING_LOGIN_ALLOW_SMS = 'loginAllowSMS';
 export const MODULE_SETTING_APPEAL_CONTACT_DOMAIN = 'appealContactDomain';
 export const MODULE_SETTING_QR_SWITCH_HK_PROXY = 'qrSwitchHKProxy';
+export const PROXY_SCOPE_QR = 'qrProxy';
 export const MODULE_SETTING_CHECK_REGION_ENABLED = 'checkRegionEnabled';
 export const MODULE_SETTING_CHECK_PLAY_REGION_ENABLED = 'checkPlayRegionEnabled';
 export const MODULE_SETTING_CHECK_REGION_FAIL_ON_CHINA = 'checkRegionFailOnChina';

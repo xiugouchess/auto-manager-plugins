@@ -95,6 +95,7 @@ import {
   runLoginLoop,
   type GoogleFamilyMemberJoinResult,
 } from './family_setup.ts';
+import { syncGoogleQRProxyRuntimeState } from './qr_hk_proxy.ts';
 import {
   finalizeAndReleaseProtocolAccountWithOutcome,
   protocolInspectFamilyOverviewWithFallback,
@@ -396,6 +397,7 @@ function protocolJoinFamilyAsMember(
   return withScopedRuntimeState(() => {
     const binding = buildMemberAccountBinding(member);
     setAccountBinding(binding);
+    syncGoogleQRProxyRuntimeState(task, req);
 
     let proxyBinding;
     try {
@@ -538,6 +540,7 @@ function protocolInviteBackfillFromManager(
     for (const [k, v] of Object.entries(plan.managerRuntimeState)) {
       setStateString(k, v);
     }
+    syncGoogleQRProxyRuntimeState(task, req);
     let proxyBinding;
     try {
       proxyBinding = resolveProxyForTask(req, task);

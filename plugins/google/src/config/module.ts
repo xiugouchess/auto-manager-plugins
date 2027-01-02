@@ -1,17 +1,23 @@
 import { AmError, type ModuleDefinition, type TaskTypeDefinition } from '@am/sdk';
 import {
   ACCOUNT_STATUS,
+  CAPABILITY,
   OBSERVATION_SOURCE,
   OPTIONS_SOURCE,
   POOL,
   SETTING_BLOCK,
   SETTING_CONTROL,
+  getBool,
+  getInt,
+  getString,
+  getStringList,
   normalizeCommonConfig,
   observation,
   settingsField,
   settingsSection,
   type SettingOption,
   type TaskConfig,
+  type TaskProxyConfig,
   type TaskSettingItem,
   type TaskSettingSection,
   type TaskVisibility,
@@ -104,6 +110,7 @@ import {
   PASSWORD_CHANGE_MODE_AUTO,
   PASSWORD_CHANGE_MODE_MANUAL,
   PASSWORD_CHANGE_MODE_OFF,
+  PROXY_SCOPE_QR,
   TASK_TYPE_GOOGLE,
   WORKFLOW_ANTIGRAVITY_APPEAL,
   WORKFLOW_BROWSER_LOGIN,
@@ -297,9 +304,40 @@ function googleLoginSettingsSection(): TaskSettingSection {
       settingsField({ key: `module.${MODULE_SETTING_RETRY_LOGIN_ON_ORIGINAL_EMAIL}`, label: '需要原邮箱时重试登录', flowLabel: '原邮箱重试登录', controlType: SETTING_CONTROL.SWITCH }),
       settingsField({ key: `module.${MODULE_SETTING_LOGIN_ALLOW_SMS}`, label: '登录允许接码', flowLabel: '登录允许接码', controlType: SETTING_CONTROL.SWITCH }),
       googleAppealContactDomainSettingItem(),
-      settingsField({ key: `module.${MODULE_SETTING_QR_SWITCH_HK_PROXY}`, label: '扫码切换香港', flowLabel: '扫码切换香港', controlType: SETTING_CONTROL.SWITCH }),
+      settingsField({ key: `module.${MODULE_SETTING_QR_SWITCH_HK_PROXY}`, label: '扫码切换临时代理', flowLabel: '扫码切代理', controlType: SETTING_CONTROL.SWITCH }),
     ],
   });
+}
+
+function googleQRProxySettingsSection(): TaskSettingSection {
+  return settingsSection({
+    id: 'qr_proxy',
+    label: '扫码临时代理',
+    description: '遇到仅扫码验证时临时切换的代理（独立于主任务代理，完成后自动切回）',
+    block: SETTING_BLOCK.PROXY,
+    configScope: PROXY_SCOPE_QR,
+    visibility: moduleBoolVisibility(MODULE_SETTING_QR_SWITCH_HK_PROXY, true),
+    items: [
+      settingsField({
+        key: `${PROXY_SCOPE_QR}.source`,
+        label: '来源',
+        flowLabel: '扫码临时代理来源',
+        controlType: SETTING_CONTROL.SELECT,
+        capability: CAPABILITY.PROXY,
+        options: [
+          { value: 'none', label: '默认（Resin 香港）' },
+          { value: 'resin', label: 'Resin' },
+          { value: 'resin_manual', label: 'Resin手选' },
+          { value: 'manual', label: '手动填写' },
+          { value: 'nex', label: 'Nex短效代理' },
+        ],
+      }),
+    ],
+  });
+}
+
+function googleLoginSettingsSections(): TaskSettingSection[] {
+  return [googleLoginSettingsSection(), googleQRProxySettingsSection()];
 }
 
 function googleMuMuLoginSettingsSection(): TaskSettingSection {
@@ -604,7 +642,7 @@ function googleKeepAliveSettingsSection(): TaskSettingSection {
 export function browserLoginSettingsSchema(): TaskSettingSection[] {
   return [
     ...googleBrowserCommonSettingsSections(),
-    googleLoginSettingsSection(),
+    ...googleLoginSettingsSections(),
     googleRegionCheckSettingsSection(),
     googleLanguageAndCountrySettingsSection(),
     googleFamilyCheckSettingsSection(),
@@ -630,7 +668,7 @@ export function mumuLoginSettingsSchema(): TaskSettingSection[] {
 }
 
 export function antigravityAppealSettingsSchema(): TaskSettingSection[] {
-  return [...googleBrowserCommonSettingsSections(), googleLoginSettingsSection()];
+  return [...googleBrowserCommonSettingsSections(), ...googleLoginSettingsSections()];
 }
 
 function workAccountSettingsSection(): TaskSettingSection {
@@ -734,7 +772,7 @@ export function familySetupSettingsSchema(): TaskSettingSection[] {
       }),
     ],
   });
-  return [...googleBrowserCommonSettingsSections(), googleLoginSettingsSection(), familySection];
+  return [...googleBrowserCommonSettingsSections(), ...googleLoginSettingsSections(), familySection];
 }
 
 function normalizeWorkAccountText(value: unknown): string {
@@ -953,6 +991,10 @@ export function defaultConfig(): TaskConfig {
       source: 'none',
       rotationInterval: 1,
     },
+    [PROXY_SCOPE_QR]: {
+      source: 'none',
+      rotationInterval: 1,
+    },
     sms: {
       enabled: false,
       provider: '',
@@ -1052,6 +1094,82 @@ function normalizeGoogleBrowserAccountConfig(raw: TaskConfig['account']): TaskCo
   };
 }
 
+const QR_PROXY_ALLOWED_SOURCES = new Set(['none', 'resin', 'resin_manual', 'manual', 'nex']);
+
+export function normalizeGoogleQRProxyConfig(raw: unknown): TaskProxyConfig {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const source = getString(obj, 'source').toLowerCase() || 'none';
+  const rotationInterval = Math.max(1, getInt(obj, 'rotationInterval', 1));
+  const isManual = source === 'manual';
+  const isResinLike = source === 'resin' || source === 'resin_manual';
+  const manualMode = isManual
+    ? (getString(obj, 'manualMode').toLowerCase() === 'multiple' ? 'multiple' : 'single')
+    : '';
+  const rawResinCountry = isResinLike ? getString(obj, 'resinCountryCode') : '';
+  const resinCountryCode = rawResinCountry
+    ? (normalizeISO2(rawResinCountry) || rawResinCountry.toUpperCase())
+    : '';
+  const rawRegionId = isResinLike ? getInt(obj, 'resinRegionPlaceId', 0) : 0;
+  const resinRegionPlaceId = resinCountryCode && rawRegionId > 0 ? rawRegionId : 0;
+  const rawCityId = isResinLike ? getInt(obj, 'resinCityPlaceId', 0) : 0;
+  const resinCityPlaceId = resinRegionPlaceId > 0 && rawCityId > 0 ? rawCityId : 0;
+  const resinSubscriptionIds = isResinLike
+    ? getStringList(obj, 'resinSubscriptionIds', { dedupe: true }).sort()
+    : [];
+  const resinResidentialOnly = isResinLike ? getBool(obj, 'resinResidentialOnly', false) : false;
+  const resinSelectedIp = source === 'resin_manual' ? getString(obj, 'resinSelectedIp') : '';
+  const nexCountryCode = source === 'nex' ? getString(obj, 'nexCountryCode').toUpperCase() : '';
+
+  return {
+    source,
+    manualMode,
+    manualProxy: isManual && manualMode === 'single' ? getString(obj, 'manualProxy') : '',
+    manualProxies: isManual && manualMode === 'multiple'
+      ? getStringList(obj, 'manualProxies', { dedupe: false })
+      : [],
+    manualTimezone: isManual ? getString(obj, 'manualTimezone') : '',
+    resinCountryCode,
+    resinRegionPlaceId,
+    resinCityPlaceId,
+    resinSubscriptionIds,
+    resinResidentialOnly,
+    resinSelectedIp,
+    nexCountryCode,
+    rotationInterval,
+    stickyEnabled: false,
+    bridge: false,
+  };
+}
+
+function validateGoogleQRProxyConfig(config: TaskConfig, mod: Record<string, unknown>): void {
+  const qrProxy = normalizeGoogleQRProxyConfig(config[PROXY_SCOPE_QR]);
+  const source = String(qrProxy.source ?? '').trim().toLowerCase();
+  if (source !== '' && source !== 'none' && !QR_PROXY_ALLOWED_SOURCES.has(source)) {
+    throw new AmError('INVALID_CONFIG', `扫码临时代理不支持来源: ${source}`);
+  }
+  if (!normalizeBoolean(mod[MODULE_SETTING_QR_SWITCH_HK_PROXY])) {
+    return;
+  }
+  if (source === 'resin_manual' && !String(qrProxy.resinSelectedIp ?? '').trim()) {
+    throw new AmError('INVALID_CONFIG', '扫码临时代理选择 Resin 手选时必须指定出口 IP');
+  }
+  if (source === 'manual') {
+    if (qrProxy.manualMode === 'multiple') {
+      if (!Array.isArray(qrProxy.manualProxies) || qrProxy.manualProxies.length === 0) {
+        throw new AmError('INVALID_CONFIG', '扫码临时代理选择手动填写多条代理时必须填写代理列表');
+      }
+    } else if (!String(qrProxy.manualProxy ?? '').trim()) {
+      throw new AmError('INVALID_CONFIG', '扫码临时代理选择手动填写时必须填写代理地址');
+    }
+  }
+  if (source === 'nex' && !String(qrProxy.nexCountryCode ?? '').trim()) {
+    throw new AmError('INVALID_CONFIG', '扫码临时代理选择 Nex 短效代理时必须选择国家');
+  }
+}
+
 export function normalizeConfig(rawConfig: unknown): TaskConfig {
   const cfg = normalizeCommonConfig(rawConfig);
   const workflow = cfg.runtime?.workflow || '';
@@ -1063,11 +1181,13 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
     case WORKFLOW_ANTIGRAVITY_APPEAL:
       cfg.account = normalizeGoogleBrowserAccountConfig(cfg.account);
       cfg.module = normalizeBrowserLoginModuleConfig(mod);
+      cfg[PROXY_SCOPE_QR] = normalizeGoogleQRProxyConfig(cfg[PROXY_SCOPE_QR]);
       return cfg;
     case WORKFLOW_FAMILY_SETUP:
     case WORKFLOW_FAMILY_PROTOCOL:
       cfg.account = normalizeGoogleBrowserAccountConfig(cfg.account);
       cfg.module = normalizeFamilySetupModuleConfig(mod);
+      cfg[PROXY_SCOPE_QR] = normalizeGoogleQRProxyConfig(cfg[PROXY_SCOPE_QR]);
       return cfg;
     case WORKFLOW_MUMU_LOGIN:
       cfg.account = normalizeGoogleBrowserAccountConfig(cfg.account);
@@ -1075,15 +1195,18 @@ export function normalizeConfig(rawConfig: unknown): TaskConfig {
         [MODULE_SETTING_RETRY_LOGIN_ON_ORIGINAL_EMAIL]: normalizeBoolean(mod[MODULE_SETTING_RETRY_LOGIN_ON_ORIGINAL_EMAIL]),
         [MODULE_SETTING_LOGIN_ALLOW_SMS]: normalizeBoolean(mod[MODULE_SETTING_LOGIN_ALLOW_SMS]),
       };
+      delete cfg[PROXY_SCOPE_QR];
       return cfg;
     case WORKFLOW_GEMINI:
       cfg.account = normalizeGoogleBrowserAccountConfig(cfg.account);
       cfg.module = normalizeGeminiModuleConfig(mod);
       cfg.emulator = { ...defaultGeminiEmulatorConfig(), ...(cfg.emulator ?? {}) };
+      delete cfg[PROXY_SCOPE_QR];
       return cfg;
     case WORKFLOW_WORK_ACCOUNT:
       cfg.account = normalizeGoogleBrowserAccountConfig(cfg.account);
       cfg.module = normalizeWorkAccountModuleConfig(mod);
+      delete cfg[PROXY_SCOPE_QR];
       return cfg;
     default:
       return cfg;
@@ -1153,10 +1276,12 @@ export function validateConfig(config: TaskConfig): void {
           `Google 油管保活换代理后粘性 IP 策略不受支持: ${String(rawKeepAliveStickyPolicy)}`,
         );
       }
+      validateGoogleQRProxyConfig(config, mod);
       break;
     }
     case WORKFLOW_ANTIGRAVITY_APPEAL:
       checkSource('Google 反重力申诉任务');
+      validateGoogleQRProxyConfig(config, mod);
       break;
     case WORKFLOW_FAMILY_SETUP:
     case WORKFLOW_FAMILY_PROTOCOL: {
@@ -1172,6 +1297,7 @@ export function validateConfig(config: TaskConfig): void {
       ) {
         throw new AmError('INVALID_CONFIG', `Google 家庭管理子号失败处理模式不受支持: ${String(mode)}`);
       }
+      validateGoogleQRProxyConfig(config, mod);
       break;
     }
     case WORKFLOW_MUMU_LOGIN:
