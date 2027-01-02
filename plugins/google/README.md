@@ -55,7 +55,7 @@
 
 代理故障处理与业务切换边界：
 - 非保活节点（登录、查地区、改语言、改国家、查家庭组、查 GCP、反重力申诉等）不内置隐式故障热切：初始化阶段选好可用代理，任务运行期的通用自动故障热切统一由任务代理设置「网络故障处理（`proxy.networkFaultPolicy`）」在安全边界内控制。
-- 确定性业务主动切换（扫码验证页临时切换代理并切回、家庭组按目标区切换代理）与故障转移完全解耦并照常保留；扫码临时代理已升级为可配置次级代理块 `qrProxy`（在开启 `module.qrSwitchHKProxy` 时可见，支持默认 Resin 香港回退 `none`、Resin 高级筛选 `resin`、Resin 手选 `resin_manual`、手动单/多代理 `manual`、Nex 全局已有池 `nex`；受宿主隔离约束暂不支持 `pool` 与次级 `bridge`），全程不污染主任务 `ProxyProvenance` / 故障计数 / 账号粘性 IP，并在 `finally` 中严格恢复原代理（与主仓 D3 `PoolRoute` 恢复协同）及独立释放临时租约。
+- 确定性业务主动切换（扫码验证页临时切换代理并切回、家庭组按目标区切换代理）与故障转移完全解耦并照常保留；扫码临时代理已升级为可配置次级代理块 `qrProxy`（在开启 `module.qrSwitchHKProxy` 时可见，支持默认 Resin 香港回退 `none`、Resin 高级筛选 `resin`、Resin 手选 `resin_manual`、手动单/多代理 `manual`、Nex 全局已有池 `nex`；受宿主隔离约束暂不支持 `pool` 与次级 `bridgeMode`），全程不污染主任务 `ProxyProvenance` / 故障计数 / 账号粘性 IP，并在 `finally` 中严格恢复原代理（与主仓 D3 `PoolRoute` 恢复协同）及独立释放临时租约。
 - 油管保活节点支持独立开关 `keepAliveYouTubeNetworkFaultSwitch`，接入底座统一 `proxy.failover` 原语（明确代理/连接错误直接热切；页面加载超时、`get_state timed out` 等模糊超时必须先经 `probeCurrentFirst: true` 探活，仅证实当前代理确实不通时才切换，探活连通正常则如实报错）。
 
 任务初始化 `resolveProxyForTask` 无条件向宿主透传 `googleProxyValidationTargets()`（包含任务代理为 `none` 或省略的情况），由宿主决定走默认出网策略或返回直连 `{ enabled: false }`；直连时 `executeInitialize` 正常完成且不调用 `runtime.setRunProxy` 或持久化有效绑定。`emulatorProxySpecFromBinding` 在启用时透传封缄引用 `key`（仅宿主解封），且在 `adminDefault` 绑定遇 `mode="none"` 时按 `transparent` 交接同一绑定避免丢弃后重复分配。上述行为由 `test/google_cleanup.test.ts` 与 `test/keep_alive_and_proxy.test.ts` 合成用例覆盖。

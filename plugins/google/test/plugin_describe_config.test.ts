@@ -666,7 +666,8 @@ describe('google plugin describe & config contracts', () => {
       assert.equal(qrCfg.rotationInterval, 1);
       assert.equal(qrCfg.manualMode, '');
       assert.equal(qrCfg.stickyEnabled, false);
-      assert.equal(qrCfg.bridge, false);
+      assert.equal('bridgeMode' in qrCfg, false);
+      assert.equal('bridge' in qrCfg, false);
       assert.doesNotThrow(() => googlePlugin.validateConfig?.({ config: legacyNorm }));
     }
 
@@ -688,7 +689,7 @@ describe('google plugin describe & config contracts', () => {
             nexCountryCode: 'us',
             rotationInterval: 0,
             stickyEnabled: true,
-            bridge: true,
+            bridgeMode: 'resin',
           },
         },
       }) as { config: Record<string, unknown> }
@@ -708,7 +709,6 @@ describe('google plugin describe & config contracts', () => {
       nexCountryCode: '',
       rotationInterval: 1,
       stickyEnabled: false,
-      bridge: false,
     });
 
     const normResinNoCountry = (
@@ -736,7 +736,7 @@ describe('google plugin describe & config contracts', () => {
             manualMode: 'multiple',
             manualProxies: [' http://1.1.1.1:8080 ', '', 'http://2.2.2.2:8080'],
             manualTimezone: ' Asia/Tokyo ',
-            bridge: true,
+            bridgeMode: 'resin',
           },
         },
       }) as { config: Record<string, unknown> }
@@ -744,7 +744,8 @@ describe('google plugin describe & config contracts', () => {
     assert.equal(normManual.manualMode, 'multiple');
     assert.deepEqual(normManual.manualProxies, ['http://1.1.1.1:8080', 'http://2.2.2.2:8080']);
     assert.equal(normManual.manualTimezone, 'Asia/Tokyo');
-    assert.equal(normManual.bridge, false);
+    assert.equal(normManual.bridgeMode, 'off');
+    assert.equal('bridge' in normManual, false);
 
     for (const wfId of qrUnsupportedWorkflows) {
       const stripped = (

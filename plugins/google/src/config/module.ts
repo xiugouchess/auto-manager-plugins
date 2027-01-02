@@ -1140,7 +1140,7 @@ export function normalizeGoogleQRProxyConfig(raw: unknown): TaskProxyConfig {
     nexCountryCode,
     rotationInterval,
     stickyEnabled: false,
-    bridge: false,
+    ...(isManual ? { bridgeMode: 'off' as const } : {}),
   };
 }
 

@@ -75,6 +75,7 @@ import {
   type BrowserElementSnapshot,
   type BrowserState,
   type PreferredAgentSource,
+  type ProxyBridgeMode,
   type ProxyEgressMode,
   type ProxyFailoverResult,
   type ProxyNetworkFaultPolicy,
@@ -1227,8 +1228,9 @@ test('runtimeSetLastProxy and setAccountPluginData preserve default payloads and
   assert.equal('preserveProxyBinding' in calls[5].params, false);
 });
 
-test('TaskProxyConfig, TaskRuntimeConfig, and RuntimeConfig expose aligned fields without legacy pool keys', () => {
+test('TaskProxyConfig, TaskRuntimeConfig, and RuntimeConfig expose aligned fields without legacy pool or boolean bridge keys', () => {
   const egressMode: ProxyEgressMode = 'node';
+  const bridgeMode: ProxyBridgeMode = 'resin';
   const poolMode: ProxyPoolMode = 'single';
   const preferredAgentSource: PreferredAgentSource = 'colab';
   const faultPolicy: ProxyNetworkFaultPolicy = 'auto_switch';
@@ -1236,7 +1238,7 @@ test('TaskProxyConfig, TaskRuntimeConfig, and RuntimeConfig expose aligned field
   const proxyCfg = {
     source: 'pool',
     egressMode,
-    bridge: true,
+    bridgeMode,
     networkFaultPolicy: faultPolicy,
     poolMode,
     poolNodeId: 'node_hk_1',
@@ -1256,16 +1258,20 @@ test('TaskProxyConfig, TaskRuntimeConfig, and RuntimeConfig expose aligned field
 
   type HasPoolLocation = 'poolLocation' extends keyof TaskProxyConfig ? true : false;
   type HasPoolAgentId = 'poolAgentId' extends keyof TaskProxyConfig ? true : false;
+  type HasLegacyBridge = 'bridge' extends keyof TaskProxyConfig ? true : false;
   const _noPoolLocation: HasPoolLocation = false;
   const _noPoolAgentId: HasPoolAgentId = false;
+  const _noLegacyBridge: HasLegacyBridge = false;
   // @ts-expect-error legacy poolLocation must not exist on TaskProxyConfig
   const _legacyPoolLocation: TaskProxyConfig = { poolLocation: 'HK' };
   // @ts-expect-error legacy poolAgentId must not exist on TaskProxyConfig
   const _legacyPoolAgentId: TaskProxyConfig = { poolAgentId: 'agent_1' };
-  void [_noPoolLocation, _noPoolAgentId, _legacyPoolLocation, _legacyPoolAgentId];
+  // @ts-expect-error legacy boolean bridge must not exist on TaskProxyConfig
+  const _legacyBridge: TaskProxyConfig = { bridge: true };
+  void [_noPoolLocation, _noPoolAgentId, _noLegacyBridge, _legacyPoolLocation, _legacyPoolAgentId, _legacyBridge];
 
   assert.equal(proxyCfg.egressMode, 'node');
-  assert.equal(proxyCfg.bridge, true);
+  assert.equal(proxyCfg.bridgeMode, 'resin');
   assert.equal(proxyCfg.networkFaultPolicy, 'auto_switch');
   assert.equal(proxyCfg.poolMode, 'single');
   assert.equal(proxyCfg.poolNodeId, 'node_hk_1');
@@ -1275,7 +1281,7 @@ test('TaskProxyConfig, TaskRuntimeConfig, and RuntimeConfig expose aligned field
   assert.equal(sdkRuntimeCfg.strictAgentSource, false);
 });
 
-test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bridge/pool fields without adding absent keys', () => {
+test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bridgeMode/pool fields without adding absent keys', () => {
   const minimal = normalizeCommonConfig({
     runtime: { workflow: 'login' },
     proxy: { source: 'resin', rotationInterval: 2 },
@@ -1284,7 +1290,7 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
   assert.equal('preferredAgentSource' in minimal.runtime, false);
   assert.equal('strictAgentSource' in minimal.runtime, false);
   assert.equal('egressMode' in (minimal.proxy ?? {}), false);
-  assert.equal('bridge' in (minimal.proxy ?? {}), false);
+  assert.equal('bridgeMode' in (minimal.proxy ?? {}), false);
   assert.equal('networkFaultPolicy' in (minimal.proxy ?? {}), false);
   assert.equal('poolMode' in (minimal.proxy ?? {}), false);
   assert.equal('poolNodeId' in (minimal.proxy ?? {}), false);
@@ -1299,7 +1305,7 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
     proxy: {
       source: 'none',
       egressMode: ' Node ',
-      bridge: true,
+      bridgeMode: 'resin',
       networkFaultPolicy: ' Auto_Switch ',
     },
   });
@@ -1307,7 +1313,7 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
   assert.equal(preferredColab.runtime.preferredAgentSource, 'colab');
   assert.equal(preferredColab.runtime.strictAgentSource, true);
   assert.equal(preferredColab.proxy?.egressMode, 'node');
-  assert.equal(preferredColab.proxy?.bridge, false);
+  assert.equal(preferredColab.proxy?.bridgeMode, '');
   assert.equal(preferredColab.proxy?.networkFaultPolicy, 'auto_switch');
 
   const defaultPrefForcesNonStrict = normalizeCommonConfig({
@@ -1319,13 +1325,13 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
     proxy: {
       source: 'manual',
       egressMode: 'node',
-      bridge: 'false',
+      bridgeMode: '   ',
     },
   });
   assert.equal(defaultPrefForcesNonStrict.runtime.preferredAgentSource, '');
   assert.equal(defaultPrefForcesNonStrict.runtime.strictAgentSource, false);
   assert.equal(defaultPrefForcesNonStrict.proxy?.egressMode, '');
-  assert.equal(defaultPrefForcesNonStrict.proxy?.bridge, false);
+  assert.equal(defaultPrefForcesNonStrict.proxy?.bridgeMode, 'off');
 
   const missingPrefForcesNonStrict = normalizeCommonConfig({
     runtime: {
@@ -1335,7 +1341,7 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
     proxy: {
       source: 'pool',
       egressMode: 'default',
-      bridge: 'true',
+      bridgeMode: ' Resin ',
       poolMode: ' Multiple ',
       poolNodeId: ' Node-HK-01 ',
     },
@@ -1343,52 +1349,53 @@ test('normalizeCommonConfig normalizes runtime agent source and proxy egress/bri
   assert.equal('preferredAgentSource' in missingPrefForcesNonStrict.runtime, false);
   assert.equal(missingPrefForcesNonStrict.runtime.strictAgentSource, false);
   assert.equal(missingPrefForcesNonStrict.proxy?.egressMode, '');
-  assert.equal(missingPrefForcesNonStrict.proxy?.bridge, true);
+  assert.equal(missingPrefForcesNonStrict.proxy?.bridgeMode, 'resin');
   assert.equal(missingPrefForcesNonStrict.proxy?.poolMode, 'multiple');
   assert.equal(missingPrefForcesNonStrict.proxy?.poolNodeId, 'Node-HK-01');
 
-  const manualBridgeTrueAndResinBridgeFalse = {
-    manual: normalizeCommonConfig({ proxy: { source: 'manual', bridge: true } }),
-    resin: normalizeCommonConfig({ proxy: { source: 'resin', bridge: true } }),
+  const manualMasterAndResinCleared = {
+    manual: normalizeCommonConfig({ proxy: { source: 'manual', bridgeMode: ' Master ' } }),
+    resin: normalizeCommonConfig({ proxy: { source: 'resin', bridgeMode: 'master' } }),
   };
-  assert.equal(manualBridgeTrueAndResinBridgeFalse.manual.proxy?.bridge, true);
-  assert.equal(manualBridgeTrueAndResinBridgeFalse.resin.proxy?.bridge, false);
+  assert.equal(manualMasterAndResinCleared.manual.proxy?.bridgeMode, 'master');
+  assert.equal(manualMasterAndResinCleared.resin.proxy?.bridgeMode, '');
 });
 
-test('buildProxyRequest forwards bridge, poolMode, and poolNodeId and omits egressMode and legacy pool fields', () => {
-  const manualBridgeOn = buildProxyRequest({
+test('buildProxyRequest forwards bridgeMode, poolMode, and poolNodeId and omits egressMode and legacy pool fields', () => {
+  const manualBridgeResin = buildProxyRequest({
     taskId: 't_manual',
     proxyConfig: {
       source: 'manual',
       manualMode: 'single',
       manualProxy: 'http://1.2.3.4:8080',
-      bridge: true,
+      bridgeMode: ' Resin ',
       egressMode: 'node',
       poolLocation: 'HK',
       poolAgentId: 'legacy_agent',
     },
   });
-  assert.equal(manualBridgeOn.bridge, true);
-  assert.equal('egressMode' in manualBridgeOn, false);
-  assert.equal('poolLocation' in manualBridgeOn, false);
-  assert.equal('poolAgentId' in manualBridgeOn, false);
-  assert.equal('poolMode' in manualBridgeOn, false);
-  assert.equal('poolNodeId' in manualBridgeOn, false);
+  assert.equal(manualBridgeResin.bridgeMode, 'resin');
+  assert.equal('bridge' in manualBridgeResin, false);
+  assert.equal('egressMode' in manualBridgeResin, false);
+  assert.equal('poolLocation' in manualBridgeResin, false);
+  assert.equal('poolAgentId' in manualBridgeResin, false);
+  assert.equal('poolMode' in manualBridgeResin, false);
+  assert.equal('poolNodeId' in manualBridgeResin, false);
 
-  const manualBridgeStringFalse = buildProxyRequest({
-    taskId: 't_manual_false',
+  const manualBridgeDefaultOff = buildProxyRequest({
+    taskId: 't_manual_off',
     proxyConfig: {
       source: 'manual',
-      bridge: 'false',
+      bridgeMode: '   ',
     },
   });
-  assert.equal(manualBridgeStringFalse.bridge, false);
+  assert.equal(manualBridgeDefaultOff.bridgeMode, 'off');
 
   const poolReq = buildProxyRequest({
     taskId: 't_pool',
     proxyConfig: {
       source: 'pool',
-      bridge: 'true',
+      bridgeMode: ' Master ',
       poolMode: ' Manual ',
       poolNodeId: ' Node-JP-02 ',
       egressMode: 'default',
@@ -1396,7 +1403,7 @@ test('buildProxyRequest forwards bridge, poolMode, and poolNodeId and omits egre
       poolAgentId: 'agent_jp',
     },
   });
-  assert.equal(poolReq.bridge, true);
+  assert.equal(poolReq.bridgeMode, 'master');
   assert.equal(poolReq.poolMode, 'manual');
   assert.equal(poolReq.poolNodeId, 'Node-JP-02');
   assert.equal('egressMode' in poolReq, false);
@@ -1407,12 +1414,12 @@ test('buildProxyRequest forwards bridge, poolMode, and poolNodeId and omits egre
     taskId: 't_resin',
     proxyConfig: {
       source: 'resin',
-      bridge: true,
+      bridgeMode: 'resin',
       poolMode: '   ',
       poolNodeId: '   ',
     },
   });
-  assert.equal(resinReq.bridge, false);
+  assert.equal(resinReq.bridgeMode, '');
   assert.equal('poolMode' in resinReq, false);
   assert.equal('poolNodeId' in resinReq, false);
 
@@ -1420,10 +1427,10 @@ test('buildProxyRequest forwards bridge, poolMode, and poolNodeId and omits egre
     taskId: 't_none',
     proxyConfig: {
       source: 'none',
-      bridge: true,
+      bridgeMode: 'master',
       egressMode: 'node',
     },
   });
-  assert.equal(noneReq.bridge, false);
+  assert.equal(noneReq.bridgeMode, '');
   assert.equal('egressMode' in noneReq, false);
 });

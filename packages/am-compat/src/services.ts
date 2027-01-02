@@ -13,7 +13,6 @@ import {
   type TaskStartOptions,
 } from '@am/sdk';
 import { base64ToBytes, bytesToBase64 } from './encoding.ts';
-import { getBool } from './task.ts';
 
 export type {
   ProxyFailoverParams,
@@ -126,7 +125,9 @@ export function buildProxyRequest(input: BuildProxyRequestInput): Record<string,
   const warmTargetSize =
     Number.isFinite(warmRaw) && warmRaw > 0 ? Math.max(1, Math.trunc(warmRaw)) : 1;
   const stickyEnabled = Boolean(cfg.stickyEnabled);
-  const bridge = getBool(cfg, 'bridge', false) && (source === 'manual' || source === 'pool');
+  const bridgeModeRaw = String(cfg.bridgeMode ?? '').trim().toLowerCase();
+  const bridgeMode =
+    source === 'manual' || source === 'pool' ? (bridgeModeRaw || 'off') : '';
 
   const req: Record<string, unknown> = {
     taskId,
@@ -136,7 +137,7 @@ export function buildProxyRequest(input: BuildProxyRequestInput): Record<string,
     allocationScope,
     enabled,
     source,
-    bridge,
+    bridgeMode,
     manualTimezone: String(cfg.manualTimezone ?? '').trim(),
     manualMode: String(cfg.manualMode ?? '').trim(),
     manualProxy: String(cfg.manualProxy ?? '').trim(),

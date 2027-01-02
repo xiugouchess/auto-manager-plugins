@@ -644,7 +644,6 @@ test('finally fault matrix: setProxy failure, callback throw, pool/bridge & none
       enabled: true,
       source: 'pool',
       identity: 'pool-route-42',
-      bridge: true,
     };
     const setProxies: Array<Record<string, unknown>> = [];
     const released: string[] = [];
@@ -737,7 +736,7 @@ test('finally fault matrix: setProxy failure, callback throw, pool/bridge & none
       {
         ...baseResolveHandlers(),
         'proxy.runtimeState': () => ({
-          currentProxy: { enabled: true, source: 'manual', bridge: true, host: '10.0.0.2', port: 9000 },
+          currentProxy: { enabled: true, source: 'manual', host: '10.0.0.2', port: 9000 },
         }),
         'proxy.releaseTask': (p) => {
           released.push(String((p as Record<string, unknown>).taskId ?? ''));

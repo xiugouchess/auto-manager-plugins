@@ -211,6 +211,7 @@ export interface TaskSettingSection {
 }
 
 export type ProxyEgressMode = 'default' | 'node';
+export type ProxyBridgeMode = 'off' | 'master' | 'resin';
 export type ProxyPoolMode = 'manual' | 'single' | 'multiple';
 export type PreferredAgentSource = '' | 'instabox' | 'colab' | 'kaggle' | 'external';
 
@@ -240,7 +241,7 @@ export interface TaskAccountConfig {
 export interface TaskProxyConfig {
   source?: string;
   egressMode?: ProxyEgressMode;
-  bridge?: boolean;
+  bridgeMode?: ProxyBridgeMode;
   networkFaultPolicy?: ProxyNetworkFaultPolicy;
   poolMode?: ProxyPoolMode;
   poolNodeId?: string;
@@ -757,9 +758,10 @@ export function normalizeCommonConfig(
     if (prx.egressMode !== undefined) {
       normalizedProxy.egressMode = source === 'none' ? getString(prx, 'egressMode').toLowerCase() : '';
     }
-    if (prx.bridge !== undefined) {
-      normalizedProxy.bridge =
-        getBool(prx, 'bridge', false) && (source === 'manual' || source === 'pool');
+    if (prx.bridgeMode !== undefined) {
+      const mode = getString(prx, 'bridgeMode').toLowerCase();
+      normalizedProxy.bridgeMode =
+        source === 'manual' || source === 'pool' ? (mode || 'off') : '';
     }
     if (prx.networkFaultPolicy !== undefined) {
       normalizedProxy.networkFaultPolicy = getString(prx, 'networkFaultPolicy').toLowerCase();
